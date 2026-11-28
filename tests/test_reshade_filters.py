@@ -99,6 +99,62 @@ class ApplyTests(unittest.TestCase):
             )
 
 
+class LightPresetTests(unittest.TestCase):
+    def _apply(self, tmp: Path, chained: bool, light: bool = True):
+        base = tmp
+        root, wwmi = make_tree(base)
+        game = build_game_paths(root)
+        user_preset = base / "heavy.ini"
+        user_preset.write_text("Techniques=MXAO@qUINT_mxao.fx\n", encoding="utf-8")
+        config = AppConfig(
+            reshade_enabled=True,
+            reshade_preset=str(user_preset),
+            reshade_light_for_overtone=light,
+        )
+        ini = wwmi / "reshade" / "ReShade.ini"
+        ini.write_text("[GENERAL]\nPresetPath=heavy.ini\n", encoding="utf-8")
+        filters = ReshadeFilters(
+            config, game, wwmi, presets_dir=base / "app-presets"
+        )
+        result = filters.apply("dx11", chained=chained)
+        return result, IniDocument.load(ini)
+
+    def test_chained_uses_light_preset(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            result, doc = self._apply(base, chained=True)
+            preset = Path(doc.get("GENERAL", "PresetPath"))
+            self.assertEqual(preset.name, "WuWa Overtone Light.ini")
+            text = preset.read_text(encoding="utf-8")
+            self.assertIn("Clarity@Clarity.fx", text)
+            techniques = [
+                line for line in text.splitlines() if line.startswith("Techniques=")
+            ]
+            self.assertEqual(len(techniques), 1)
+            self.assertNotIn("MXAO", techniques[0])
+            self.assertNotIn("SuperDepth3D", techniques[0])
+            self.assertEqual(doc.get("GENERAL", "PerformanceMode"), "1")
+            self.assertEqual(doc.get("GENERAL", "SkipLoadingDisabledEffects"), "1")
+            self.assertTrue(result["applied"])
+
+    def test_plain_run_keeps_user_preset(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            _, doc = self._apply(base, chained=False)
+            self.assertTrue(
+                doc.get("GENERAL", "PresetPath").endswith("heavy.ini")
+            )
+            self.assertNotEqual(doc.get("GENERAL", "PerformanceMode"), "1")
+
+    def test_light_can_be_disabled(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            _, doc = self._apply(base, chained=True, light=False)
+            self.assertTrue(
+                doc.get("GENERAL", "PresetPath").endswith("heavy.ini")
+            )
+
+
 class ChainPlanTests(unittest.TestCase):
     def _staged_store(self, base: Path, root: Path, wwmi: Path, **kwargs) -> ModeAssetStore:
         from wuwa_dx12_launcher.core.overtone_mode import OVERTONE_WIN64_FILES

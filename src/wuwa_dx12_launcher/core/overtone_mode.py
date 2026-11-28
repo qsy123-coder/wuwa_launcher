@@ -375,7 +375,7 @@ class OvertoneLauncher:
                 hint="关闭滤镜，或重新切换到 Overtone 模式让启动器部署链式代理",
                 context={"proxy": chain["proxy"]},
             )
-        applied_filters = filters.apply_for_launch("dx12")
+        applied_filters = filters.apply_for_launch("dx12", chained=True)
         if on_status and applied_filters.get("applied"):
             preset = applied_filters.get("preset")
             on_status(

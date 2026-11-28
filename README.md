@@ -116,6 +116,20 @@ wuwa-dx12-launcher --switch overtone --overtone-payload "D:\Overtone\payload"
 - Overtone 的链式加载按 Overtone 的 `<base>.reshade.dll` 约定部署，属实验特性；
   不想用就在设置里关掉「Overtone 模式链式加载 ReShade」。
 
+#### Overtone 链式为什么要用轻量预设
+
+链在 Overtone 后面的 ReShade 只能看到游戏自身的 depth buffer：Overtone 替换的
+mod 角色不写入深度，MXAO、SuperDepth3D、DOF 这类深度效果会把上一帧的深度套在
+当前画面上——人物移动时脸上/身边会挂着一层跟不上的人影，同时多出 2-3 个全屏
+pass（实测 120+ 掉到 70 左右）。
+
+所以 Overtone 模式默认换成启动器生成的
+`%APPDATA%\WuWaDX12Launcher\presets\WuWa Overtone Light.ini`，只保留
+`Clarity / Vibrance / LumaSharpen / Levels` 四个颜色与锐化效果，并写入
+`PerformanceMode=1`、`SkipLoadingDisabledEffects=1`。你的原预设仍用于 DX11 和
+普通 DX12；想在 Overtone 下强行用重预设，取消「Overtone 链式时使用轻量预设」
+或加 `--no-reshade-light`。
+
 ```powershell
 wuwa-dx12-launcher --reshade --preset "3 best柔和版"     # 按名字找预设
 wuwa-dx12-launcher --preset "F:\...\预设\HDR+.ini"       # 按路径

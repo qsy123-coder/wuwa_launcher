@@ -46,6 +46,25 @@ wuwa-dx12-launcher --no-reshade
 
 ## 验证
 
-- 全量测试 155 项通过（新增 `tests/test_reshade_filters.py` 7 项）。
+- 全量测试 158 项通过（新增 `tests/test_reshade_filters.py` 10 项）。
 - 真机：识别 `WWMI\reshade\reshade-shaders\Shaders`，列出当前预设包同目录的
   35 个预设；`--status` 的 Overtone 链计划包含 `dxgi.reshade.dll`。
+
+## 修正：Overtone 链式滤镜掉帧 / 人物残影
+
+真机测试发现 Overtone + 重预设（`3 best柔和版`：MXAO、SuperDepth3D、Bloom、
+FakeHDR、Gaussian、Sharpen）从 120+ 掉到 70 左右，人物移动时身上挂着一层跟不上
+的滤镜。
+
+原因：链在 Overtone 后面的 ReShade 拿不到 mod 角色的深度，深度类效果按上一帧
+深度采样；同时 6-7 个全屏 pass 在 DX12 下成本明显高于 DX11。
+
+处理：
+
+- 新增 `WuWa Overtone Light` 预设，只含 Clarity / Vibrance / LumaSharpen /
+  Levels；
+- Overtone 链式启动时默认使用该预设，并写 `PerformanceMode=1`、
+  `SkipLoadingDisabledEffects=1`；
+- 设置页新增「Overtone 链式时使用轻量预设」开关；CLI `--no-reshade-light`
+  可关闭；
+- 原预设继续用于 DX11 与普通 DX12。

@@ -65,6 +65,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Overtone 模式不链式加载 ReShade（默认链式）",
     )
     parser.add_argument(
+        "--no-reshade-light",
+        action="store_true",
+        help="Overtone 链式时仍使用所选预设（含 MXAO/深度效果，可能掉帧和残影）",
+    )
+    parser.add_argument(
         "--filters",
         action="store_true",
         help="输出 ReShade 滤镜状态与可用预设",
@@ -134,6 +139,8 @@ def _apply_overrides(app: Application, args: argparse.Namespace) -> None:
         app.config.reshade_preset_dirs = str(args.reshade_presets)
     if getattr(args, "no_reshade_chain", False):
         app.config.reshade_overtone_chain = False
+    if getattr(args, "no_reshade_light", False):
+        app.config.reshade_light_for_overtone = False
 
 
 def _command_name(args: argparse.Namespace) -> str:
@@ -359,7 +366,7 @@ def _dispatch(
         return 0
 
     if args.filters:
-        from .core.reshade_filters import ReshadeFilters
+        from .core.reshade_filters import ReshadeFilters, ensure_light_preset
 
         report = check_environment(app.config)
         if report.game is None:
@@ -374,6 +381,12 @@ def _dispatch(
                 "enabled": filters.enabled,
                 "chain_overtone": filters.chain_overtone,
                 "resolved_preset": str(filters.resolve_preset() or ""),
+                "light_for_overtone": filters.light_preset_enabled(),
+                "light_preset": str(
+                    ensure_light_preset(filters.presets_dir)
+                    if filters.light_preset_enabled()
+                    else ""
+                ),
                 "presets": [item.to_dict() for item in filters.list_presets()],
                 "shader_roots": [str(p) for p in filters.shader_roots()],
                 "texture_roots": [str(p) for p in filters.texture_roots()],

@@ -23,7 +23,7 @@ from ..core.paths import (
     xxmi_root_from_wwmi,
 )
 from ..core.proxy import normalize_proxy_url, test_connection
-from ..core.reshade_filters import split_paths
+from ..core.reshade_filters import ensure_light_preset, split_paths
 from ..core.xxmi_repair import repair_xxmi
 from .widgets import choose_from_list, show_error, show_info, show_warning
 
@@ -63,6 +63,9 @@ class SettingsWindow(ctk.CTkToplevel):
         self.reshade_preset_dirs_var = ctk.StringVar(value=config.reshade_preset_dirs)
         self.reshade_chain_var = ctk.BooleanVar(
             value=bool(config.reshade_overtone_chain)
+        )
+        self.reshade_light_var = ctk.BooleanVar(
+            value=bool(config.reshade_light_for_overtone)
         )
         self.status_var = ctk.StringVar(value="")
 
@@ -161,6 +164,10 @@ class SettingsWindow(ctk.CTkToplevel):
     # ------------------------------------------------------------- 滤镜
     def _preset_roots(self) -> list[Path]:
         roots: list[Path] = []
+        try:
+            roots.append(self.app.paths.presets)
+        except Exception:
+            pass
         for value in split_paths(self.reshade_preset_dirs_var.get()):
             roots.append(Path(value))
         wwmi = self.wwmi_var.get().strip()
@@ -323,6 +330,24 @@ class SettingsWindow(ctk.CTkToplevel):
             offvalue=False,
         ).grid(row=5, column=0, columnspan=3, sticky="w", pady=(10, 4))
 
+        ctk.CTkCheckBox(
+            box,
+            text="Overtone 链式时使用轻量预设（关闭 MXAO/SuperDepth3D 等深度效果）",
+            variable=self.reshade_light_var,
+            onvalue=True,
+            offvalue=False,
+        ).grid(row=6, column=0, columnspan=3, sticky="w", pady=(2, 4))
+        ctk.CTkLabel(
+            box,
+            text="链在 Overtone 后面的 ReShade 看不到 mod 角色的深度，深度类效果会"
+                 "在人物边缘留下跟不上的残影，也会明显掉帧；轻量预设只做颜色与锐化。",
+            justify="left",
+            anchor="w",
+            wraplength=620,
+            text_color=("gray40", "gray65"),
+            font=ctk.CTkFont(size=11),
+        ).grid(row=7, column=0, columnspan=3, sticky="w", pady=(0, 4))
+
         ctk.CTkLabel(
             box,
             text="预设选择留空时保留 ReShade.ini 里已有的 PresetPath；"
@@ -332,8 +357,12 @@ class SettingsWindow(ctk.CTkToplevel):
             wraplength=620,
             text_color=("gray40", "gray65"),
             font=ctk.CTkFont(size=11),
-        ).grid(row=6, column=0, columnspan=3, sticky="w", pady=(4, 0))
+        ).grid(row=8, column=0, columnspan=3, sticky="w", pady=(4, 0))
 
+        try:
+            ensure_light_preset(self.app.paths.presets)
+        except Exception:
+            pass
         self._refresh_preset_menu()
 
     def _build_network_tab(self, parent) -> None:
@@ -960,6 +989,7 @@ class SettingsWindow(ctk.CTkToplevel):
         config.reshade_shader_dirs = self.reshade_shader_dirs_var.get().strip()
         config.reshade_preset_dirs = self.reshade_preset_dirs_var.get().strip()
         config.reshade_overtone_chain = bool(self.reshade_chain_var.get())
+        config.reshade_light_for_overtone = bool(self.reshade_light_var.get())
 
         self.app.save_config()
         if wwmi_text != old_wwmi or xxmi_text != old_xxmi:

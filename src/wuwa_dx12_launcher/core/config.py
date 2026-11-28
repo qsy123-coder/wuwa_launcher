@@ -44,6 +44,10 @@ class AppPaths:
         return self.base / "modes"
 
     @property
+    def presets(self) -> Path:
+        return self.base / "presets"
+
+    @property
     def switch_journal(self) -> Path:
         return self.base / "switch-journal.json"
 
@@ -109,6 +113,10 @@ class AppConfig:
     reshade_shader_dirs: str = ""
     reshade_preset_dirs: str = ""
     reshade_overtone_chain: bool = True
+    # Chained ReShade sees Overtone's mod draws but the game's depth buffer,
+    # so depth-based effects (MXAO, SuperDepth3D, DOF) smear a ghost layer
+    # behind characters.  The light preset keeps colour/sharpen only.
+    reshade_light_for_overtone: bool = True
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
@@ -144,6 +152,7 @@ class AppConfig:
                 "overtone_start_client_directly",
                 "reshade_enabled",
                 "reshade_overtone_chain",
+                "reshade_light_for_overtone",
             }:
                 value = bool(value)
             setattr(config, item.name, value)

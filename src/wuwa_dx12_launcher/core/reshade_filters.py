@@ -20,6 +20,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
+from .config import AppPaths
 from .errors import AppError, ErrorCode
 from .ini_manager import IniDocument
 from .win32 import get_file_version_info, parse_version
@@ -28,6 +29,40 @@ GENERAL = "GENERAL"
 RELATIVE_SHADERS = r".\reshade-shaders\Shaders\**"
 RELATIVE_TEXTURES = r".\reshade-shaders\Textures\**"
 CHAIN_PROXY_NAME = "dxgi.reshade.dll"
+
+# 链在 Overtone 后面的 ReShade 只能安全做颜色/锐化类后处理：Overtone 的
+# mod 角色绘制不进游戏的 depth buffer，MXAO / SuperDepth3D / DOF 这类
+# 深度效果会把上一帧的深度套在当前画面上，人物边缘出现一层跟不上的人影。
+LIGHT_PRESET_NAME = "WuWa Overtone Light"
+LIGHT_TECHNIQUES = [
+    "Clarity@Clarity.fx",
+    "Vibrance@Vibrance.fx",
+    "LumaSharpen@LumaSharpen.fx",
+    "Levels@Levels.fx",
+]
+
+
+def light_preset_text() -> str:
+    techniques = ",".join(LIGHT_TECHNIQUES)
+    return (
+        "; WuWa 启动器生成：Overtone 链式滤镜的轻量预设。\n"
+        "; 只含颜色与锐化，不含任何需要 depth buffer 的效果\n"
+        "; （MXAO / SuperDepth3D / DOF 在 Overtone 后面会留下残影）。\n"
+        f"Techniques={techniques}\n"
+        f"TechniqueSorting={techniques}\n"
+    )
+
+
+def ensure_light_preset(directory: Path | str) -> Path:
+    target = Path(directory) / f"{LIGHT_PRESET_NAME}.ini"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    text = light_preset_text()
+    try:
+        if not target.is_file() or target.read_text(encoding="utf-8") != text:
+            target.write_text(text, encoding="utf-8")
+    except OSError:
+        pass
+    return target
 
 
 def split_paths(text: str) -> list[str]:
@@ -92,11 +127,20 @@ class PresetEntry:
 class ReshadeFilters:
     """ReShade 滤镜配置：搜索路径、预设选择、Overtone 链式代理。"""
 
-    def __init__(self, config, game, wwmi_dir: Path | str | None = None) -> None:
+    def __init__(
+        self,
+        config,
+        game,
+        wwmi_dir: Path | str | None = None,
+        presets_dir: Path | str | None = None,
+    ) -> None:
         self.config = config
         self.game = game
         self.wwmi_dir = Path(wwmi_dir) if wwmi_dir else (
             Path(config.wwmi_dir) if getattr(config, "wwmi_dir", "") else None
+        )
+        self.presets_dir = (
+            Path(presets_dir) if presets_dir else AppPaths().presets
         )
 
     # ------------------------------------------------------------------ state
@@ -140,6 +184,8 @@ class ReshadeFilters:
 
     def preset_roots(self) -> list[Path]:
         roots: list[Path] = []
+        ensure_light_preset(self.presets_dir)
+        roots.append(self.presets_dir)
         for value in split_paths(getattr(self.config, "reshade_preset_dirs", "")):
             roots.append(Path(value))
         reshade = self.reshade_dir()
@@ -207,6 +253,20 @@ class ReshadeFilters:
     def resolve_preset(self) -> Path | None:
         return self._configured_preset()
 
+    def light_preset_enabled(self) -> bool:
+        return bool(getattr(self.config, "reshade_light_for_overtone", True))
+
+    def effective_preset(self, mode: str, chained: bool = False) -> Path | None:
+        """Chained Overtone runs force the depth-free light preset.
+
+        The user's own preset is still used for DX11 and plain DX12; only the
+        Overtone chain swaps it, because depth-based effects there leave a
+        ghost layer behind modded characters.
+        """
+        if chained and self.light_preset_enabled():
+            return ensure_light_preset(self.presets_dir)
+        return self.resolve_preset()
+
     def ini_path(self, mode: str) -> Path | None:
         if mode == "dx11":
             reshade = self.reshade_dir()
@@ -230,7 +290,7 @@ class ReshadeFilters:
             texture_entries.append(_with_wildcard(root, ""))
         return shader_entries, texture_entries
 
-    def apply(self, mode: str) -> dict[str, object]:
+    def apply(self, mode: str, chained: bool = False) -> dict[str, object]:
         """Write effect/texture paths and the chosen preset into ReShade.ini.
 
         Existing entries are kept; only missing roots are appended, so a
@@ -251,11 +311,16 @@ class ReshadeFilters:
         if not document.get(GENERAL, "PerformanceMode", ""):
             values["PerformanceMode"] = "0"
 
-        preset = self.resolve_preset()
+        preset = self.effective_preset(mode, chained)
         if preset is not None:
             values["PresetPath"] = str(preset)
             if not document.get(GENERAL, "PresetTransitionDuration", ""):
                 values["PresetTransitionDuration"] = "1000"
+        if chained and self.light_preset_enabled():
+            # Only the light preset's techniques are loaded or compiled, and
+            # ReShade skips its per-effect cache bookkeeping.
+            values["PerformanceMode"] = "1"
+            values["SkipLoadingDisabledEffects"] = "1"
 
         document.upsert(GENERAL, values)
         document.save()
@@ -268,10 +333,10 @@ class ReshadeFilters:
             "applied": True,
         }
 
-    def apply_for_launch(self, mode: str) -> dict[str, object]:
+    def apply_for_launch(self, mode: str, chained: bool = False) -> dict[str, object]:
         if not self.enabled:
             return {"mode": mode, "applied": False, "reason": "未启用滤镜"}
-        return self.apply(mode)
+        return self.apply(mode, chained=chained)
 
     # ------------------------------------------------------------- overtone
     def chain_proxy_source(self, dx12_asset_dir: Path | None) -> Path | None:
