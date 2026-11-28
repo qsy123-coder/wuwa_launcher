@@ -7,6 +7,6 @@ add-on layout and starts the game with ``-dx12``.
 
 __version__ = "0.3.1"
 
-APP_NAME = "鸣潮 DX11 / DX12 双模式启动器"
+APP_NAME = "鸣潮 DX11 / DX12 三模式启动器"
 APP_ID = "WuWaDX12Launcher"
 APP_MUTEX = "WuWaDX12Launcher.SingleInstance"

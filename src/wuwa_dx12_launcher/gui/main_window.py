@@ -41,8 +41,9 @@ class MainWindow(ctk.CTk):
         ctk.set_appearance_mode("dark")
         ctk.set_default_color_theme("blue")
         self.title(f"{APP_NAME}  v{__version__}")
-        self.geometry("1040x860")
-        self.minsize(960, 820)
+        self.geometry("800x560+30+30")
+        self.minsize(760, 520)
+        self.after(60, self._fit_to_screen)
         self.grid_columnconfigure(0, weight=1)
         self.grid_rowconfigure(2, weight=1)
         self._build()
@@ -51,69 +52,117 @@ class MainWindow(ctk.CTk):
             self.after(250, lambda: show_error(self, app.startup_error))
         self.after(120, self.refresh)
 
+    def _fit_to_screen(self) -> None:
+        """Size the window in physical pixels so 150%+ DPI does not clip it.
+
+        CustomTkinter scales a ``geometry("900x600")`` request again by the
+        display scaling factor, which pushed the launcher past the right edge
+        of a 1920-wide screen.  Asking Tk directly for the content's requested
+        size and clamping it to the work area keeps every control on-screen.
+        """
+        try:
+            self.update_idletasks()
+            screen_w = self.winfo_screenwidth()
+            screen_h = self.winfo_screenheight()
+            width = min(max(self.winfo_reqwidth(), 760), screen_w - 60)
+            height = min(max(self.winfo_reqheight(), 520), screen_h - 100)
+            self.tk.call("wm", "geometry", self._w, f"{width}x{height}+30+30")
+        except Exception:
+            pass
+
     def _build(self) -> None:
-        header = ctk.CTkFrame(self, fg_color="transparent")
-        header.grid(row=0, column=0, padx=24, pady=(14, 6), sticky="ew")
-        header.grid_columnconfigure(1, weight=1)
+        hero = ctk.CTkFrame(self, corner_radius=18, fg_color=("gray90", "#0d1520"))
+        hero.grid(row=0, column=0, padx=18, pady=(16, 8), sticky="ew")
+        hero.grid_columnconfigure(0, weight=1)
+
+        hero_left = ctk.CTkFrame(hero, fg_color="transparent")
+        hero_left.grid(row=0, column=0, padx=24, pady=(16, 14), sticky="w")
+
+        title_row = ctk.CTkFrame(hero_left, fg_color="transparent")
+        title_row.grid(row=0, column=0, sticky="w")
         ctk.CTkLabel(
-            header,
-            text="鸣潮 DX11 / DX12 双模式启动器",
-            font=ctk.CTkFont(size=24, weight="bold"),
-            anchor="w",
+            title_row, text="鸣潮", font=ctk.CTkFont(size=32, weight="bold")
         ).grid(row=0, column=0, sticky="w")
         ctk.CTkLabel(
-            header,
-            text="DX11 XXMI + RenoDX  ⇄  DX12 WWMI-DX12 + ReShade  ⇄  DX12 Overtone",
+            title_row,
+            text="WUTHERING WAVES",
+            font=ctk.CTkFont(size=11, weight="bold"),
+            text_color=("gray45", "gray55"),
+        ).grid(row=0, column=1, padx=(12, 0), pady=(10, 0), sticky="w")
+
+        ctk.CTkLabel(
+            hero_left,
+            text="DX11 XXMI  ·  DX12 ReShade  ·  DX12 Overtone",
             font=ctk.CTkFont(size=12),
-            text_color=("gray40", "gray65"),
+            text_color=("gray40", "gray60"),
             anchor="w",
-        ).grid(row=1, column=0, sticky="w", pady=(2, 0))
-        ctk.CTkButton(
-            header,
-            text="设置",
-            width=86,
+        ).grid(row=1, column=0, sticky="w", pady=(2, 10))
+
+        chips = ctk.CTkFrame(hero_left, fg_color="transparent")
+        chips.grid(row=2, column=0, sticky="w")
+        self.mode_chip = ctk.CTkLabel(
+            chips,
+            text=MODE_LABELS.get(self.app.config.mode, "DX12 Mod"),
+            font=ctk.CTkFont(size=11, weight="bold"),
+            fg_color=("gray80", "#1b2a3d"),
+            corner_radius=10,
+            padx=10,
+            pady=3,
+        )
+        self.mode_chip.grid(row=0, column=0, sticky="w")
+        ctk.CTkLabel(
+            chips,
+            text=f"v{__version__}",
+            font=ctk.CTkFont(size=11),
+            fg_color=("gray85", "#16202c"),
+            corner_radius=10,
+            padx=10,
+            pady=3,
+            text_color=("gray30", "gray70"),
+        ).grid(row=0, column=1, padx=(8, 0))
+
+        hero_right = ctk.CTkFrame(hero, fg_color="transparent")
+        hero_right.grid(row=0, column=1, padx=(0, 24), pady=(16, 14), sticky="e")
+        self.banner = ctk.CTkLabel(
+            hero_right,
+            text="正在检测环境 ...",
+            anchor="e",
+            justify="right",
+            wraplength=430,
+            font=ctk.CTkFont(size=12),
+            text_color=("gray35", "gray70"),
+        )
+        self.banner.grid(row=0, column=0, sticky="e", pady=(0, 10))
+
+        self.launch_button = ctk.CTkButton(
+            hero_right,
+            text="开始游戏",
+            height=52,
+            width=250,
+            corner_radius=12,
+            font=ctk.CTkFont(size=17, weight="bold"),
+            command=self.on_launch,
+        )
+        self.launch_button.grid(row=1, column=0, sticky="e")
+        self.deploy_button = ctk.CTkButton(
+            hero_right,
+            text="部署 / 修复",
+            height=30,
+            width=130,
             fg_color="transparent",
             border_width=1,
             text_color=("gray20", "gray80"),
             hover_color=("gray85", "gray28"),
-            command=self.open_settings,
-        ).grid(row=0, column=2, rowspan=2, padx=(12, 0))
-
-        cards = ctk.CTkFrame(self, fg_color="transparent")
-        cards.grid(row=1, column=0, padx=24, pady=(2, 2), sticky="ew")
-        for column in range(2):
-            cards.grid_columnconfigure(column, weight=1, uniform="status-cards")
-        self.card_game = StatusCard(cards, "游戏", self.open_settings)
-        self.card_game.grid(row=0, column=0, padx=(0, 6), pady=6, sticky="ew")
-        self.card_wwmi = StatusCard(cards, "WWMI", self.open_settings)
-        self.card_wwmi.grid(row=0, column=1, padx=(6, 0), pady=6, sticky="ew")
-        self.card_reshade = StatusCard(cards, "ReShade", self.open_settings)
-        self.card_reshade.grid(row=1, column=0, padx=(0, 6), pady=6, sticky="ew")
-        self.card_addon = StatusCard(cards, "WWMI-DX12 Add-on", self.on_deploy)
-        self.card_addon.grid(row=1, column=1, padx=(6, 0), pady=6, sticky="ew")
-
-        center = ctk.CTkFrame(self, fg_color="transparent")
-        center.grid(row=2, column=0, padx=24, pady=(4, 4), sticky="nsew")
-        center.grid_columnconfigure(0, weight=1)
-        center.grid_rowconfigure(3, weight=1)
-
-        self.banner = ctk.CTkLabel(
-            center,
-            text="正在检测环境 ...",
-            anchor="w",
-            justify="left",
-            wraplength=920,
-            font=ctk.CTkFont(size=12),
-            text_color=("gray35", "gray70"),
+            command=self.on_deploy,
         )
-        self.banner.grid(row=0, column=0, sticky="ew", padx=4, pady=(6, 8))
+        self.deploy_button.grid(row=2, column=0, sticky="e", pady=(8, 0))
 
-        options = ctk.CTkFrame(center, corner_radius=12, fg_color=("gray92", "gray17"))
-        options.grid(row=1, column=0, sticky="ew", padx=4, pady=4)
-        options.grid_columnconfigure(1, weight=1)
+        options = ctk.CTkFrame(self, corner_radius=14, fg_color=("gray92", "gray17"))
+        options.grid(row=1, column=0, padx=18, pady=(6, 6), sticky="ew")
+        options.grid_columnconfigure(4, weight=1)
 
-        ctk.CTkLabel(options, text="模式", width=58, anchor="w").grid(
-            row=0, column=0, padx=(16, 8), pady=(12, 6), sticky="w"
+        ctk.CTkLabel(options, text="启动方式", width=64, anchor="w").grid(
+            row=0, column=0, padx=(18, 8), pady=10, sticky="w"
         )
         mode_value = MODE_LABELS.get(self.app.config.mode, "DX12 Mod")
         self.mode_var = ctk.StringVar(value=mode_value)
@@ -123,10 +172,10 @@ class MainWindow(ctk.CTk):
             variable=self.mode_var,
             command=self._on_mode,
         )
-        self.mode_segment.grid(row=0, column=1, padx=(0, 16), pady=(12, 6), sticky="w")
+        self.mode_segment.grid(row=0, column=1, padx=(0, 18), pady=10, sticky="w")
 
-        ctk.CTkLabel(options, text="画质", width=58, anchor="w").grid(
-            row=1, column=0, padx=(16, 8), pady=(6, 12), sticky="w"
+        ctk.CTkLabel(options, text="画质", width=44, anchor="w").grid(
+            row=0, column=2, padx=(8, 8), pady=10, sticky="w"
         )
         self.tier_var = ctk.StringVar(value=self.app.config.resource_tier.upper())
         self.tier_segment = ctk.CTkSegmentedButton(
@@ -135,7 +184,7 @@ class MainWindow(ctk.CTk):
             variable=self.tier_var,
             command=self._on_tier,
         )
-        self.tier_segment.grid(row=1, column=1, padx=(0, 16), pady=(6, 12), sticky="w")
+        self.tier_segment.grid(row=0, column=3, padx=(0, 12), pady=10, sticky="w")
         self.tier_hint = ctk.CTkLabel(
             options,
             text="",
@@ -143,49 +192,42 @@ class MainWindow(ctk.CTk):
             text_color=("gray40", "gray65"),
             font=ctk.CTkFont(size=11),
         )
-        self.tier_hint.grid(row=1, column=2, padx=(0, 16), pady=(6, 12), sticky="w")
+        self.tier_hint.grid(row=0, column=4, padx=(0, 18), pady=10, sticky="w")
 
-        actions = ctk.CTkFrame(center, fg_color="transparent")
-        actions.grid(row=2, column=0, sticky="ew", padx=4, pady=(10, 4))
-        actions.grid_columnconfigure(0, weight=1)
-        actions.grid_columnconfigure(1, weight=0)
+        env = ctk.CTkFrame(self, fg_color="transparent")
+        env.grid(row=2, column=0, padx=18, pady=(6, 2), sticky="nsew")
+        env.grid_columnconfigure(0, weight=1)
+        env.grid_columnconfigure(1, weight=1)
+        ctk.CTkLabel(
+            env,
+            text="运行环境",
+            anchor="w",
+            font=ctk.CTkFont(size=12, weight="bold"),
+            text_color=("gray35", "gray60"),
+        ).grid(row=0, column=0, columnspan=2, sticky="w", padx=6, pady=(2, 2))
+        self.card_game = StatusCard(env, "游戏", self.open_settings)
+        self.card_game.grid(row=1, column=0, padx=(0, 6), pady=4, sticky="ew")
+        self.card_wwmi = StatusCard(env, "WWMI", self.open_settings)
+        self.card_wwmi.grid(row=1, column=1, padx=(6, 0), pady=4, sticky="ew")
+        self.card_reshade = StatusCard(env, "ReShade / 滤镜", self.open_settings)
+        self.card_reshade.grid(row=2, column=0, padx=(0, 6), pady=4, sticky="ew")
+        self.card_addon = StatusCard(env, "WWMI-DX12 Add-on", self.on_deploy)
+        self.card_addon.grid(row=2, column=1, padx=(6, 0), pady=4, sticky="ew")
 
-        self.launch_button = ctk.CTkButton(
-            actions,
-            text="启动游戏",
-            height=46,
-            width=230,
-            font=ctk.CTkFont(size=15, weight="bold"),
-            command=self.on_launch,
-        )
-        self.launch_button.grid(row=0, column=0, sticky="w")
-        self.deploy_button = ctk.CTkButton(
-            actions,
-            text="部署 / 修复",
-            height=46,
-            width=150,
-            fg_color="transparent",
-            border_width=1,
-            text_color=("gray20", "gray80"),
-            hover_color=("gray85", "gray28"),
-            command=self.on_deploy,
-        )
-        self.deploy_button.grid(row=0, column=1, sticky="e")
-
-        secondary = ctk.CTkFrame(center, fg_color="transparent")
-        secondary.grid(row=3, column=0, sticky="new", padx=4, pady=(4, 4))
-        for index, (text, command) in enumerate(
-            [
-                ("打开 Mods", self.on_mods),
-                ("本地 zip 部署", self.on_deploy_local),
-                ("日志", self.on_logs),
-                ("恢复 DX11 基线", self.on_restore_baseline),
-                ("备份 / 恢复", self.on_backup),
-            ]
-        ):
-            secondary.grid_columnconfigure(index, weight=1)
+        actions = ctk.CTkFrame(self, fg_color="transparent")
+        actions.grid(row=3, column=0, padx=18, pady=(4, 2), sticky="ew")
+        quick = [
+            ("打开 Mods", self.on_mods),
+            ("本地 zip 部署", self.on_deploy_local),
+            ("打开日志", self.on_logs),
+            ("备份 / 恢复", self.on_backup),
+            ("恢复 DX11 基线", self.on_restore_baseline),
+            ("设置", self.open_settings),
+        ]
+        for index, (text, command) in enumerate(quick):
+            actions.grid_columnconfigure(index, weight=1)
             ctk.CTkButton(
-                secondary,
+                actions,
                 text=text,
                 height=32,
                 fg_color="transparent",
@@ -195,14 +237,9 @@ class MainWindow(ctk.CTk):
                 command=command,
             ).grid(row=0, column=index, padx=4, sticky="ew")
 
-        self.progress = ctk.CTkProgressBar(center, height=4)
-        self.progress.grid(row=4, column=0, sticky="ew", padx=4, pady=(8, 0))
-        self.progress.set(0)
-        self.progress.grid_remove()
-
         status = ctk.CTkFrame(self, fg_color="transparent")
-        status.grid(row=3, column=0, padx=24, pady=(4, 14), sticky="ew")
-        status.grid_columnconfigure(0, weight=1)
+        status.grid(row=4, column=0, padx=22, pady=(2, 8), sticky="ew")
+        status.grid_columnconfigure(1, weight=1)
         self.status_label = ctk.CTkLabel(
             status,
             text="就绪",
@@ -211,6 +248,10 @@ class MainWindow(ctk.CTk):
             text_color=("gray40", "gray65"),
         )
         self.status_label.grid(row=0, column=0, sticky="w")
+        self.progress = ctk.CTkProgressBar(status, height=4)
+        self.progress.grid(row=0, column=1, padx=12, sticky="ew")
+        self.progress.set(0)
+        self.progress.grid_remove()
         self.version_label = ctk.CTkLabel(
             status,
             text=f"v{__version__}",
@@ -218,7 +259,7 @@ class MainWindow(ctk.CTk):
             font=ctk.CTkFont(size=11),
             text_color=("gray50", "gray50"),
         )
-        self.version_label.grid(row=0, column=1, sticky="e")
+        self.version_label.grid(row=0, column=2, sticky="e")
 
     def _on_close(self) -> None:
         try:
@@ -496,8 +537,10 @@ class MainWindow(ctk.CTk):
             self.launch_button.configure(state="disabled")
             return
         target = LABEL_MODES.get(self.mode_var.get(), "dx12")
+        if hasattr(self, "mode_chip"):
+            self.mode_chip.configure(text=MODE_LABELS.get(target, "DX12 Mod"))
         self.launch_button.configure(
-            text=f"切换并启动 {TARGET_NAMES.get(target, 'DX12')}"
+            text=f"启动 {TARGET_NAMES.get(target, 'DX12')}"
         )
         ready = bool(
             self.report
