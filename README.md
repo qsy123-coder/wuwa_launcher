@@ -1,0 +1,223 @@
+﻿# 鸣潮 DX11 / DX12 双模式启动器
+
+独立 Windows 启动器，严格按两个参考实现：
+
+- **XXMI Launcher**：DX11 使用用户当前 XXMI + WWMI + ReShade/RenoDX 注入链。
+- **GameBanana tools/24450（WWMI-DX12）**：DX12 使用 ReShade 6.8+ add-on。
+
+启动器负责：检测游戏 / WWMI / ReShade / add-on，冻结 DX11 基线，准备 DX12 资产，一键结束进程、切换 Win64 文件、启动游戏并校验模块/日志；失败自动回滚。
+
+## 小白便携版（推荐给最终用户）
+
+产物：
+
+```text
+dist\WuWaLauncher\WuWaLauncher.exe           管理员清单版
+dist\WuWaLauncher\WuWaLauncher-Standard.exe  标准用户版（推荐）
+dist\WuWaLauncher\payload\
+dist\WuWaLauncher-portable-0.2.14-20261125.zip   # 解压即用（约 780 MB，含四份 DLSS5 运行时）
+```
+
+使用：
+
+1. 解压 zip 到任意可写目录（不要只解压 exe）。
+2. 双击 `WuWaLauncher-Standard.exe`（推荐）或 `WuWaLauncher.exe`，UAC 点“是”（只需一次）。
+3. 第一次会自动检测鸣潮、准备内置 XXMI、生成/签名配置、冻结 DX11 基线。
+4. 点“开始游戏（推荐）”（DX11）。想试 DX12 点下面那行“尝试 DX12”，失败会自动回 DX11。
+
+便携版特性：
+
+- 不需要安装 Python / XXMI / ReShade；`payload` 内置核心。
+- 已有 `F:\XXMI` 的用户自动复用现有 XXMI；没有的用户从 `payload` 释放到 `data\XXMI`。
+- 首次在 `data\XXMI\Resources\Security` 生成 ECDSA P-384 密钥，签名 `extra_libraries`，不把私钥打进 payload。
+- 默认 DX11；RenoDX 1114 自动结束进程重试一次。
+- 内置 RenoDX DLSS5 v7.5 中文插件（单插件）；首次准备/一键修复会备份并清理游戏 `Win64` 与 `WWMI\reshade` 里旧的 ReShade/DLSS5 冲突文件。
+- DLSS5 神经渲染运行时按显卡自动选择：RTX 20/30、40、50 各用专用版；启动失败会先切内置 XXMI 再试，仍失败才落通用版；识别不到显卡时用通用版。
+- `[RenoDX.DLSS5]` 新装默认 `NRPasses=1`、`NRResolutionScale=0.6`、`NRLookMode=0`、`NRLookStabilize=0`；每次 DX11 启动前强制 `NRPasses<=1`、`NRResolutionScale<=0.6`、`NRLookStabilize=0`，避免多层/全分辨率触发 D3D11 bridge lost，以及 NR 时域稳定化引起的画面闪烁。
+- Mod 放在 `data\XXMI\WWMI\Mods`；旧 XXMI（含 `%APPDATA%\XXMI Launcher\WWMI\Mods`）里的 Mod 会在首次准备/一键修复时自动复制过来，原目录不动。
+- 手动选择只含 WWMI 的 XXMI（缺 `WWMI\reshade\d3d12.dll`、`d3d11.dll` 或 `XXMI Launcher.exe`）时，纯英文路径会从内置 XXMI 自动补齐缺失文件，不覆盖已有文件；路径含中文或补不齐时自动改用内置 XXMI（3DMigoto 在非 ASCII 路径下会在游戏首帧退出）。
+- 不完整的已有 XXMI（缺 `WWMI\reshade\d3d12.dll` 或 `Core\WWMI`）在自动扫描时会被跳过，自动改用内置 XXMI。
+- 切回 DX11 时自动清理游戏目录里残留的 DX12 ReShade `dxgi.dll`，避免 `E032` 注入冲突。
+- `data\` 保存配置/备份/日志，可整体备份；删除后重新准备。
+- 诊断包不包含 `private_key.der`；导出后自动打开 zip 所在文件夹。
+
+构建：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\build_release.ps1
+```
+
+`build_release.ps1` 会调用 `build_portable.ps1` 生成管理员版与 payload，再用 Nuitka 生成标准用户版，清理 `data\` 后压缩为
+`dist\WuWaLauncher-portable-<版本>-<日期>.zip`，并写出 `SHA256SUMS-<版本>.txt`。
+只构建管理员版可单独运行 `build_portable.ps1`；云电脑测试包用 `build_cloud_kit.ps1`。
+
+## 两条链路
+
+| 模式 | 入口 | 参数 | Mod 层 |
+|---|---|---|---|
+| DX11 | `XXMI Launcher.exe -x WWMI -n`（无窗口） | XXMI 配置 + `d3d11_mode_cmd_args=-dx11` | `3dmloader` + `d3d11.dll` + ReShade/RenoDX `d3d12.dll` |
+| DX12 | `Wuthering Waves.exe`（UAC 提升） | `-krqlv=<uhd\|hd\|sd> -dx12` | ReShade `dxgi.dll` + `wwmi_dx12.addon64` |
+
+DX11 不自行调用 `3dmloader.Inject`：XXMI 已经处理注入时机和 `extra_libraries`，重复注入会触发 1114。启动器只调用 XXMI 自带的 `-n/--nogui` 与 `-x WWMI`。
+
+## 前置条件
+
+1. 用 XXMI Launcher 安装好 WWMI（目录包含 `d3dx.ini` 与 `Core\WWMI`），并确认手动点 Launch 能正常启动、RenoDX 可用。
+2. 保持当前可用的 DX11 状态（旧 `dxgi.dll`/`d3d12.dll`、`Engine.ini`、`XXMI Launcher Config.json`、`d3dx.ini`、`d3dx_user.ini`）；启动器第一次运行会把这份状态冻结成基线。
+3. 运行本启动器，点击“恢复 DX11 基线”或直接启动一次，完成资产准备。
+
+如果 `Win64\dxgi.dll` 已被其他组件占用，启动器会显示 **E006**，不会覆盖或重命名它。按 WWMI-DX12 的要求，`dxgi.dll` 必须是 ReShade；先处理占用该文件的其他代理，再安装 ReShade。
+
+## 功能
+
+- 游戏目录检测：Kuro 启动器、注册表、XXMI 配置、Steam/Epic 库、常见目录、手动选择。
+- WWMI 检测与版本读取（`Core\WWMI\WuWa-Model-Importer.ini`）。
+- ReShade 检测：`dxgi.dll` 的 ProductName 与版本（≥ 6.8.0）。
+- WWMI-DX12 部署：
+  - GitHub release 下载；
+  - SHA-256 校验；
+  - zip 白名单解压（拒绝 `..`、绝对路径、符号链接）；
+  - `wwmi_dx12.addon64` 放到 `ReShade.ini` 的 `AddonPath`；
+  - `wwmi_dx12\` 运行时放到 `Win64`；
+  - `wwmi_dx12.ini` 写入 `wwmi_dir`（UTF-16 LE）。
+- `Engine.ini` 六个流送键；`UserEngine.ini` 一个骨骼 LOD 键；`Engine.ini` 启动时只读 60 秒。
+- DX12 启动通过 `ShellExecuteW` 的 `runas` 触发 UAC（游戏 exe 的 manifest 是 `requireAdministrator`）。
+- 备份/恢复：部署、写 ini、每次模式切换前自动备份；`prune` 不删除手工/预恢复备份。
+- 代理：自动 / 手动 / WinINET 系统代理 / 直连。
+- DX11 入口：`XXMI Launcher.exe -x WWMI -n`，自动同步 `resource_tier`，不改 `extra_libraries`/签名/`d3dx.ini`。
+- 双模式切换：一次点击结束游戏/XXMI → 备份 → 安装 → 哈希校验 → 启动；失败自动回滚并清理新文件。
+- RenoDX 1114：自动结束进程并重试一次。
+- 日志与错误码。
+
+## 运行
+
+要求：Windows 10/11 x64、Python 3.12。
+
+```powershell
+cd F:\Projects\wuwa_launcher
+python -m pip install -r requirements.txt
+python run.py
+```
+
+也可以双击 `start.bat`。
+
+CLI：
+
+```powershell
+python run.py --check
+python run.py --deploy
+python run.py --prepare                 # 冻结 DX11 基线 + 准备 DX12 资产
+python run.py --status                  # 当前模式 / 哈希问题
+python run.py --switch dx11             # 切换并启动 DX11（XXMI -n）
+python run.py --switch dx12             # 切换并启动 DX12
+python run.py --switch dx12 --no-launch # 只换文件，不启动
+python run.py --launch                  # 按当前检测到的模式启动
+python run.py --restore-baseline        # 恢复到当前可用的 DX11 状态
+python run.py --deploy --zip .\wwmi-dx12.zip
+python run.py --check --game-root "F:\Wuthering Waves\Wuthering Waves Game"
+python run.py --check --wwmi-dir "F:\XXMI\WWMI"
+```
+
+## 测试
+
+```powershell
+python run_tests.py
+```
+
+覆盖：ini 编码/幂等写入、游戏/WWMI/ReShade 检测、zip 安全解压、Engine.ini 只读、启动参数、UAC 启动路径、备份恢复、模式资产/切换/回滚、XXMI `-x WWMI -n` 参数、RenoDX 1114 重试。
+
+全自动真实游戏 E2E（脚本自行通过 UAC 提升；默认每轮 DX11 → DX12 → DX11，并最终恢复基线）：
+
+```powershell
+python tools\e2e_dual_mode.py --rounds 1
+python tools\e2e_dual_mode.py --rounds 1 --frame-wait 60   # 额外观察 RenoDX SR create
+python tools\e2e_dual_mode.py --skip-launch               # 只测文件切换/回滚，无需 UAC
+```
+
+报告写到 `%APPDATA%\WuWaDX12Launcher\logs\e2e-dual-mode-*.json`，过程日志写到仓库根目录 `e2e-dual-mode.log`。
+
+## 构建
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\build.ps1
+```
+
+产物：`dist\WuWaDX12Launcher.exe`（Nuitka onefile，无控制台）。
+
+## 本地数据
+
+| 路径 | 用途 |
+|---|---|
+| `%APPDATA%\WuWaDX12Launcher\config.json` | 配置 |
+| `%APPDATA%\WuWaDX12Launcher\backups\` | ini/add-on/切换前备份 |
+| `%APPDATA%\WuWaDX12Launcher\modes\baseline\` | 冻结的 DX11 基线（含 XXMI 配置） |
+| `%APPDATA%\WuWaDX12Launcher\modes\dx12\` | DX12 ReShade + wwmi_dx12 资产 |
+| `%APPDATA%\WuWaDX12Launcher\cache\` | WWMI-DX12 下载缓存 |
+| `%APPDATA%\WuWaDX12Launcher\logs\launcher.log` | 启动器日志（轮转 5 份） |
+| `%APPDATA%\WuWaDX12Launcher\logs\startup.log` | 早期启动日志（便携版位于 `data\logs\startup.log`） |
+| `...\logs\crash-*.txt` | 未捕获异常完整堆栈 |
+| `...\logs\last-run.json` | 崩溃前最后到达的启动阶段 |
+| `%APPDATA%\WuWaDX12Launcher\logs\e2e-dual-mode-*.json` | 自动化 E2E 报告 |
+
+启动早期日志在 `Application()` 之前写入，失败时会自动回退到
+`%APPDATA%`、`%LOCALAPPDATA%`、`%TEMP%\WuWaLauncher-logs`。
+排查命令：
+
+```text
+WuWaLauncher-Standard.exe --logs       # 列出所有日志文件位置
+WuWaLauncher-Standard.exe --diagnose   # 生成 WuWaDiagnostics-*.zip
+```
+
+诊断包会收集所有轮转日志、`startup.log`、崩溃记录、`last-run.json`、
+解释器/依赖/tkinter/环境变量、系统与显卡探测、路径检查。
+即使 `Application()` 初始化失败，`--diagnose` 仍会生成应急诊断包。
+
+## 启动参数
+
+```text
+Wuthering Waves.exe -krqlv=<uhd|hd|sd> -dx12
+```
+
+附加参数里的 `-dx11`、`-dx12`、`-d3d11`、`-d3d12`、`-krqlv` 会被过滤，避免冲突。
+
+## 常见问题
+
+**E006：dxgi.dll 不是 ReShade**
+`Win64\dxgi.dll` 被其他组件占用。WWMI-DX12 要求 ReShade 作为 `dxgi.dll`。点击 ReShade 卡片上的 **“处理冲突”**：启动器会把 `Win64\dxgi.dll` 与 `Win64\d3d12.dll` 备份到 `%APPDATA%\WuWaDX12Launcher\backups`，然后移走这两个文件；之后安装 ReShade 6.8+ Full Add-on Support。启动器不会直接删除，备份可恢复。
+
+**E005：未检测到 ReShade**
+安装 ReShade 6.8.0+ 的 Full Add-on Support 版本到 `Win64`，选择 DirectX 10/11/12。
+
+**E007：ReShade 版本过低**
+升级到 6.8.0 或更高。
+
+**E023 / WinError 740：启动需要管理员权限**
+游戏 exe manifest 要求 `requireAdministrator`。启动器用 `ShellExecuteW` 的 `runas` 触发 UAC，点“是”即可；UAC 被禁用时右键 `start.bat` → 以管理员身份运行。
+
+**怎么确认 Mod 加载成功**
+
+1. 游戏内按 **Home** 打开 ReShade，找到 **`wwmi-dx12`** 面板；`Active mods` 大于 0 才算加载。
+2. 看 `Win64\ReShade.log` 最近一次启动：
+   - 成功：`Loading add-on from '...\wwmi_dx12.addon64' ...`，没有 `Skipped`。
+   - 失败：`Skipped loading add-on ... because this build of ReShade has only limited add-on functionality`。
+     说明当前是 ReShade 标准构建，不是 **Full Add-on Support** 构建；点 add-on 卡片上的 **“更换 Full”**，选择 Full Add-on Support 的代理 DLL。
+3. 在 `wwmi_dx12.ini`（UTF-16 LE）里设 `debug=1`，重启游戏后会生成 `Win64\wwmi_dx12_addon.log`；也可在 add-on 窗口勾选 Debug log。
+4. 新装/修改 Mod 后按 **F10** 重载。
+
+启动器现在会读取 `ReShade.log`：如果日志显示 limited add-on，会报 **E015** 并在 Add-on 卡片显示“ReShade 构建跳过 wwmi_dx12.addon64”。
+
+**游戏内没有 Mod**
+确认游戏以 DX12 启动，ReShade Home 中能看到 `wwmi-dx12` 面板；确认 add-on 已部署，`wwmi_dx12.ini` 的 `wwmi_dir` 指向正确 WWMI 目录。
+
+**Engine.ini 一直只读**
+设置 → 维护 → “清除 Engine.ini 只读”。
+
+**DX11 启动时 RenoDX 报 1114**
+RenoDX 的 `DllMain` 在游戏尚未初始化 DLSS 时可能返回 1114。启动器会自动结束进程并重试一次；连续失败时先手动用 XXMI 启动一次并进入游戏，再回来点 DX11，或检查 `F:\XXMI\WWMI\reshade\renodx-*.addon64` 是否完整。
+
+**切回 DX11 后想恢复到我原来的状态**
+点击“恢复 DX11 基线”或运行 `python run.py --restore-baseline`。基线包含旧 `dxgi.dll`/`d3d12.dll`、`Engine.ini`/`UserEngine.ini`、`XXMI Launcher Config.json`（额外库与签名原样）、`d3dx.ini`、`d3dx_user.ini`；恢复后可直接打开 XXMI 正常启动。
+
+## 许可证
+
+GPL-3.0。上游项目与许可证见 `THIRD-PARTY-NOTICES.md`。

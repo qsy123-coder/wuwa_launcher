@@ -1,0 +1,160 @@
+from __future__ import annotations
+
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+
+from wuwa_dx12_launcher.app import Application
+from wuwa_dx12_launcher.core.config import AppConfig
+from wuwa_dx12_launcher.core.portable_paths import PortablePaths
+
+
+def make_bundle(base: Path) -> PortablePaths:
+    paths = PortablePaths(root=base, payload=base / "payload", data=base / "data")
+    xxmi = paths.xxmi
+    (xxmi / "WWMI" / "reshade").mkdir(parents=True)
+    (xxmi / "WWMI" / "d3dx.ini").write_bytes(b"d3dx")
+    (xxmi / "WWMI" / "d3d11.dll").write_bytes(b"d3d11")
+    (xxmi / "WWMI" / "d3dcompiler_47.dll").write_bytes(b"compiler")
+    (xxmi / "WWMI" / "reshade" / "d3d12.dll").write_bytes(b"d3d12")
+    (xxmi / "Resources" / "Bin").mkdir(parents=True)
+    (xxmi / "Resources" / "Bin" / "XXMI Launcher.exe").write_bytes(b"exe")
+    return paths
+
+
+class AvoidNonAsciiXxmiTests(unittest.TestCase):
+    def test_switches_cjk_xxmi_to_bundle(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            paths = make_bundle(base)
+            app = object.__new__(Application)
+            app.portable = paths
+            app.config = AppConfig(
+                wwmi_dir=str(base / "新建文件夹" / "XXMI" / "WWMI"),
+                xxmi_exe=str(base / "新建文件夹" / "XXMI" / "Resources" / "Bin" / "XXMI Launcher.exe"),
+                bootstrapped=True,
+            )
+            saved: list[bool] = []
+            app.save_config = lambda: saved.append(True)  # type: ignore[method-assign]
+
+            app._avoid_non_ascii_xxmi()
+
+            self.assertEqual(app.config.wwmi_dir, str(paths.xxmi / "WWMI"))
+            self.assertEqual(
+                app.config.xxmi_exe,
+                str(paths.xxmi / "Resources" / "Bin" / "XXMI Launcher.exe"),
+            )
+            self.assertTrue(app.config.use_bundled_xxmi)
+            self.assertEqual(saved, [True])
+
+    def test_launch_fallback_switches_custom_to_bundle(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            paths = make_bundle(base)
+            app = object.__new__(Application)
+            app.portable = paths
+            app.config = AppConfig(
+                wwmi_dir=str(base / "XXMI" / "WWMI"),
+                xxmi_exe=str(base / "XXMI" / "Resources" / "Bin" / "XXMI Launcher.exe"),
+                bootstrapped=True,
+            )
+            saved: list[bool] = []
+            app.save_config = lambda: saved.append(True)  # type: ignore[method-assign]
+
+            self.assertTrue(app.prefer_bundled_xxmi())
+            self.assertEqual(app.config.wwmi_dir, str(paths.xxmi / "WWMI"))
+            self.assertTrue(app.config.use_bundled_xxmi)
+            self.assertEqual(saved, [True])
+            self.assertFalse(app.prefer_bundled_xxmi())
+
+    def test_launch_fallback_releases_unreleased_bundle(self) -> None:
+        """A fresh portable reuses C:\\XXMI and never extracts data\\XXMI.
+
+        The E021 fallback must still switch to the bundled tree (bootstrap
+        releases it) instead of skipping to the runtime swap, which is what
+        the PC114-...-201952 package showed.
+        """
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            paths = make_bundle(base)
+            shutil.move(str(paths.xxmi), str(paths.payload / "XXMI"))
+            self.assertFalse(paths.xxmi.exists())
+
+            app = object.__new__(Application)
+            app.portable = paths
+            app.config = AppConfig(
+                wwmi_dir=str(base / "XXMI" / "WWMI"),
+                xxmi_exe=str(base / "XXMI" / "Resources" / "Bin" / "XXMI Launcher.exe"),
+                bootstrapped=True,
+            )
+            saved: list[bool] = []
+            app.save_config = lambda: saved.append(True)  # type: ignore[method-assign]
+
+            self.assertTrue(app.prefer_bundled_xxmi())
+            self.assertEqual(app.config.wwmi_dir, str(paths.xxmi / "WWMI"))
+            self.assertTrue(app.config.use_bundled_xxmi)
+            self.assertFalse(app.config.bootstrapped)
+            self.assertEqual(saved, [True])
+
+    def test_launch_fallback_skips_when_payload_bundle_incomplete(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            paths = PortablePaths(root=base, payload=base / "payload", data=base / "data")
+            (paths.payload / "XXMI" / "WWMI").mkdir(parents=True)
+            app = object.__new__(Application)
+            app.portable = paths
+            app.config = AppConfig(
+                wwmi_dir=str(base / "XXMI" / "WWMI"),
+                bootstrapped=True,
+            )
+            app.save_config = lambda: None  # type: ignore[method-assign]
+
+            self.assertFalse(app.prefer_bundled_xxmi())
+            self.assertEqual(app.config.wwmi_dir, str(base / "XXMI" / "WWMI"))
+
+    def test_runtime_fallback_copies_universal_and_sets_marker(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            paths = make_bundle(base)
+            runtimes = paths.payload / "runtimes"
+            runtimes.mkdir(parents=True)
+            universal = runtimes / "nvngx_dlssnr_universal.dll"
+            universal.write_bytes(b"universal")
+            wwmi = base / "XXMI" / "WWMI"
+            (wwmi / "reshade").mkdir(parents=True)
+            current = wwmi / "reshade" / "nvngx_dlssnr.dll"
+            current.write_bytes(b"per-generation")
+
+            app = object.__new__(Application)
+            app.portable = paths
+            app.config = AppConfig(wwmi_dir=str(wwmi), bootstrapped=True)
+            app.save_config = lambda: None  # type: ignore[method-assign]
+
+            self.assertTrue(app.runtime_fallback())
+            self.assertEqual(current.read_bytes(), b"universal")
+            self.assertTrue((paths.data / "force-universal-runtime").is_file())
+            self.assertFalse(app.runtime_fallback())
+
+    def test_ascii_xxmi_is_untouched(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            paths = make_bundle(base)
+            original = base / "XXMI" / "WWMI"
+            app = object.__new__(Application)
+            app.portable = paths
+            app.config = AppConfig(
+                wwmi_dir=str(original),
+                xxmi_exe=str(original.parent / "Resources" / "Bin" / "XXMI Launcher.exe"),
+                bootstrapped=True,
+            )
+            app.save_config = lambda: None  # type: ignore[method-assign]
+
+            app._avoid_non_ascii_xxmi()
+
+            self.assertEqual(app.config.wwmi_dir, str(original))
+            self.assertFalse(app.config.use_bundled_xxmi)
+
+
+if __name__ == "__main__":
+    unittest.main()

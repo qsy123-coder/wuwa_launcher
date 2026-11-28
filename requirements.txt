@@ -1,0 +1,6 @@
+customtkinter==5.2.2
+darkdetect>=0.8
+pillow>=10
+psutil>=7.0
+requests>=2.34
+cryptography>=42

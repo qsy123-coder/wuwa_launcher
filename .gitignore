@@ -1,0 +1,39 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+
+# Build outputs
+dist/
+build/
+.build/
+*.spec
+
+# Runtime state, logs, dumps
+data/
+.diag/
+.diag$x/
+_diag*/
+*.log
+fresh-test-out.txt
+full-test-out.txt
+e2e-dual-mode.log
+
+# Screenshots captured during manual testing
+screen-*.png
+
+# Large prebuilt binaries (shipped via GitHub Releases, not git)
+assets/dlss5-runtimes/
+tools/swapchain_proxy/*.exe
+tools/swapchain_proxy/*.dll
+
+# Local secrets / credentials
+*.pem
+*.der
+*.pfx
+private_key.*
+.env

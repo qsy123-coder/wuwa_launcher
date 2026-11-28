@@ -1,0 +1,421 @@
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from . import APP_MUTEX, APP_NAME, __version__
+from .app import Application
+from .core import startup_log
+from .core.diagnostics import log_error
+from .core.errors import AppError
+from .core.paths import check_environment
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="wuwa-dx12-launcher",
+        description=f"{APP_NAME} v{__version__}",
+    )
+    parser.add_argument("--gui", action="store_true", help="启动图形界面（默认）")
+    parser.add_argument("--check", action="store_true", help="检测环境并输出 JSON")
+    parser.add_argument("--deploy", action="store_true", help="部署/修复 WWMI-DX12 add-on")
+    parser.add_argument("--launch", action="store_true", help="启动当前模式")
+    parser.add_argument("--switch", choices=["dx11", "dx12"], help="切换模式并启动")
+    parser.add_argument("--no-launch", action="store_true", help="仅切换文件，不启动游戏")
+    parser.add_argument("--prepare", action="store_true", help="冻结 DX11 基线并准备 DX12 资产")
+    parser.add_argument("--bootstrap", action="store_true", help="便携版首次准备")
+    parser.add_argument("--portable-check", action="store_true", help="输便携路径/核心/Mod 状态")
+    parser.add_argument("--diagnose", action="store_true", help="打包诊断信息")
+    parser.add_argument("--logs", action="store_true", help="输出日志文件位置（不启动）")
+    parser.add_argument("--advanced", action="store_true", help="打开高级界面")
+    parser.add_argument("--no-admin", action="store_true", help="标准用户模式（不要求管理员）")
+    parser.add_argument("--status", action="store_true", help="输出双模式状态")
+    parser.add_argument("--restore-baseline", action="store_true", help="恢复当前可用的 DX11 基线")
+    parser.add_argument("--tier", choices=["uhd", "hd", "sd"], help="画质档位")
+    parser.add_argument("--zip", type=Path, help="使用本地 wwmi-dx12 zip")
+    parser.add_argument("--game-root", type=Path, help="覆盖游戏根目录")
+    parser.add_argument("--wwmi-dir", type=Path, help="覆盖 WWMI 目录")
+    parser.add_argument("--xxmi", type=Path, help="覆盖 XXMI Launcher.exe")
+    parser.add_argument("--debug", action="store_true", help="输出调试日志")
+    parser.add_argument(
+        "--coexist",
+        action="store_true",
+        help="DX11 插帧共存：把 3DMigoto 初始化提前到 --coexist-delay 毫秒",
+    )
+    parser.add_argument(
+        "--coexist-delay",
+        type=int,
+        help="插帧共存的 3DMigoto 初始化延迟（毫秒，默认 150，允许 50-5000）",
+    )
+    return parser
+
+
+def _apply_overrides(app: Application, args: argparse.Namespace) -> None:
+    if args.game_root:
+        app.config.game_root = str(args.game_root)
+    if args.wwmi_dir:
+        app.config.wwmi_dir = str(args.wwmi_dir)
+    if args.xxmi:
+        app.config.xxmi_exe = str(args.xxmi)
+    if args.tier:
+        app.config.resource_tier = args.tier
+    if args.debug:
+        app.config.debug_log = True
+    if args.advanced:
+        app.config.advanced_ui = True
+    if args.no_admin:
+        app.dual_mode.require_admin = False
+    if getattr(args, "coexist", False):
+        app.config.coexist = True
+    if getattr(args, "coexist_delay", None) is not None:
+        app.config.coexist_delay_ms = max(50, min(5000, int(args.coexist_delay)))
+
+
+def _command_name(args: argparse.Namespace) -> str:
+    for name in (
+        "check",
+        "deploy",
+        "launch",
+        "switch",
+        "prepare",
+        "bootstrap",
+        "portable_check",
+        "diagnose",
+        "status",
+        "restore_baseline",
+        "logs",
+    ):
+        if getattr(args, name, None):
+            return name
+    return "gui"
+
+
+def _json_print(data: object) -> None:
+    print(json.dumps(data, ensure_ascii=False, indent=2))
+
+
+def log_locations(app: Application | None = None) -> dict[str, object]:
+    startup = startup_log.log_path()
+    dirs = [str(d) for d in startup_log.candidate_dirs()]
+    files: list[str] = []
+    seen: set[str] = set()
+    roots: list[Path] = [Path(d) for d in dirs]
+    if app is not None:
+        try:
+            roots.insert(0, Path(app.paths.logs))
+        except Exception:
+            pass
+    for root in roots:
+        try:
+            if not root.is_dir():
+                continue
+            for item in sorted(root.iterdir()):
+                if item.is_file():
+                    key = str(item).lower()
+                    if key not in seen:
+                        seen.add(key)
+                        files.append(str(item))
+        except OSError:
+            continue
+    return {
+        "startup_log": str(startup) if startup else "",
+        "startup_log_dir": str(startup_log.log_dir() or ""),
+        "startup_dirs": dirs,
+        "files": files,
+    }
+
+
+def _wait_for_elevated_child(timeout: float = 10.0) -> bool:
+    """Wait for the elevated process to write a new startup marker.
+
+    The parent process is invisible (windowed build), so if the child dies on
+    load the double-click looks like "nothing happened".  Poll last-run.json
+    for a different session and surface a dialog when it never appears.
+    """
+    import json
+    import time
+
+    directory = startup_log.log_dir()
+    if directory is None:
+        return True
+    marker = directory / "last-run.json"
+    try:
+        before = marker.stat().st_mtime_ns
+    except OSError:
+        before = -1
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            data = json.loads(marker.read_text(encoding="utf-8"))
+            if data.get("session") != startup_log.SESSION:
+                startup_log.log(
+                    f"gui: 提权子进程已启动 phase={data.get('phase')} pid={data.get('pid')}"
+                )
+                return True
+        except (OSError, ValueError):
+            pass
+        time.sleep(0.4)
+    startup_log.log("gui: 提权子进程 10 秒内没有写出启动日志", "ERROR")
+    startup_log.show_fatal_box(
+        "启动器没有继续运行",
+        "以管理员身份启动的进程没有写出任何日志，可能被安全软件拦截。\n\n"
+        f"日志目录：{directory}\n"
+        "请把 startup.log / last-run.json 发回。",
+    )
+    return False
+
+
+def _run_gui(app: Application, argv: list[str] | None = None) -> int:
+    import ctypes
+    import os
+
+    from .core.win32 import SingleInstance, is_admin, relaunch_self_as_admin
+
+    startup_log.mark_phase("gui-start")
+    try:
+        startup_log.log(f"gui: is_admin={is_admin()} no_elevate={os.environ.get('WUWA_NO_ELEVATE')}")
+        if not is_admin() and os.environ.get("WUWA_NO_ELEVATE") != "1":
+            result = relaunch_self_as_admin(["--gui", *(argv or [])])
+            startup_log.log(f"gui: 提权重启 ShellExecuteW={result}")
+            if result > 32:
+                startup_log.mark_phase("gui-elevated-child")
+                if os.environ.get("WUWA_NO_CHILD_WAIT") != "1":
+                    _wait_for_elevated_child()
+                return 0
+            startup_log.log("gui: 提权未成功，继续以当前权限运行", "WARNING")
+        instance = SingleInstance(APP_MUTEX)
+        startup_log.log(f"gui: 单实例 already_running={instance.already_running}")
+        if instance.already_running:
+            ctypes.windll.user32.MessageBoxW(
+                None,
+                "鸣潮 DX12 Mod 启动器已经在运行。",
+                APP_NAME,
+                0x40,
+            )
+            instance.close()
+            return 0
+    except BaseException as exc:
+        startup_log.log_exception(exc, "GUI 启动前置检查失败")
+        raise
+
+    try:
+        app.run_gui()
+        return 0
+    except BaseException as exc:
+        log_error("图形界面运行失败", exc)
+        archive = None
+        try:
+            from .core.diag_bundle import emergency_diagnostics
+
+            archive = emergency_diagnostics(
+                f"图形界面崩溃: {type(exc).__name__}: {exc}", app
+            )
+        except BaseException as inner:
+            startup_log.log_exception(inner, "崩溃后导出诊断失败")
+        startup_log.show_fatal_box(
+            "启动器崩溃",
+            f"{type(exc).__name__}: {exc}\n\n"
+            f"日志: {startup_log.log_path()}\n"
+            f"诊断包: {archive or '未生成'}",
+        )
+        return 1
+    finally:
+        instance.close()
+
+
+def _dispatch(
+    app: Application, args: argparse.Namespace, argv: list[str] | None
+) -> int:
+    if args.check:
+        report = check_environment(app.config)
+        _json_print(report.to_dict())
+        return 0
+
+    if args.bootstrap:
+        if app.bootstrap is None:
+            raise AppError(
+                "E039",
+                "当前不是便携版运行",
+                hint="设置 WUWA_PORTABLE=1 或在便携目录中运行",
+            )
+        result = app.ensure_ready(lambda message: print(message, flush=True))
+        _json_print(result or {"bootstrapped": app.config.bootstrapped})
+        return 0
+
+    if args.diagnose:
+        from .core.diag_bundle import build_diagnostics, emergency_diagnostics
+
+        reason = "命令行 --diagnose"
+        archive = None
+        try:
+            archive = build_diagnostics(app, reason=reason)
+        except BaseException as exc:
+            log_error("完整诊断导出失败，改用应急导出", exc)
+            archive = emergency_diagnostics(f"{reason}（完整导出失败）", app)
+        _json_print(
+            {
+                "diagnostics": str(archive) if archive else "",
+                "startup_log": str(startup_log.log_path() or ""),
+                "logs": log_locations(app)["files"],
+            }
+        )
+        return 0 if archive else 1
+
+    if args.portable_check:
+        from .core.mods import count_mods
+        from .core.payload import PayloadStore
+
+        p = app.portable
+        report: dict[str, object] = {
+            "portable": p is not None,
+            "root": str(p.root) if p else "",
+            "payload": str(p.payload) if p else "",
+            "data": str(p.data) if p else "",
+            "payload_present": bool(p and (p.payload / "XXMI").is_dir()),
+            "game": app.config.game_root,
+            "wwmi": app.config.wwmi_dir,
+            "bootstrapped": app.config.bootstrapped,
+        }
+        if p is not None and p.manifest.is_file():
+            manifest = PayloadStore(p.payload).manifest()
+            report["payload_version"] = manifest.version
+        if app.config.wwmi_dir:
+            report["mods"] = count_mods(Path(app.config.wwmi_dir) / "Mods").to_dict()
+        _json_print(report)
+        return 0
+
+    if args.prepare:
+        _json_print(app.dual_mode.prepare())
+        return 0
+
+    if args.status:
+        _json_print(app.dual_mode.status())
+        return 0
+
+    if args.restore_baseline:
+        app.dual_mode.require_admin = False
+        _json_print(
+            app.dual_mode.restore_baseline(
+                on_status=lambda message: print(message, flush=True)
+            )
+        )
+        return 0
+
+    if args.switch:
+        if app.portable is not None:
+            app.ensure_ready(lambda message: print(message, flush=True))
+        if args.no_launch:
+            app.dual_mode.require_admin = False
+        _json_print(
+            app.dual_mode.switch(
+                args.switch,
+                launch=not args.no_launch,
+                on_status=lambda message: print(message, flush=True),
+            )
+        )
+        return 0
+
+    if args.deploy:
+        report = check_environment(app.config)
+        if report.game is None:
+            raise AppError("E001", "未检测到游戏目录", hint="用 --game-root 指定")
+        if report.wwmi.path is None:
+            raise AppError("E003", "未检测到 WWMI 目录", hint="用 --wwmi-dir 指定")
+        running, process_name = app.launcher.is_game_running()
+        if running:
+            raise AppError("E010", f"游戏正在运行（{process_name}）", hint="关闭游戏后再部署")
+        result = app.deployer.deploy(
+            report.game,
+            report.wwmi,
+            progress=lambda message, current, total: print(message, flush=True),
+            local_zip=args.zip,
+        )
+        _json_print(
+            {
+                "addon": result["addon"].to_dict(),
+                "archive": result["archive"],
+                "addon_dir": result["addon_dir"],
+                "wwmi_dir": result["wwmi_dir"],
+            }
+        )
+        return 0
+
+    if args.launch:
+        if app.portable is not None:
+            app.ensure_ready(lambda message: print(message, flush=True))
+        _json_print(
+            app.dual_mode.launch_current(
+                on_status=lambda message: print(message, flush=True)
+            )
+        )
+        return 0
+
+    return _run_gui(app, argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    startup_log.log(f"cli: main argv={argv if argv is not None else sys.argv[1:]!r}")
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    startup_log.log(f"cli: 参数 {vars(args)!r}")
+    startup_log.mark_phase("cli-args", command=_command_name(args))
+
+    if args.logs:
+        _json_print(log_locations(None))
+        return 0
+
+    try:
+        app = Application()
+    except BaseException as exc:
+        startup_log.log_exception(exc, "Application 初始化失败")
+        if args.diagnose:
+            from .core.diag_bundle import emergency_diagnostics
+
+            archive = emergency_diagnostics(
+                f"Application 初始化失败: {type(exc).__name__}: {exc}"
+            )
+            _json_print(
+                {
+                    "diagnostics": str(archive) if archive else "",
+                    "startup_log": str(startup_log.log_path() or ""),
+                    "error": f"{type(exc).__name__}: {exc}",
+                }
+            )
+            return 0 if archive else 1
+        raise
+
+    _apply_overrides(app, args)
+    if app.startup_error:
+        print(str(app.startup_error), file=sys.stderr)
+        startup_log.log(f"配置读取失败: {app.startup_error}", "WARNING")
+
+    try:
+        return _dispatch(
+            app, args, list(argv) if argv is not None else list(sys.argv[1:])
+        )
+    except AppError as exc:
+        log_error(f"命令 {_command_name(args)} 失败", exc)
+        print(str(exc), file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        startup_log.log("cli: 用户中断", "WARNING")
+        return 130
+    except BaseException as exc:  # pragma: no cover - last resort
+        log_error(f"命令 {_command_name(args)} 未处理的错误", exc)
+        archive = None
+        if args.diagnose:
+            try:
+                from .core.diag_bundle import emergency_diagnostics
+
+                archive = emergency_diagnostics(
+                    f"命令异常: {type(exc).__name__}: {exc}", app
+                )
+            except BaseException:
+                pass
+        print(f"[E999] 未处理的错误：{exc}", file=sys.stderr)
+        print(f"日志：{startup_log.log_path()}", file=sys.stderr)
+        if archive:
+            print(f"诊断包：{archive}", file=sys.stderr)
+        return 1

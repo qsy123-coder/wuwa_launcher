@@ -1,0 +1,187 @@
+from __future__ import annotations
+
+import copy
+import json
+import os
+import tempfile
+from dataclasses import asdict, dataclass, field, fields
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from .errors import AppError, ErrorCode
+
+
+def _appdata_dir() -> Path:
+    appdata = os.environ.get("APPDATA")
+    if appdata:
+        return Path(appdata)
+    return Path.home() / "AppData" / "Roaming"
+
+
+@dataclass
+class AppPaths:
+    base: Path = field(default_factory=lambda: _appdata_dir() / "WuWaDX12Launcher")
+
+    @property
+    def config(self) -> Path:
+        return self.base / "config.json"
+
+    @property
+    def backups(self) -> Path:
+        return self.base / "backups"
+
+    @property
+    def cache(self) -> Path:
+        return self.base / "cache"
+
+    @property
+    def logs(self) -> Path:
+        return self.base / "logs"
+
+    @property
+    def modes(self) -> Path:
+        return self.base / "modes"
+
+    @property
+    def switch_journal(self) -> Path:
+        return self.base / "switch-journal.json"
+
+    def ensure(self) -> None:
+        for directory in (self.base, self.backups, self.cache, self.logs, self.modes):
+            directory.mkdir(parents=True, exist_ok=True)
+
+
+@dataclass
+class ProxyConfig:
+    mode: str = "auto"  # auto | manual | direct
+    url: str = ""
+
+    def normalized_mode(self) -> str:
+        return self.mode if self.mode in {"auto", "manual", "direct"} else "auto"
+
+
+@dataclass
+class AppConfig:
+    schema_version: int = 1
+    game_root: str = ""
+    wwmi_dir: str = ""
+    xxmi_exe: str = ""
+    mode: str = "dx12"  # dx12 | dx11
+    resource_tier: str = "hd"  # uhd | hd | sd
+    proxy: ProxyConfig = field(default_factory=ProxyConfig)
+    debug_log: bool = False
+    backup_keep: int = 10
+    extra_args: str = ""
+    last_addon_version: str = ""
+    last_game_launch: str = ""
+    portable: bool = False
+    bootstrapped: bool = False
+    payload_version: str = ""
+    update_base_url: str = "https://CDN_BASE_URL/wuwa/"
+    auto_check_update: bool = True
+    advanced_ui: bool = False
+    use_bundled_xxmi: bool = False
+    # On by default since 0.2.31: the swap-chain proxy fixed the Smooth Motion
+    # / IDXGISwapChain3 conflict and was verified on PC114 (patched=1,
+    # Present -> HackerSwapChain, include_recursive=Mods).  Uncheck it to get
+    # the plain XXMI chain (no 150 ms delay, no proxy DLL).
+    coexist: bool = True
+    # Init delay enforced while coexisting.  150 ms is the value the bundled
+    # d3dx.ini documents as required for co-injecting ReShade; raise it if the
+    # game hangs during startup.
+    coexist_delay_ms: int = 150
+    # Optional explicit path to WuWaSwapchainProxy.dll; the launcher also
+    # looks next to itself and in payload\XXMI\WWMI.
+    swapchain_proxy: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        data = asdict(self)
+        data["proxy"] = asdict(self.proxy)
+        return data
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "AppConfig":
+        config = cls()
+        if not isinstance(data, dict):
+            return config
+        for item in fields(cls):
+            if item.name == "proxy" or item.name not in data:
+                continue
+            value = data[item.name]
+            if item.name == "backup_keep":
+                try:
+                    value = max(1, min(100, int(value)))
+                except (TypeError, ValueError):
+                    value = 10
+            if item.name == "resource_tier":
+                value = value if value in {"uhd", "hd", "sd"} else "hd"
+            if item.name == "mode":
+                value = value if value in {"dx12", "dx11"} else "dx12"
+            if item.name in {
+                "debug_log",
+                "portable",
+                "bootstrapped",
+                "auto_check_update",
+                "advanced_ui",
+                "use_bundled_xxmi",
+            }:
+                value = bool(value)
+            setattr(config, item.name, value)
+        proxy_data = data.get("proxy")
+        if isinstance(proxy_data, dict):
+            config.proxy = ProxyConfig(
+                mode=proxy_data.get("mode", "auto"),
+                url=str(proxy_data.get("url", "") or ""),
+            )
+        return config
+
+    def clone(self) -> "AppConfig":
+        return copy.deepcopy(self)
+
+    def save(self, path: Path) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        payload = json.dumps(self.to_dict(), ensure_ascii=False, indent=2)
+        handle = tempfile.NamedTemporaryFile(
+            "w",
+            encoding="utf-8",
+            dir=str(path.parent),
+            prefix=".config-",
+            suffix=".tmp",
+            delete=False,
+        )
+        temp_path = Path(handle.name)
+        try:
+            with handle:
+                handle.write(payload)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temp_path, path)
+        finally:
+            if temp_path.exists():
+                try:
+                    temp_path.unlink()
+                except OSError:
+                    pass
+
+    @classmethod
+    def load(cls, path: Path) -> "AppConfig":
+        if not path.is_file():
+            return cls()
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            backup = path.with_name(
+                f"{path.name}.bad-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
+            )
+            try:
+                path.replace(backup)
+            except OSError:
+                pass
+            raise AppError(
+                ErrorCode.CONFIG_ERROR,
+                "启动器配置读取失败，已重置为默认配置",
+                hint="检查 config.json 是否被手工改坏",
+                detail=str(exc),
+            )
+        return cls.from_dict(data)

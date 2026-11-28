@@ -1,0 +1,979 @@
+"""Diagnostics packaging.
+
+Works in three situations:
+
+* normal GUI/CLI run with a constructed ``Application``;
+* ``Application`` construction failed (no config, no portable probe);
+* the process died before any normal logging existed.
+
+The early ``startup.log`` / ``last-run.json`` / ``crash-*.txt`` files written
+by :mod:`wuwa_dx12_launcher.core.startup_log` are always collected, from every
+fallback directory, so a failed start on a fresh cloud desktop still produces
+a bundle with a real stack trace.
+"""
+
+from __future__ import annotations
+
+import importlib.metadata
+import json
+import locale
+import os
+import platform
+import shutil
+import subprocess
+import sys
+import tempfile
+import zipfile
+from datetime import datetime
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from . import startup_log
+
+if TYPE_CHECKING:
+    from ..app import Application
+
+_MAX_COPY = 8 * 1024 * 1024
+_LOG_SUFFIXES = {".log", ".txt", ".json"}
+
+
+# --------------------------------------------------------------------- utils
+def _tail(path: Path, limit: int = 256 * 1024) -> str:
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return ""
+    if len(data) > limit:
+        data = data[-limit:]
+    return data.decode("utf-8", errors="replace")
+
+
+def _run(command: list[str], timeout: float = 8.0) -> str:
+    try:
+        result = subprocess.run(
+            command,
+            capture_output=True,
+            timeout=timeout,
+            text=True,
+            errors="replace",
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        out = (result.stdout or "") + (result.stderr or "")
+        return out.strip() or f"<exit {result.returncode}, no output>"
+    except Exception as exc:
+        return f"<failed: {exc}>"
+
+
+def _safe_write(path: Path, text: str) -> None:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8", errors="backslashreplace")
+    except OSError:
+        pass
+
+
+def _safe_json(path: Path, data: Any) -> None:
+    _safe_write(
+        path, json.dumps(data, ensure_ascii=False, indent=2, default=str)
+    )
+
+
+def _file_info(path: Path) -> dict[str, object]:
+    try:
+        stat = path.stat()
+        return {
+            "path": str(path),
+            "exists": True,
+            "is_file": path.is_file(),
+            "is_dir": path.is_dir(),
+            "size": stat.st_size,
+            "mtime": datetime.fromtimestamp(stat.st_mtime).isoformat(timespec="seconds"),
+        }
+    except OSError as exc:
+        return {"path": str(path), "exists": False, "error": str(exc)}
+
+
+def _attr(obj: Any, name: str, default: Any = None) -> Any:
+    try:
+        return getattr(obj, name)
+    except Exception:
+        return default
+
+
+def _stamp() -> str:
+    return datetime.now().strftime("%Y%m%d-%H%M%S")
+
+
+# ----------------------------------------------------------------- locations
+def _output_dir(app: Any | None, override: Path | None) -> Path:
+    candidates: list[Path] = []
+    if override is not None:
+        candidates.append(Path(override))
+    logs = _attr(_attr(app, "paths", None), "logs", None)
+    if logs is not None:
+        candidates.append(Path(logs))
+    portable_data = _attr(_attr(app, "portable", None), "data", None)
+    if portable_data is not None:
+        candidates.append(Path(portable_data) / "logs")
+    current = startup_log.log_dir()
+    if current is not None:
+        candidates.append(current)
+    for directory in startup_log.candidate_dirs():
+        candidates.append(directory)
+
+    for directory in candidates:
+        try:
+            directory.mkdir(parents=True, exist_ok=True)
+            probe = directory / f".diag-write-{os.getpid()}"
+            probe.write_text("ok", encoding="utf-8")
+            probe.unlink()
+            return directory
+        except OSError:
+            continue
+    return Path(tempfile.mkdtemp(prefix="wuwa-diag-"))
+
+
+_TAIL_LIMIT = 2 * 1024 * 1024
+_TAIL_NAMES = {"d3d11_log.txt"}
+
+
+def _tail_limit(name: str) -> int | None:
+    """Large per-frame logs are shipped by tail instead of being skipped."""
+    lowered = name.lower()
+    if lowered in _TAIL_NAMES:
+        return _TAIL_LIMIT
+    if lowered.startswith("wuthering waves") and lowered.endswith(".log"):
+        return _TAIL_LIMIT
+    return None
+
+
+def _log_sources(app: Any | None) -> list[tuple[Path, str]]:
+    """(file, origin) pairs for every log-ish file worth shipping."""
+    found: list[tuple[Path, str]] = []
+    seen: set[str] = set()
+
+    def add(path: Path, origin: str) -> None:
+        try:
+            if not path.is_file():
+                return
+            lowered = path.name.lower()
+            if path.suffix.lower() not in _LOG_SUFFIXES and ".log." not in lowered:
+                return
+            key = str(path.resolve()).lower()
+            if key in seen:
+                return
+            if _tail_limit(path.name) is None and path.stat().st_size > _MAX_COPY:
+                return
+            seen.add(key)
+            found.append((path, origin))
+        except OSError:
+            return
+
+    app_logs = _attr(_attr(app, "paths", None), "logs", None)
+    if app_logs is not None:
+        for item in _iter_dir(Path(app_logs)):
+            add(item, "app")
+    portable_data = _attr(_attr(app, "portable", None), "data", None)
+    if portable_data is not None:
+        for item in _iter_dir(Path(portable_data) / "logs"):
+            add(item, "portable")
+        # A mode switch backs up Win64\ReShade.log before deleting it; that is
+        # the only copy of the failed DX12 attempt after falling back to DX11.
+        try:
+            backups = sorted(
+                (Path(portable_data) / "backups").glob("*/Win64__*.log")
+            )[-8:]
+        except OSError:
+            backups = []
+        for item in backups:
+            add(item, "backup")
+
+    for directory in startup_log.candidate_dirs():
+        origin = "startup"
+        if startup_log.log_dir() is not None and directory == startup_log.log_dir():
+            origin = "startup"
+        for item in _iter_dir(directory):
+            add(item, origin)
+
+    config = _attr(app, "config", None)
+    wwmi = _attr(config, "wwmi_dir", "") or ""
+    game = _attr(config, "game_root", "") or ""
+    xxmi = _attr(config, "xxmi_exe", "") or ""
+    if wwmi:
+        add(Path(wwmi) / "reshade" / "ReShade.log", "reshade")
+        add(Path(wwmi) / "d3dx.log", "xxmi")
+        # 3DMigoto's own log is the only place that says whether the mod layer
+        # hooked the game's swap chain (green text / mods) even when ReShade
+        # looks healthy.
+        add(Path(wwmi) / "d3d11_log.txt", "migoto")
+        # The Smooth Motion swap-chain proxy logs every vtable patch and
+        # Present it routes back into 3DMigoto.
+        add(Path(wwmi) / "WuWaSwapchainProxy.log", "proxy")
+    if game:
+        win64 = Path(game) / "Client" / "Binaries" / "Win64"
+        add(win64 / "ReShade.log", "game")
+        for item in sorted(_iter_dir(win64 / "CrashSightLog"))[-3:]:
+            add(item, "crash")
+        # UE's own log says whether the engine reached rendering and which
+        # graphics API / DLSS feature it created.
+        for item in sorted(_iter_dir(Path(game) / "Client" / "Saved" / "Logs"))[-2:]:
+            add(item, "game")
+        # DX12 add-on output lives only in Win64; without it a failed DX12
+        # launch cannot be explained from the bundle.
+        for name in (
+            "wwmi_dx12_addon.log",
+            "wwmi_dx12_addon.prev.log",
+            "wwmi_dx12_crash.log",
+        ):
+            add(win64 / name, "game")
+    if xxmi:
+        add(Path(xxmi).parent.parent.parent / "XXMI Launcher Log.txt", "xxmi")
+    return found
+
+
+def _iter_dir(directory: Path) -> list[Path]:
+    try:
+        if not directory.is_dir():
+            return []
+        return sorted(
+            (p for p in directory.iterdir() if p.is_file()),
+            key=lambda p: p.name,
+        )
+    except OSError:
+        return []
+
+
+# ---------------------------------------------------------------- collectors
+def _summary(app: Any | None, reason: str, stage: Path) -> dict[str, object]:
+    data: dict[str, object] = {
+        "created": datetime.now().isoformat(timespec="seconds"),
+        "session": startup_log.SESSION,
+        "reason": reason,
+        "computer": platform.node(),
+        "user": os.environ.get("USERNAME", ""),
+        "cwd": _safe_cwd(),
+        "argv": sys.argv,
+        "executable": sys.executable,
+        "argv0": sys.argv[0] if sys.argv else "",
+        "frozen": bool(getattr(sys, "frozen", False)),
+        "compiled": bool(
+            "__compiled__" in globals()
+            or getattr(sys, "_nuitka_binary_dir", None)
+            or hasattr(sys, "compiled")
+        ),
+        "python": sys.version.replace("\n", " "),
+        "platform": platform.platform(),
+        "startup_log": str(startup_log.log_path() or ""),
+        "log_dirs": [str(d) for d in startup_log.candidate_dirs()],
+        "bitness": 64 if sys.maxsize > 2**32 else 32,
+        "stderr_present": sys.stderr is not None,
+    }
+    try:
+        from .. import __version__ as pkg_version
+
+        data["launcher_version"] = pkg_version
+    except Exception:
+        data["launcher_version"] = ""
+    if app is not None:
+        data["portable"] = bool(_attr(app, "portable", None))
+        portable = _attr(app, "portable", None)
+        data["root"] = str(_attr(portable, "root", "") or "")
+        data["payload"] = str(_attr(portable, "payload", "") or "")
+        data["data"] = str(_attr(_attr(app, "paths", None), "base", "") or "")
+        config = _attr(app, "config", None)
+        try:
+            data["config"] = config.to_dict()
+        except Exception as exc:
+            data["config"] = {"error": str(exc)}
+        startup_error = _attr(app, "startup_error", None)
+        if startup_error is not None:
+            data["startup_error"] = {
+                "type": type(startup_error).__name__,
+                "text": str(startup_error),
+                "attrs": {
+                    k: getattr(startup_error, k, None)
+                    for k in ("code", "message", "hint", "detail", "context")
+                },
+            }
+        try:
+            data["mode_status"] = app.dual_mode.status()
+        except Exception as exc:
+            data["mode_status"] = {"error": f"{type(exc).__name__}: {exc}"}
+        try:
+            from .mods import count_mods
+
+            wwmi = _attr(config, "wwmi_dir", "") or ""
+            if wwmi:
+                data["mods"] = count_mods(Path(wwmi) / "Mods").to_dict()
+        except Exception as exc:
+            data["mods"] = {"error": f"{type(exc).__name__}: {exc}"}
+    else:
+        data["portable"] = None
+        data["application"] = "not constructed"
+
+    if _attr(_attr(app, "portable", None), "payload", None):
+        try:
+            from .payload import PayloadStore
+
+            manifest = PayloadStore(Path(app.portable.payload)).manifest()
+            data["payload_manifest"] = {
+                "version": manifest.version,
+                "created": manifest.created,
+                "files": len(manifest.files),
+            }
+        except Exception as exc:
+            data["payload_manifest_error"] = str(exc)
+
+    try:
+        from .win32 import _compiled_entry, is_admin
+
+        data["admin"] = is_admin()
+        try:
+            data["elevation_entry"] = str(_compiled_entry() or "")
+        except Exception as exc:
+            data["elevation_entry"] = f"error: {exc}"
+    except Exception:
+        data["admin"] = None
+    return data
+
+
+def _safe_cwd() -> str:
+    try:
+        return os.getcwd()
+    except OSError:
+        return "<unavailable>"
+
+
+def _python_text() -> str:
+    lines = [
+        f"sys.version: {sys.version.replace(chr(10), ' ')}",
+        f"sys.executable: {sys.executable}",
+        f"sys.prefix: {sys.prefix}",
+        f"sys.base_prefix: {getattr(sys, 'base_prefix', '')}",
+        f"sys.frozen: {getattr(sys, 'frozen', False)}",
+        f"nuitka: {bool(getattr(sys, '_nuitka_binary_dir', None))}",
+        f"meipass: {getattr(sys, '_MEIPASS', '')}",
+        f"sys.maxsize: {sys.maxsize}",
+        f"sys.flags: {sys.flags}",
+        f"default encoding: {sys.getdefaultencoding()}",
+        f"filesystem encoding: {sys.getfilesystemencoding()}",
+        f"preferred encoding: {locale.getpreferredencoding(False)}",
+        f"sys.path:",
+    ]
+    for item in sys.path:
+        lines.append(f"  {item}")
+    lines.append("")
+    lines.append("packages:")
+    for name in (
+        "customtkinter",
+        "darkdetect",
+        "pillow",
+        "psutil",
+        "requests",
+        "cryptography",
+        "certifi",
+    ):
+        try:
+            lines.append(f"  {name}: {importlib.metadata.version(name)}")
+        except Exception as exc:
+            lines.append(f"  {name}: <unavailable: {exc}>")
+    lines.append("")
+    lines.append("tkinter:")
+    try:
+        import tkinter
+
+        lines.append(f"  TkVersion: {tkinter.TkVersion}")
+        lines.append(f"  TclVersion: {tkinter.TclVersion}")
+        interp = tkinter.Tcl()
+        lines.append(f"  patchlevel: {interp.eval('info patchlevel')}")
+        lines.append(f"  library: {interp.eval('info library')}")
+    except Exception as exc:
+        lines.append(f"  error: {type(exc).__name__}: {exc}")
+    lines.append("")
+    lines.append("environment:")
+    for key in sorted(os.environ):
+        value = os.environ[key]
+        if _is_sensitive(key):
+            value = "<redacted>"
+        lines.append(f"  {key}={value}")
+    return "\n".join(lines)
+
+
+def _is_sensitive(key: str) -> bool:
+    upper = key.upper()
+    return any(
+        token in upper
+        for token in ("TOKEN", "SECRET", "PASSWORD", "PASSWD", "PRIVATE_KEY", "APIKEY")
+    )
+
+
+def _probe_text(app: Any | None) -> str:
+    lines: list[str] = []
+    commands = [
+        ("cmd ver", ["cmd", "/c", "ver"], 5.0),
+        ("whoami", ["whoami"], 5.0),
+        ("where python", ["where", "python"], 5.0),
+        ("python --version", ["python", "--version"], 5.0),
+        (
+            "powershell version",
+            [
+                "powershell",
+                "-NoProfile",
+                "-Command",
+                "$PSVersionTable.PSVersion.ToString()",
+            ],
+            10.0,
+        ),
+        (
+            "OS",
+            [
+                "powershell",
+                "-NoProfile",
+                "-Command",
+                "Get-CimInstance Win32_OperatingSystem | Select-Object Caption,Version,BuildNumber,OSArchitecture | Format-List",
+            ],
+            15.0,
+        ),
+        (
+            "GPU",
+            [
+                "powershell",
+                "-NoProfile",
+                "-Command",
+                "Get-CimInstance Win32_VideoController | Select-Object Name,DriverVersion,AdapterRAM | Format-List",
+            ],
+            15.0,
+        ),
+        (
+            "Defender",
+            [
+                "powershell",
+                "-NoProfile",
+                "-Command",
+                "Get-MpComputerStatus | Select-Object AntivirusEnabled,RealTimeProtectionEnabled,AMServiceEnabled | Format-List",
+            ],
+            15.0,
+        ),
+        (
+            "session",
+            [
+                "powershell",
+                "-NoProfile",
+                "-Command",
+                "(Get-Process -Id $PID).SessionId; [Environment]::UserInteractive",
+            ],
+            10.0,
+        ),
+    ]
+    for label, command, timeout in commands:
+        lines.append(f"### {label}")
+        lines.append(_run(command, timeout=timeout))
+        lines.append("")
+
+    lines.append("### display metrics")
+    try:
+        import ctypes
+
+        user32 = ctypes.windll.user32
+        lines.append(f"screen: {user32.GetSystemMetrics(0)}x{user32.GetSystemMetrics(1)}")
+        try:
+            lines.append(f"dpi: {user32.GetDpiForSystem()}")
+        except Exception:
+            pass
+        lines.append(f"remote session: {user32.GetSystemMetrics(0x1000)}")
+        lines.append(f"RDP: {user32.GetSystemMetrics(0x1001)}")
+    except Exception as exc:
+        lines.append(f"error: {type(exc).__name__}: {exc}")
+    lines.append("")
+
+    lines.append("### path checks")
+    paths: list[Path] = []
+    config = _attr(app, "config", None)
+    if config is not None:
+        for value in (
+            _attr(config, "game_root", ""),
+            _attr(config, "wwmi_dir", ""),
+            _attr(config, "xxmi_exe", ""),
+        ):
+            if value:
+                paths.append(Path(value))
+                if "wwmi" in str(value).lower():
+                    wwmi_path = Path(value)
+                    paths.extend(
+                        [
+                            wwmi_path / "Core" / "WWMI",
+                            wwmi_path / "Mods",
+                            wwmi_path / "reshade" / "d3d12.dll",
+                        ]
+                    )
+    portable = _attr(app, "portable", None)
+    if portable is not None:
+        paths.extend(
+            [
+                Path(_attr(portable, "root", ".")),
+                Path(_attr(portable, "payload", ".")),
+                Path(_attr(portable, "payload", ".")) / "XXMI",
+                Path(_attr(portable, "data", ".")),
+                Path(_attr(portable, "data", ".")) / "XXMI",
+            ]
+        )
+    else:
+        for directory in startup_log.candidate_dirs():
+            paths.append(directory)
+    for path in paths:
+        lines.append(json.dumps(_file_info(path), ensure_ascii=False))
+    lines.append("")
+
+    lines.append("### write test")
+    directory = startup_log.log_dir()
+    if directory is not None:
+        try:
+            probe = directory / f".write-test-{os.getpid()}"
+            probe.write_text("ok", encoding="utf-8")
+            probe.unlink()
+            lines.append(f"writable: {directory}")
+        except OSError as exc:
+            lines.append(f"NOT writable: {directory}: {exc}")
+    return "\n".join(lines)
+
+
+def _system_text() -> str:
+    lines = [
+        f"platform: {platform.platform()}",
+        f"version: {platform.version()}",
+        f"machine: {platform.machine()}",
+        f"processor: {platform.processor()}",
+        f"node: {platform.node()}",
+        f"user: {os.environ.get('USERNAME', '')}",
+        f"cwd: {_safe_cwd()}",
+        f"sys.executable: {sys.executable}",
+        f"frozen: {getattr(sys, 'frozen', False)}",
+        "python: " + sys.version.replace("\n", " "),
+        "",
+        "Processes:",
+    ]
+    try:
+        import psutil
+
+        for process in psutil.process_iter(["pid", "name"]):
+            try:
+                lines.append(
+                    f"{process.info['pid']:>7} {process.info.get('name', '')}"
+                )
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                continue
+    except Exception as exc:
+        lines.append(f"<psutil unavailable: {type(exc).__name__}: {exc}>")
+    return "\n".join(lines)
+
+
+def _wwmi_text(app: Any | None) -> str:
+    """WWMI layout + d3dx.ini switches, so a silent 3DMigoto is visible."""
+    lines = ["WWMI layout:"]
+    config = _attr(app, "config", None)
+    wwmi = _attr(config, "wwmi_dir", "") or ""
+    if not wwmi:
+        return "\n".join(lines + ["  <wwmi_dir not configured>"])
+    root = Path(wwmi)
+    for name in (
+        "d3d11.dll",
+        "d3dx.ini",
+        "d3dx_user.ini",
+        "d3d11_log.txt",
+        "WuWaSwapchainProxy.dll",
+        "WuWaSwapchainProxy.log",
+        "Core",
+        "Core/WWMI",
+        "reshade/d3d12.dll",
+        "reshade/renodx-dlss5.addon64",
+        "reshade/nvngx_dlssnr.dll",
+        "Mods",
+    ):
+        path = root / name
+        try:
+            if path.is_file():
+                stat = path.stat()
+                lines.append(f"  {name}: file {stat.st_size} bytes mtime={stat.st_mtime:.0f}")
+            elif path.is_dir():
+                lines.append(f"  {name}: dir")
+            else:
+                lines.append(f"  {name}: MISSING")
+        except OSError as exc:
+            lines.append(f"  {name}: <{exc}>")
+    ini = root / "d3dx.ini"
+    try:
+        text = ini.read_text(encoding="utf-8-sig", errors="replace")
+    except OSError:
+        text = ""
+    section = ""
+    for line in text.splitlines()[:4000]:
+        stripped = line.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            section = stripped.strip("[]").lower()
+            continue
+        if section in {"logging", "loader", "include", "system"} and "=" in stripped:
+            key, value = stripped.split("=", 1)
+            if key.strip().lower() in {
+                "log_level",
+                "unbuffered",
+                "crash",
+                "loader",
+                "dll_initialization_delay",
+                "skip_early_includes_load",
+            }:
+                lines.append(f"  d3dx.ini[{section}] {key.strip()} = {value.strip()}")
+    if config is not None:
+        lines.append(
+            "  launcher coexist: {} delay_ms={}".format(
+                bool(getattr(config, "coexist", False)),
+                getattr(config, "coexist_delay_ms", 150),
+            )
+        )
+    try:
+        from .mods import count_mods
+
+        summary = count_mods(root / "Mods")
+        lines.append(f"  mods: {summary.count}")
+        for name in summary.names[:10]:
+            lines.append(f"    - {name}")
+    except Exception as exc:
+        lines.append(f"  mods: <{type(exc).__name__}: {exc}>")
+    return "\n".join(lines)
+
+
+def _nvidia_app_state() -> list[str]:
+    """Per-game DLSS override as recorded by the NVIDIA App itself.
+
+    ``stateMaskFG`` is the frame-generation override; when it is 1 the App's
+    “AI 插帧” is the DLSS-G override (DX12 only), not Smooth Motion.
+    """
+    base = (
+        Path(os.environ.get("LOCALAPPDATA", ""))
+        / "NVIDIA Corporation"
+        / "NVIDIA App"
+        / "NvBackend"
+    )
+    out = ["NVIDIA App per-game state:"]
+    local_id = None
+    try:
+        data = json.loads((base / "ApplicationStorage.json").read_text(encoding="utf-8-sig"))
+        for entry in data.get("Applications", []):
+            app = entry.get("Application", {})
+            names = f"{app.get('DisplayName', '')} {app.get('ShortName', '')}".lower()
+            if "wuthering" not in names:
+                continue
+            local_id = entry.get("LocalId")
+            out.append(f"  game: {app.get('DisplayName')} (localId={local_id})")
+            out.append(f"  LaunchCmd: {app.get('LaunchCmd')}")
+            out.append(f"  DriverProfile: {app.get('DriverProfile')}")
+            out.append(f"  Disable_FG_Override: {app.get('Disable_FG_Override')}")
+    except (OSError, json.JSONDecodeError) as exc:
+        out.append(f"  <ApplicationStorage unreadable: {type(exc).__name__}>")
+    if local_id is not None:
+        try:
+            state = json.loads((base / "ngxdlssoverridestate.json").read_text(encoding="utf-8-sig"))
+            blob = state.get(str(local_id)) or {}
+            out.append(
+                "  stateMaskFG={} stateMaskSR={} stateMaskRR={}".format(
+                    blob.get("stateMaskFG"), blob.get("stateMaskSR"), blob.get("stateMaskRR")
+                )
+            )
+        except (OSError, json.JSONDecodeError):
+            pass
+    if len(out) == 1:
+        out.append("  <Wuthering Waves not registered in NVIDIA App>")
+    return out
+
+
+def _nvidia_sm_text() -> str:
+    """Record whether NVIDIA Smooth Motion sits inside the game process.
+
+    A customer report of "no green text / mods gone" is otherwise
+    indistinguishable from a broken injection: the modules are loaded and the
+    add-on registered, but the driver's frame generator owns the swap chain.
+    """
+    lines = ["NVIDIA Smooth Motion (AI 插帧) probe:"]
+    try:
+        import winreg
+
+        from .nvidia_smooth_motion import nvidia_environment
+
+        for key, value in nvidia_environment().items():
+            lines.append(f"{key}: {value}")
+    except Exception as exc:
+        lines.append(f"<environment unavailable: {type(exc).__name__}: {exc}>")
+    try:
+        lines.extend(_nvidia_app_state())
+    except Exception as exc:
+        lines.append(f"<app state unavailable: {type(exc).__name__}: {exc}>")
+    try:
+        import psutil
+
+        from .nvidia_smooth_motion import probe_smooth_motion
+
+        candidates = []
+        for process in psutil.process_iter(["pid", "name"]):
+            name = (process.info.get("name") or "").lower()
+            if name in {"client-win64-shipping.exe", "wuthering waves.exe"}:
+                candidates.append(int(process.info["pid"]))
+        if not candidates:
+            lines.append("game process: not running")
+        for pid in candidates:
+            status = probe_smooth_motion(pid)
+            lines.append(
+                f"pid={pid} active={status.active} modules={status.modules} "
+                f"windows={status.windows} detail={status.detail or '-'}"
+            )
+    except Exception as exc:  # diagnostics must never fail on a probe
+        lines.append(f"<probe unavailable: {type(exc).__name__}: {exc}>")
+    return "\n".join(lines)
+
+
+def _files_json(app: Any | None) -> str:
+    lines: list[str] = []
+    paths: list[Path] = []
+    config = _attr(app, "config", None)
+    if config is not None:
+        game_root = _attr(config, "game_root", "") or ""
+        wwmi_dir = _attr(config, "wwmi_dir", "") or ""
+        xxmi_exe = _attr(config, "xxmi_exe", "") or ""
+        if game_root:
+            paths.extend(
+                [
+                    Path(game_root),
+                    Path(game_root) / "Wuthering Waves.exe",
+                    Path(game_root) / "Client" / "Binaries" / "Win64",
+                    Path(game_root)
+                    / "Client"
+                    / "Saved"
+                    / "Config"
+                    / "WindowsNoEditor"
+                    / "Engine.ini",
+                    Path(game_root) / "Client" / "Config" / "UserEngine.ini",
+                ]
+            )
+        if wwmi_dir:
+            paths.extend(
+                [
+                    Path(wwmi_dir),
+                    Path(wwmi_dir) / "d3dx.ini",
+                    Path(wwmi_dir) / "d3d11.dll",
+                    Path(wwmi_dir) / "reshade" / "d3d12.dll",
+                    Path(wwmi_dir) / "Core" / "WWMI",
+                    Path(wwmi_dir) / "Mods",
+                ]
+            )
+        if xxmi_exe:
+            paths.append(Path(xxmi_exe))
+    portable = _attr(app, "portable", None)
+    if portable is not None:
+        paths.extend(
+            [Path(_attr(portable, "payload", ".")), Path(_attr(portable, "data", "."))]
+        )
+    for path in paths:
+        lines.append(json.dumps(_file_info(path), ensure_ascii=False))
+    return "\n".join(lines)
+
+
+def _readme(reason: str, sources: list[tuple[Path, str]]) -> str:
+    return "\n".join(
+        [
+            "鸣潮启动器 诊断包",
+            "",
+            f"生成时间: {datetime.now().isoformat(timespec='seconds')}",
+            f"触发原因: {reason or '手动导出'}",
+            "",
+            "包含:",
+            "  summary.json   启动参数、配置、便携路径探测结果",
+            "  python.txt     解释器、依赖、tkinter、环境变量（密钥类已脱敏）",
+            "  probe.txt      系统/显卡/杀软探测与路径检查",
+            "  system.txt     进程列表",
+            "  files.json     关键文件存在性与大小",
+            "  nvidia-sm.txt  英伟达 AI 插帧（Smooth Motion）是否进入游戏进程",
+            "  wwmi.txt       WWMI 目录结构、d3dx.ini 关键开关、Mod 数量",
+            "  logs/          所有日志、启动日志、崩溃记录、上次运行阶段",
+            "  logs/INDEX.txt 每个已收集日志的来源/大小/原始路径",
+            "  config/        启动器与 XXMI 配置副本",
+            "",
+            "如果双击后完全没有窗口，看这些文件（来源目录可能是 logs/app，",
+            "也可能是 logs/startup，INDEX.txt 里有准确路径）：",
+            "  */startup.log     —— 早期启动日志（进程第一行就写）",
+            "  */crash-*.txt     —— 未捕获异常完整堆栈",
+            "  */last-run.json   —— 崩溃前最后到达的阶段",
+            "",
+            f"已收集日志文件数: {len(sources)}",
+            "把这个 zip 原样发回即可；不要删除 logs/ 里的空文件。",
+        ]
+    )
+
+
+# --------------------------------------------------------------------- build
+def build_diagnostics(
+    app: "Application | None" = None,
+    reason: str = "",
+    output_dir: Path | None = None,
+) -> Path:
+    """Collect diagnostics and return the zip path.
+
+    ``app`` may be ``None``; that path is used when ``Application()`` itself
+    failed.  On packaging failure the staging directory is kept and named in
+    the raised exception instead of being silently deleted.
+    """
+    startup_log.mark_phase("diagnostics-build", reason=reason)
+    out = _output_dir(app, output_dir)
+    stamp = _stamp()
+    stage = out / f"diagnostics-{stamp}"
+    try:
+        stage.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        stage = Path(tempfile.mkdtemp(prefix=f"wuwa-diag-{stamp}-"))
+
+    sources = _log_sources(app)
+
+    _safe_json(stage / "summary.json", _summary(app, reason, stage))
+    _safe_write(stage / "system.txt", _system_text())
+    _safe_write(stage / "python.txt", _python_text())
+    _safe_write(stage / "probe.txt", _probe_text(app))
+    _safe_write(stage / "files.json", _files_json(app))
+    _safe_write(stage / "nvidia-sm.txt", _nvidia_sm_text())
+    _safe_write(stage / "wwmi.txt", _wwmi_text(app))
+
+    try:
+        from .diagnostics import recent_log_text
+
+        _safe_write(stage / "recent-log.txt", recent_log_text())
+    except Exception:
+        pass
+
+    config_dir = stage / "config"
+    config_entries: list[tuple[Path, str]] = []
+    paths = _attr(app, "paths", None)
+    config_path = _attr(paths, "config", None)
+    if config_path is not None:
+        config_entries.append((Path(config_path), "launcher-config.json"))
+    xxmi = _attr(_attr(app, "config", None), "xxmi_exe", "") or ""
+    if xxmi:
+        config_entries.append(
+            (
+                Path(xxmi).parent.parent.parent / "XXMI Launcher Config.json",
+                "XXMI Launcher Config.json",
+            )
+        )
+    for source, name in config_entries:
+        try:
+            if source.is_file():
+                config_dir.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source, config_dir / name)
+        except OSError:
+            continue
+
+    portable = _attr(app, "portable", None)
+    manifest_path = _attr(portable, "manifest", None)
+    if manifest_path is not None and Path(manifest_path).is_file():
+        try:
+            shutil.copy2(Path(manifest_path), stage / "payload-manifest.json")
+        except OSError:
+            pass
+
+    index: list[str] = []
+    for source, origin in sources:
+        try:
+            target = stage / "logs" / origin / source.name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if target.exists():
+                target = target.with_name(f"{target.stem}-{abs(hash(str(source))) % 10000}{target.suffix}")
+            if source.stat().st_size == 0:
+                target.write_text(
+                    f"(0 bytes at export)\nsource={source}\n", encoding="utf-8"
+                )
+            else:
+                size_now = source.stat().st_size
+                limit = _tail_limit(source.name)
+                if limit is not None and size_now > limit:
+                    with source.open("rb") as handle:
+                        handle.seek(-limit, os.SEEK_END)
+                        tail = handle.read()
+                    target.write_bytes(
+                        f"----- tail {limit} of {size_now} bytes -----\n".encode("ascii")
+                        + tail
+                    )
+                else:
+                    shutil.copy2(source, target)
+            size = source.stat().st_size
+            index.append(f"{size:>10} {origin:8} {source}")
+        except OSError as exc:
+            index.append(f"       ERR {origin:8} {source}: {exc}")
+    _safe_write(
+        stage / "logs" / "INDEX.txt",
+        "\n".join(index) or "(no log files found)",
+    )
+    _safe_write(stage / "README.txt", _readme(reason, sources))
+
+    archive = out / f"WuWaDiagnostics-{platform.node()}-{stamp}.zip"
+    try:
+        with zipfile.ZipFile(
+            archive, "w", zipfile.ZIP_DEFLATED, compresslevel=6
+        ) as zf:
+            for path in sorted(stage.rglob("*")):
+                if path.is_file():
+                    zf.write(path, path.relative_to(stage).as_posix())
+    except BaseException as exc:
+        raise RuntimeError(
+            f"诊断包打包失败，原始文件保留在 {stage}：{exc}"
+        ) from exc
+
+    shutil.rmtree(stage, ignore_errors=True)
+    try:
+        (out / "last-diagnostics.txt").write_text(
+            f"{datetime.now().isoformat(timespec='seconds')} {archive}\n",
+            encoding="utf-8",
+        )
+    except OSError:
+        pass
+    startup_log.mark_phase("diagnostics-done", archive=str(archive))
+    return archive
+
+
+def emergency_diagnostics(
+    reason: str = "",
+    app: "Application | None" = None,
+    output_dir: Path | None = None,
+) -> Path | None:
+    """Never-raising wrapper used from crash paths and ``--diagnose``."""
+    try:
+        return build_diagnostics(app, reason=reason, output_dir=output_dir)
+    except BaseException as exc:
+        startup_log.log_exception(exc, "生成诊断包失败")
+        try:
+            return _minimal_zip(reason, output_dir)
+        except BaseException as exc2:
+            startup_log.log_exception(exc2, "最小诊断包也失败")
+            return None
+
+
+def _minimal_zip(
+    reason: str, output_dir: Path | None = None
+) -> Path | None:
+    out = _output_dir(None, output_dir)
+    stamp = _stamp()
+    archive = out / f"WuWaDiagnostics-minimal-{stamp}.zip"
+    files: list[Path] = []
+    for directory in startup_log.candidate_dirs():
+        for name in ("startup.log", "startup.log.1", "last-run.json"):
+            path = directory / name
+            if path.is_file():
+                files.append(path)
+        try:
+            files.extend(sorted(directory.glob("crash-*.txt"))[-5:])
+        except OSError:
+            continue
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as zf:
+        for path in files:
+            zf.write(path, f"logs/{path.parent.name}/{path.name}")
+        zf.writestr(
+            "README.txt",
+            f"最小诊断包 (完整收集失败)\nreason={reason}\n"
+            f"session={startup_log.SESSION}\n"
+            f"startup_log={startup_log.log_path()}\n",
+        )
+    return archive

@@ -1,0 +1,768 @@
+from __future__ import annotations
+
+import threading
+import webbrowser
+from pathlib import Path
+from tkinter import filedialog
+from typing import TYPE_CHECKING, Callable
+
+import customtkinter as ctk
+
+from .. import APP_NAME, __version__
+from ..core.conflict import find_conflict_files, move_conflicts
+from ..core.diagnostics import get_logger, log_error, log_report
+from ..core.errors import AppError, ErrorCode
+from ..core.paths import check_environment, detect_xxmi_exe
+from ..core.reshade_replace import replace_reshade_proxy, validate_reshade_dll
+from .backup_window import BackupWindow
+from .settings_window import SettingsWindow
+from .widgets import StatusCard, show_error, show_info, show_warning
+
+if TYPE_CHECKING:
+    from ..app import Application
+    from ..core.models import EnvironmentReport
+
+RESHADE_DOWNLOAD = "https://reshade.me/#download"
+
+
+class MainWindow(ctk.CTk):
+    def __init__(self, app: "Application") -> None:
+        super().__init__()
+        self.app = app
+        self.report: "EnvironmentReport | None" = None
+        self._busy = False
+        self._log = get_logger()
+
+        ctk.set_appearance_mode("dark")
+        ctk.set_default_color_theme("blue")
+        self.title(f"{APP_NAME}  v{__version__}")
+        self.geometry("1040x860")
+        self.minsize(960, 820)
+        self.grid_columnconfigure(0, weight=1)
+        self.grid_rowconfigure(2, weight=1)
+        self._build()
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
+        if app.startup_error:
+            self.after(250, lambda: show_error(self, app.startup_error))
+        self.after(120, self.refresh)
+
+    def _build(self) -> None:
+        header = ctk.CTkFrame(self, fg_color="transparent")
+        header.grid(row=0, column=0, padx=24, pady=(14, 6), sticky="ew")
+        header.grid_columnconfigure(1, weight=1)
+        ctk.CTkLabel(
+            header,
+            text="鸣潮 DX11 / DX12 双模式启动器",
+            font=ctk.CTkFont(size=24, weight="bold"),
+            anchor="w",
+        ).grid(row=0, column=0, sticky="w")
+        ctk.CTkLabel(
+            header,
+            text="DX11 XXMI + RenoDX  ⇄  DX12 WWMI-DX12 + ReShade",
+            font=ctk.CTkFont(size=12),
+            text_color=("gray40", "gray65"),
+            anchor="w",
+        ).grid(row=1, column=0, sticky="w", pady=(2, 0))
+        ctk.CTkButton(
+            header,
+            text="设置",
+            width=86,
+            fg_color="transparent",
+            border_width=1,
+            text_color=("gray20", "gray80"),
+            hover_color=("gray85", "gray28"),
+            command=self.open_settings,
+        ).grid(row=0, column=2, rowspan=2, padx=(12, 0))
+
+        cards = ctk.CTkFrame(self, fg_color="transparent")
+        cards.grid(row=1, column=0, padx=24, pady=(2, 2), sticky="ew")
+        for column in range(2):
+            cards.grid_columnconfigure(column, weight=1, uniform="status-cards")
+        self.card_game = StatusCard(cards, "游戏", self.open_settings)
+        self.card_game.grid(row=0, column=0, padx=(0, 6), pady=6, sticky="ew")
+        self.card_wwmi = StatusCard(cards, "WWMI", self.open_settings)
+        self.card_wwmi.grid(row=0, column=1, padx=(6, 0), pady=6, sticky="ew")
+        self.card_reshade = StatusCard(cards, "ReShade", self.open_settings)
+        self.card_reshade.grid(row=1, column=0, padx=(0, 6), pady=6, sticky="ew")
+        self.card_addon = StatusCard(cards, "WWMI-DX12 Add-on", self.on_deploy)
+        self.card_addon.grid(row=1, column=1, padx=(6, 0), pady=6, sticky="ew")
+
+        center = ctk.CTkFrame(self, fg_color="transparent")
+        center.grid(row=2, column=0, padx=24, pady=(4, 4), sticky="nsew")
+        center.grid_columnconfigure(0, weight=1)
+        center.grid_rowconfigure(3, weight=1)
+
+        self.banner = ctk.CTkLabel(
+            center,
+            text="正在检测环境 ...",
+            anchor="w",
+            justify="left",
+            wraplength=920,
+            font=ctk.CTkFont(size=12),
+            text_color=("gray35", "gray70"),
+        )
+        self.banner.grid(row=0, column=0, sticky="ew", padx=4, pady=(6, 8))
+
+        options = ctk.CTkFrame(center, corner_radius=12, fg_color=("gray92", "gray17"))
+        options.grid(row=1, column=0, sticky="ew", padx=4, pady=4)
+        options.grid_columnconfigure(1, weight=1)
+
+        ctk.CTkLabel(options, text="模式", width=58, anchor="w").grid(
+            row=0, column=0, padx=(16, 8), pady=(12, 6), sticky="w"
+        )
+        mode_value = "DX11 XXMI" if self.app.config.mode == "dx11" else "DX12 Mod"
+        self.mode_var = ctk.StringVar(value=mode_value)
+        self.mode_segment = ctk.CTkSegmentedButton(
+            options,
+            values=["DX12 Mod", "DX11 XXMI"],
+            variable=self.mode_var,
+            command=self._on_mode,
+        )
+        self.mode_segment.grid(row=0, column=1, padx=(0, 16), pady=(12, 6), sticky="w")
+
+        ctk.CTkLabel(options, text="画质", width=58, anchor="w").grid(
+            row=1, column=0, padx=(16, 8), pady=(6, 12), sticky="w"
+        )
+        self.tier_var = ctk.StringVar(value=self.app.config.resource_tier.upper())
+        self.tier_segment = ctk.CTkSegmentedButton(
+            options,
+            values=["UHD", "HD", "SD"],
+            variable=self.tier_var,
+            command=self._on_tier,
+        )
+        self.tier_segment.grid(row=1, column=1, padx=(0, 16), pady=(6, 12), sticky="w")
+        self.tier_hint = ctk.CTkLabel(
+            options,
+            text="",
+            anchor="w",
+            text_color=("gray40", "gray65"),
+            font=ctk.CTkFont(size=11),
+        )
+        self.tier_hint.grid(row=1, column=2, padx=(0, 16), pady=(6, 12), sticky="w")
+
+        actions = ctk.CTkFrame(center, fg_color="transparent")
+        actions.grid(row=2, column=0, sticky="ew", padx=4, pady=(10, 4))
+        actions.grid_columnconfigure(0, weight=1)
+        actions.grid_columnconfigure(1, weight=0)
+
+        self.launch_button = ctk.CTkButton(
+            actions,
+            text="启动游戏",
+            height=46,
+            width=230,
+            font=ctk.CTkFont(size=15, weight="bold"),
+            command=self.on_launch,
+        )
+        self.launch_button.grid(row=0, column=0, sticky="w")
+        self.deploy_button = ctk.CTkButton(
+            actions,
+            text="部署 / 修复",
+            height=46,
+            width=150,
+            fg_color="transparent",
+            border_width=1,
+            text_color=("gray20", "gray80"),
+            hover_color=("gray85", "gray28"),
+            command=self.on_deploy,
+        )
+        self.deploy_button.grid(row=0, column=1, sticky="e")
+
+        secondary = ctk.CTkFrame(center, fg_color="transparent")
+        secondary.grid(row=3, column=0, sticky="new", padx=4, pady=(4, 4))
+        for index, (text, command) in enumerate(
+            [
+                ("打开 Mods", self.on_mods),
+                ("本地 zip 部署", self.on_deploy_local),
+                ("日志", self.on_logs),
+                ("恢复 DX11 基线", self.on_restore_baseline),
+                ("备份 / 恢复", self.on_backup),
+            ]
+        ):
+            secondary.grid_columnconfigure(index, weight=1)
+            ctk.CTkButton(
+                secondary,
+                text=text,
+                height=32,
+                fg_color="transparent",
+                border_width=1,
+                text_color=("gray20", "gray80"),
+                hover_color=("gray85", "gray28"),
+                command=command,
+            ).grid(row=0, column=index, padx=4, sticky="ew")
+
+        self.progress = ctk.CTkProgressBar(center, height=4)
+        self.progress.grid(row=4, column=0, sticky="ew", padx=4, pady=(8, 0))
+        self.progress.set(0)
+        self.progress.grid_remove()
+
+        status = ctk.CTkFrame(self, fg_color="transparent")
+        status.grid(row=3, column=0, padx=24, pady=(4, 14), sticky="ew")
+        status.grid_columnconfigure(0, weight=1)
+        self.status_label = ctk.CTkLabel(
+            status,
+            text="就绪",
+            anchor="w",
+            font=ctk.CTkFont(size=11),
+            text_color=("gray40", "gray65"),
+        )
+        self.status_label.grid(row=0, column=0, sticky="w")
+        self.version_label = ctk.CTkLabel(
+            status,
+            text=f"v{__version__}",
+            anchor="e",
+            font=ctk.CTkFont(size=11),
+            text_color=("gray50", "gray50"),
+        )
+        self.version_label.grid(row=0, column=1, sticky="e")
+
+    def _on_close(self) -> None:
+        try:
+            self.app.save_config()
+        except Exception:
+            pass
+        self.destroy()
+
+    def refresh(self) -> None:
+        if self._busy:
+            return
+        self._set_busy(True, "正在检测环境 ...")
+        self._run_async(
+            lambda: check_environment(self.app.config),
+            self._apply_report,
+            self._handle_error,
+        )
+
+    def _run_async(self, function: Callable, on_done: Callable, on_error: Callable) -> None:
+        def worker() -> None:
+            try:
+                result = function()
+            except BaseException as exc:
+                log_error("后台任务失败", exc)
+                try:
+                    self.after(0, lambda exc=exc: on_error(exc))
+                except Exception:
+                    self._log.exception("无法把后台错误投递到界面")
+            else:
+                try:
+                    self.after(0, lambda result=result: on_done(result))
+                except Exception:
+                    self._log.exception("无法把后台结果投递到界面")
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _thread_status(self, message: str) -> None:
+        self.after(0, lambda: self.status_label.configure(text=message))
+
+    def _thread_progress(self, message: str, current: int, total: int) -> None:
+        self.after(0, lambda: self._update_progress(message, current, total))
+
+    def _update_progress(self, message: str, current: int, total: int) -> None:
+        self.status_label.configure(text=message)
+        self.progress.grid()
+        if total > 0:
+            self.progress.configure(mode="determinate")
+            self.progress.set(max(0.0, min(1.0, current / total)))
+        else:
+            self.progress.configure(mode="indeterminate")
+            self.progress.start()
+
+    def _apply_report(self, report: "EnvironmentReport") -> None:
+        self.report = report
+        log_report(report)
+
+        changed = False
+        if report.game is not None and self.app.config.game_root != str(report.game.root):
+            self.app.config.game_root = str(report.game.root)
+            changed = True
+        if report.wwmi.path is not None and self.app.config.wwmi_dir != str(report.wwmi.path):
+            self.app.config.wwmi_dir = str(report.wwmi.path)
+            changed = True
+        if report.selected_tier and self.app.config.resource_tier != report.selected_tier:
+            self.app.config.resource_tier = report.selected_tier
+            changed = True
+        if changed:
+            try:
+                self.app.save_config()
+            except Exception:
+                pass
+
+        if report.game is not None:
+            self.card_game.set(True, str(report.game.root))
+        else:
+            issue = _first_issue(report, ErrorCode.GAME_NOT_FOUND)
+            self.card_game.set(
+                False,
+                issue.message if issue else "未检测到游戏目录",
+                fix_text="选择",
+                fix_command=self.open_settings,
+            )
+
+        if report.wwmi.ok and report.wwmi.path is not None:
+            detail = str(report.wwmi.path)
+            if report.wwmi.version:
+                detail += f"  (WWMI {report.wwmi.version})"
+            self.card_wwmi.set(True, detail)
+        else:
+            issue = _first_issue(report, ErrorCode.WWMI_NOT_FOUND)
+            self.card_wwmi.set(
+                False,
+                issue.message if issue else "未检测到 WWMI",
+                fix_text="选择",
+                fix_command=self.open_settings,
+            )
+
+        dx11_mode = self.app.config.mode == "dx11"
+        dx12_prepared = (self.app.paths.modes / "dx12" / "dxgi.dll").is_file()
+        if dx11_mode:
+            reshade_dll = (
+                Path(self.app.config.wwmi_dir) / "reshade" / "d3d12.dll"
+                if self.app.config.wwmi_dir
+                else None
+            )
+            if reshade_dll is not None and reshade_dll.is_file():
+                self.card_reshade.set(
+                    True, f"DX11：XXMI 额外库  ·  {reshade_dll.name}"
+                )
+            else:
+                self.card_reshade.set(
+                    False,
+                    "DX11：未找到 WWMI\\reshade\\d3d12.dll",
+                    fix_text="选择 WWMI",
+                    fix_command=self.open_settings,
+                )
+            self.card_addon.set(
+                True, "DX11 模式：使用 XXMI 注入链；DX12 时才使用 wwmi_dx12"
+            )
+        else:
+            if report.reshade.ok:
+                self.card_reshade.set(
+                    True, f"ReShade {report.reshade.version_text}  ·  dxgi.dll"
+                )
+            else:
+                issue = report.reshade.issue
+                fix_text = "安装"
+                fix_command = self.open_reshade_page
+                if issue and issue.code == ErrorCode.RESHADE_CONFLICT:
+                    fix_text = "处理冲突"
+                    fix_command = self.on_resolve_conflict
+                self.card_reshade.set(
+                    False,
+                    issue.message if issue else "未检测到 ReShade",
+                    fix_text=fix_text,
+                    fix_command=fix_command,
+                    warn=bool(issue and issue.code == ErrorCode.RESHADE_TOO_OLD),
+                )
+
+            if report.addon.build_supported is False:
+                self.card_addon.set(
+                    False,
+                    "ReShade 构建跳过 wwmi_dx12.addon64（仅 limited add-on）",
+                    fix_text="更换 Full",
+                    fix_command=self.on_replace_reshade,
+                )
+            elif report.addon.ok and report.addon.runtime_ok:
+                detail = (
+                    f"add-on {report.addon.version or '已安装'}  ·  {report.addon.path}"
+                )
+                if report.addon.log_status == "loaded":
+                    detail += "  ·  日志显示已加载"
+                self.card_addon.set(True, detail)
+            elif report.addon.ok:
+                self.card_addon.set(
+                    False,
+                    "运行时目录不完整，建议重新部署",
+                    fix_text="部署",
+                    fix_command=self.on_deploy,
+                    warn=True,
+                )
+            else:
+                issue = report.addon.issue
+                self.card_addon.set(
+                    False,
+                    issue.message if issue else "未部署 add-on",
+                    fix_text="部署",
+                    fix_command=self.on_deploy,
+                )
+
+            if dx12_prepared and report.game is not None and report.wwmi.ok:
+                if not report.reshade.ok:
+                    self.card_reshade.set(
+                        True, "DX12 资产已准备；点击启动时切换到 ReShade 布局"
+                    )
+                if not report.addon.ok:
+                    self.card_addon.set(
+                        True, "DX12 资产已准备；点击启动时安装 wwmi_dx12"
+                    )
+
+        installed = [tier for tier in report.tiers if tier.installed]
+        labels = [tier.label for tier in installed] or ["UHD", "HD", "SD"]
+        current = report.selected_tier.upper()
+        if current not in labels:
+            current = labels[0]
+        self.tier_segment.configure(values=labels)
+        self.tier_var.set(current)
+        self.tier_hint.configure(
+            text=("已安装：" + " / ".join(labels)) if installed else "未检测到已安装画质资源"
+        )
+
+        dx11_ready = bool(report.game is not None and report.wwmi.ok)
+        if dx11_mode and dx11_ready:
+            self._set_banner(
+                "DX11 就绪：XXMI 当前注入链 + ReShade/RenoDX 额外库。",
+                "#4ade80",
+            )
+        elif report.ready:
+            self._set_banner(
+                "DX12 就绪：WWMI-DX12 + ReShade。",
+                "#4ade80",
+            )
+        elif dx12_prepared and dx11_ready:
+            self._set_banner(
+                "DX12 已准备：点击启动时自动结束进程、切换 ReShade 布局并启动。",
+                "#4ade80",
+            )
+        else:
+            issue = report.issues[0] if report.issues else None
+            if issue is not None:
+                text = f"[{issue.code}] {issue.message}"
+                if issue.hint:
+                    text += f"  ·  {issue.hint}"
+                self._set_banner(text, "#f87171")
+            else:
+                self._set_banner("环境未就绪", "#fbbf24")
+
+        self.status_label.configure(
+            text=(
+                f"{'DX11' if dx11_mode else 'DX12'}  ·  "
+                f"游戏 {report.game.root if report.game else '未检测到'}  ·  "
+                f"WWMI {report.wwmi.version or '未检测到'}"
+            )
+        )
+        self._set_busy(False)
+        self._update_launch_state()
+
+    def _handle_error(self, error: Exception) -> None:
+        self._set_busy(False)
+        self._log.error("操作失败: %s", error)
+        self._set_banner(str(error), "#f87171")
+        show_error(self, error)
+
+    def _set_busy(self, busy: bool, message: str | None = None) -> None:
+        self._busy = busy
+        state = "disabled" if busy else "normal"
+        self.deploy_button.configure(state=state)
+        self.mode_segment.configure(state=state)
+        self.tier_segment.configure(state=state)
+        if busy:
+            self.progress.grid()
+            self.progress.configure(mode="indeterminate")
+            self.progress.start()
+        else:
+            self.progress.stop()
+            self.progress.grid_remove()
+        if message:
+            self.status_label.configure(text=message)
+        self._update_launch_state()
+
+    def _update_launch_state(self) -> None:
+        if self._busy:
+            self.launch_button.configure(state="disabled")
+            return
+        dx11 = self.mode_var.get() == "DX11 XXMI"
+        self.launch_button.configure(
+            text=("切换并启动 DX11" if dx11 else "切换并启动 DX12")
+        )
+        ready = bool(
+            self.report
+            and self.report.game is not None
+            and self.report.wwmi.path is not None
+        )
+        self.launch_button.configure(state="normal" if ready else "disabled")
+
+    def _set_banner(self, text: str, color: str) -> None:
+        self.banner.configure(text=text, text_color=color)
+
+    def _on_mode(self, value: str) -> None:
+        self.app.config.mode = "dx11" if value == "DX11 XXMI" else "dx12"
+        self.app.save_config()
+        self._update_launch_state()
+        if self.report is not None:
+            self._apply_report(self.report)
+
+    def _on_tier(self, value: str) -> None:
+        self.app.config.resource_tier = value.lower()
+        self.app.save_config()
+
+    def on_launch(self) -> None:
+        if self.report is None:
+            self.refresh()
+            return
+        if self.report.game is None or self.report.wwmi.path is None:
+            show_warning(self, "请先选择游戏目录与 WWMI 目录")
+            self.open_settings()
+            return
+
+        target = "dx11" if self.mode_var.get() == "DX11 XXMI" else "dx12"
+        tier = self.tier_var.get().lower()
+        installed = {item.name for item in self.report.tiers if item.installed}
+        if target == "dx12" and tier not in installed:
+            show_error(
+                self,
+                AppError(
+                    ErrorCode.TIER_NOT_INSTALLED,
+                    f"画质档位 {tier.upper()} 未安装",
+                    hint="选择已安装的档位，或用官方启动器修复资源",
+                ),
+            )
+            return
+
+        self.app.config.resource_tier = tier
+        self._set_busy(True, f"正在切换到 {target.upper()} 并启动 ...")
+        self._run_async(
+            lambda: self.app.dual_mode.switch(
+                target,
+                launch=True,
+                on_status=self._thread_status,
+            ),
+            self._on_launch_done,
+            self._handle_error,
+        )
+
+    def _on_launch_done(self, result: dict) -> None:
+        self._set_busy(False)
+        target = str(result.get("to") or self.app.config.mode).upper()
+        inner = result.get("result") or {}
+        pid = inner.get("pid") if isinstance(inner, dict) else None
+        self._set_banner(
+            f"{target} 已启动，模式文件校验通过。", "#4ade80"
+        )
+        self.status_label.configure(
+            text=f"{target} 已启动（PID {pid}）" if pid else f"{target} 已启动"
+        )
+        self.refresh()
+
+    def on_restore_baseline(self) -> None:
+        from tkinter import messagebox
+
+        if not messagebox.askyesno(
+            "恢复 DX11 基线",
+            "将结束游戏/XXMI，并把 Win64 与 XXMI 配置恢复到冻结的 DX11 基线。\n"
+            "包括 dxgi.dll、d3d12.dll、Engine.ini、d3dx.ini、"
+            "d3dx_user.ini 与 XXMI Launcher Config.json。\n\n是否继续？",
+            parent=self,
+        ):
+            return
+        self._set_busy(True, "正在恢复 DX11 基线 ...")
+        self._run_async(
+            lambda: self.app.dual_mode.restore_baseline(
+                on_status=self._thread_status
+            ),
+            self._on_restore_done,
+            self._handle_error,
+        )
+
+    def _on_restore_done(self, result: dict) -> None:
+        self._set_busy(False)
+        self.mode_var.set("DX11 XXMI")
+        self._update_launch_state()
+        show_info(self, "已恢复 DX11 基线，可直接用 XXMI 正常启动。")
+        self.refresh()
+
+    def on_dx11(self) -> None:
+        xxmi = Path(self.app.config.xxmi_exe) if self.app.config.xxmi_exe else detect_xxmi_exe()
+        try:
+            self.app.launcher.launch_dx11_bridge(xxmi)
+        except AppError as exc:
+            show_error(self, exc)
+            self.open_settings()
+            return
+        show_info(self, "已打开 XXMI Launcher。\n请在 WWMI 页面点击 Launch 以 DX11 启动。")
+
+    def on_deploy(self, local_zip: Path | None = None) -> None:
+        if self.report is None or self.report.game is None:
+            show_warning(self, "请先选择游戏目录")
+            self.open_settings()
+            return
+        if self.report.wwmi.path is None:
+            show_warning(self, "请先选择 WWMI 目录")
+            self.open_settings()
+            return
+        running, process_name = self.app.launcher.is_game_running()
+        if running:
+            show_error(
+                self,
+                AppError(
+                    ErrorCode.GAME_RUNNING,
+                    f"游戏正在运行（{process_name}）",
+                    hint="关闭游戏后再部署/修复",
+                ),
+            )
+            return
+        self._set_busy(True, "正在部署 ...")
+        self._run_async(
+            lambda: self.app.deployer.deploy(
+                self.report.game,
+                self.report.wwmi,
+                progress=self._thread_progress,
+                local_zip=local_zip,
+            ),
+            self._on_deploy_done,
+            self._handle_error,
+        )
+
+    def on_deploy_local(self) -> None:
+        path = filedialog.askopenfilename(
+            parent=self,
+            title="选择 wwmi-dx12 发布包 zip",
+            filetypes=[("Zip", "*.zip"), ("所有文件", "*.*")],
+        )
+        if path:
+            self.on_deploy(local_zip=Path(path))
+
+    def _on_deploy_done(self, result: dict) -> None:
+        self._set_busy(False)
+        addon = result.get("addon")
+        version = getattr(addon, "version", "") if addon is not None else ""
+        show_info(self, f"部署完成。add-on 版本：{version or '未知'}")
+        self.refresh()
+
+    def on_mods(self) -> None:
+        if self.report is None or self.report.wwmi.path is None:
+            show_warning(self, "未检测到 WWMI 目录")
+            return
+        self.app.launcher.open_path(self.report.wwmi.path / "Mods")
+
+    def on_logs(self) -> None:
+        self.app.launcher.open_path(self.app.paths.logs)
+
+    def on_backup(self) -> None:
+        BackupWindow(self, self.app).show()
+
+    def open_settings(self) -> None:
+        SettingsWindow(self, self.app)
+
+    def on_resolve_conflict(self) -> None:
+        if self.report is None or self.report.game is None:
+            show_warning(self, "环境尚未检测完成")
+            return
+        files = find_conflict_files(self.report.game)
+        if not files:
+            show_info(self, "未发现 dxgi.dll / d3d12.dll 冲突文件")
+            self.refresh()
+            return
+
+        from tkinter import messagebox
+
+        listing = "\n".join(f"- {path}" for path in files)
+        if not messagebox.askyesno(
+            "处理 dxgi 冲突",
+            "将备份并移走以下文件：\n\n"
+            f"{listing}\n\n"
+            f"备份目录：{self.app.paths.backups}\n\n"
+            "之后请安装 ReShade 6.8.0+ Full Add-on Support 到 Win64，"
+            "文件名保持 dxgi.dll。\n\n是否继续？",
+            parent=self,
+        ):
+            return
+
+        self._set_busy(True, "正在备份并移走冲突代理 ...")
+        self._run_async(
+            lambda: move_conflicts(self.report.game, self.app.backup),
+            self._on_conflict_done,
+            self._handle_error,
+        )
+
+    def _on_conflict_done(self, result) -> None:
+        self._set_busy(False)
+        show_info(
+            self,
+            f"已移走 {len(result.moved)} 个文件。\n"
+            f"备份：{result.backup_dir}\n\n"
+            "下一步：安装 ReShade 6.8.0+ Full Add-on Support 到 Win64，"
+            "然后回到启动器点击“部署 / 修复”。",
+        )
+        webbrowser.open(RESHADE_DOWNLOAD)
+        self.refresh()
+
+    def on_replace_reshade(self) -> None:
+        if self.report is None or self.report.game is None:
+            show_warning(self, "环境尚未检测完成")
+            return
+        running, process_name = self.app.launcher.is_game_running()
+        if running:
+            show_error(
+                self,
+                AppError(
+                    ErrorCode.GAME_RUNNING,
+                    f"游戏正在运行（{process_name}）",
+                    hint="关闭游戏后再更换 ReShade",
+                ),
+            )
+            return
+
+        from tkinter import messagebox
+
+        path = filedialog.askopenfilename(
+            parent=self,
+            title="选择 ReShade 6.8+ Full Add-on Support 的代理 DLL",
+            filetypes=[("DLL", "*.dll"), ("所有文件", "*.*")],
+        )
+        if not path:
+            return
+        ok, detail = validate_reshade_dll(Path(path))
+        if not ok:
+            show_error(self, AppError(ErrorCode.RESHADE_TOO_OLD, detail))
+            return
+        if not messagebox.askyesno(
+            "更换 ReShade 代理",
+            f"将用以下文件替换 Win64\\dxgi.dll：\n{path}\n\n"
+            f"校验：{detail}\n"
+            f"原 dxgi.dll 会备份到：{self.app.paths.backups}\n\n是否继续？",
+            parent=self,
+        ):
+            return
+
+        self._set_busy(True, "正在替换 ReShade 代理 ...")
+        self._run_async(
+            lambda: replace_reshade_proxy(self.report.game, Path(path), self.app.backup),
+            self._on_replace_done,
+            self._handle_error,
+        )
+
+    def _on_replace_done(self, target) -> None:
+        self._set_busy(False)
+        show_info(
+            self,
+            f"已替换：{target}\n\n"
+            "请启动游戏一次，然后在 ReShade Home 的 wwmi-dx12 面板确认 Active mods。\n"
+            "启动器会根据新的 ReShade.log 重新判断 add-on 是否加载。",
+        )
+        self.refresh()
+
+    def open_reshade_page(self) -> None:
+        webbrowser.open(RESHADE_DOWNLOAD)
+        show_info(
+            self,
+            "请下载 ReShade 6.8.0+ 的 Full Add-on Support 版本，\n"
+            "安装到游戏 Client\\Binaries\\Win64，选择 DirectX 10/11/12。\n"
+            "安装完成后回到启动器点击“重新检测”。",
+        )
+        if self.report and self.report.game:
+            try:
+                self.app.launcher.open_path(self.report.game.win64)
+            except Exception:
+                pass
+
+    def _open_win64(self) -> None:
+        if self.report and self.report.game:
+            try:
+                self.app.launcher.open_path(self.report.game.win64)
+            except Exception as exc:
+                show_error(self, exc)
+
+
+def _first_issue(report: "EnvironmentReport", code: str):
+    for issue in report.issues:
+        if issue.code == code:
+            return issue
+    return None

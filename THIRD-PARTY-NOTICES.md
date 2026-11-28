@@ -1,0 +1,39 @@
+# Third-Party Notices
+
+This launcher orchestrates external runtimes. It does not bundle XXMI, WWMI, WWMI-DX12, or ReShade binaries.
+
+## XXMI Launcher
+
+- https://github.com/SpectrumQT/XXMI-Launcher
+- License: GPL-3.0
+- Used as the DX11 launch bridge and as the reference for game-path / WWMI detection.
+
+## WWMI-Package
+
+- https://github.com/SpectrumQT/WWMI-Package
+- License: GPL-3.0
+- The WWMI folder and `Mods` directory are managed by XXMI; this launcher reads their paths only.
+
+## WWMI-DX12
+
+- https://github.com/lekarsenten/wwmi-dx12
+- GameBanana: https://gamebanana.com/tools/24450
+- License: GPL-3.0
+- Downloaded from GitHub Releases at deploy time; SHA-256 verified against the release asset digest.
+
+## ReShade
+
+- https://reshade.me
+- ReShade is installed by the user (Full Add-on Support build, 6.8.0+). Its license terms are included with the ReShade distribution.
+
+## Python dependencies
+
+- customtkinter (MIT)
+- darkdetect (BSD-3-Clause)
+- Pillow (HPND)
+- psutil (BSD-3-Clause)
+- requests (Apache-2.0)
+
+## This project
+
+GPL-3.0. See `LICENSE`.

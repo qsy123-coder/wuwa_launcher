@@ -1,0 +1,337 @@
+﻿from __future__ import annotations
+
+import filecmp
+import shutil
+from pathlib import Path
+
+from . import __version__
+from .core import startup_log
+from .core.backup import BackupService
+from .core.bootstrap import BootstrapService
+from .core.conflict_cleaner import clean_conflicts
+from .core.dlss5_runtime import select_runtime
+from .core.config import AppConfig, AppPaths
+from .core.deployer import Deployer
+from .core.diagnostics import install_tk_hooks, log_error, setup_logging
+from .core.errors import AppError
+from .core.launcher import LaunchService
+from .core.mode_service import DualModeService
+from .core.paths import (
+    build_game_paths,
+    expected_xxmi_exe,
+    is_xxmi_ready,
+    missing_xxmi_parts,
+    normalize_game_path,
+    xxmi_root_from_wwmi,
+)
+from .core.portable_paths import PortablePaths, is_portable
+
+
+class Application:
+    def __init__(self) -> None:
+        startup_log.mark_phase("app-init")
+        self.startup_error: AppError | None = None
+        self._conflicts_checked = False
+        try:
+            self.portable = PortablePaths.create() if is_portable() else None
+        except BaseException as exc:
+            startup_log.log_exception(exc, "便携路径探测失败")
+            raise
+        startup_log.log(
+            f"app: portable={bool(self.portable)}"
+            + (
+                f" root={self.portable.root} data={self.portable.data}"
+                if self.portable
+                else ""
+            )
+        )
+
+        try:
+            self.paths = AppPaths(base=self.portable.data) if self.portable else AppPaths()
+            self.paths.ensure()
+        except BaseException as exc:
+            startup_log.log_exception(exc, "数据目录创建失败")
+            raise
+        startup_log.log(f"app: data dir={self.paths.base}")
+
+        try:
+            self.config = AppConfig.load(self.paths.config)
+        except AppError as exc:
+            self.config = AppConfig()
+            self.startup_error = exc
+            log_error("读取配置失败，已使用默认配置", exc)
+
+        try:
+            setup_logging(self.paths.logs, self.config.debug_log)
+        except BaseException as exc:
+            startup_log.log_exception(exc, "初始化日志失败")
+            raise
+        startup_log.mark_phase("logging-ready", logs=str(self.paths.logs))
+
+        self.backup = BackupService(self.paths.backups, keep=self.config.backup_keep)
+        self.deployer = Deployer(self.config, self.paths, self.backup)
+        self.launcher = LaunchService(self.config, self.deployer)
+        self.dual_mode = DualModeService(
+            self.config,
+            self.paths,
+            self.backup,
+            self.deployer,
+            payload_root=self.portable.payload if self.portable else None,
+        )
+        self.bootstrap = (
+            BootstrapService(self.portable, self.config) if self.portable else None
+        )
+        startup_log.mark_phase("app-ready")
+
+    def save_config(self) -> None:
+        self.config.save(self.paths.config)
+
+    def _avoid_non_ascii_xxmi(self) -> None:
+        """Use the ASCII bundle when the configured XXMI path has CJK text.
+
+        3DMigoto/XXMI can start a game from a path like ``C:\\新建文件夹\\XXMI``
+        and then the game exits right after swap-chain creation because the
+        loader cannot resolve its own relative files.  The bundled ``data\\XXMI``
+        is ASCII and already installed, so switch to it before preparing.
+        """
+        portable = self.portable
+        if portable is None or not self.config.wwmi_dir:
+            return
+        root = xxmi_root_from_wwmi(self.config.wwmi_dir)
+        if str(root).isascii():
+            return
+        bundled = portable.xxmi
+        if not is_xxmi_ready(bundled):
+            return
+        try:
+            if root.resolve() == bundled.resolve():
+                return
+        except OSError:
+            pass
+        startup_log.log(
+            "app: 自选 XXMI 路径含非 ASCII 字符，3DMigoto 无法稳定加载: "
+            f"{root}；自动改用内置 {bundled}",
+            "WARNING",
+        )
+        self.config.wwmi_dir = str(bundled / "WWMI")
+        self.config.xxmi_exe = str(expected_xxmi_exe(bundled / "WWMI"))
+        self.config.use_bundled_xxmi = True
+        self.save_config()
+        self._reset_conflict_markers()
+
+    def _reset_conflict_markers(self) -> None:
+        if self.portable is None:
+            return
+        for marker in self.portable.data.glob("conflicts-cleaned-*"):
+            try:
+                marker.unlink()
+            except OSError:
+                pass
+        self._conflicts_checked = False
+
+    def prefer_bundled_xxmi(self) -> bool:
+        """Switch from a user-selected XXMI to the known-good bundle.
+
+        Called after a launch failure (game exited immediately / E032).  Returns
+        True when the config was changed, so the UI can offer one retry.
+        """
+        portable = self.portable
+        if portable is None:
+            return False
+        bundled = portable.xxmi
+        needs_extract = False
+        if not is_xxmi_ready(bundled):
+            # A fresh portable that reused a user XXMI never released
+            # payload\XXMI into data\XXMI.  Refusing to switch here made the
+            # E021 fallback skip the bundled tree entirely and jump straight
+            # to the runtime swap (PC114-...-201952).  Switch anyway when the
+            # payload copy is complete; bootstrap extracts it on the retry.
+            if missing_xxmi_parts(portable.payload / "XXMI"):
+                startup_log.log(
+                    "app: 内置 XXMI 未释放，且 payload\\XXMI 不完整，跳过内置 XXMI 回退",
+                    "WARNING",
+                )
+                return False
+            needs_extract = True
+        current = Path(self.config.wwmi_dir) if self.config.wwmi_dir else None
+        try:
+            if (
+                not needs_extract
+                and current is not None
+                and current.resolve() == (bundled / "WWMI").resolve()
+            ):
+                return False
+        except OSError:
+            pass
+        startup_log.log(
+            f"app: 自选 XXMI 启动失败，切换为内置 XXMI: {bundled}"
+            + ("（首次使用，准备阶段释放）" if needs_extract else ""),
+            "WARNING",
+        )
+        self.config.wwmi_dir = str(bundled / "WWMI")
+        self.config.xxmi_exe = str(expected_xxmi_exe(bundled / "WWMI"))
+        self.config.use_bundled_xxmi = True
+        if needs_extract:
+            self.config.bootstrapped = False
+        self.save_config()
+        self._reset_conflict_markers()
+        return True
+
+    def runtime_fallback(self) -> bool:
+        """Replace the active per-generation NR DLL with the universal build.
+
+        Used after E021/E032 when the bundled XXMI did not help: the 50-series
+        package is known to exit at device init on some RTX 5070 systems, while
+        the universal 310.8 build has run there.
+        """
+        portable = self.portable
+        if portable is None or not self.config.wwmi_dir:
+            return False
+        wwmi = Path(self.config.wwmi_dir)
+        destination = wwmi / "reshade" / "nvngx_dlssnr.dll"
+        universal = portable.payload / "runtimes" / "nvngx_dlssnr_universal.dll"
+        if not universal.is_file():
+            return False
+        try:
+            if destination.is_file() and filecmp.cmp(
+                destination, universal, shallow=False
+            ):
+                return False
+        except OSError:
+            pass
+        marker = portable.data / "force-universal-runtime"
+        try:
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            marker.write_text("1", encoding="utf-8")
+        except OSError:
+            pass
+        try:
+            if destination.is_file():
+                backup_dir = portable.data / "backups"
+                backup_dir.mkdir(parents=True, exist_ok=True)
+                backup = backup_dir / "nvngx_dlssnr-before-universal.dll"
+                if not backup.is_file():
+                    shutil.copy2(destination, backup)
+                from .core.win32 import set_readonly
+
+                set_readonly(destination, False)
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(universal, destination)
+        except OSError as exc:
+            startup_log.log(f"app: 切换通用 DLSS5 运行时失败: {exc}", "WARNING")
+            return False
+        startup_log.log(
+            f"app: 自选运行时启动失败，切换为通用运行时: {universal}", "WARNING"
+        )
+        self._reset_conflict_markers()
+        return True
+
+    def ensure_ready(self, progress=None) -> dict[str, object] | None:
+        if self.bootstrap is None:
+            return None
+        self._avoid_non_ascii_xxmi()
+        wwmi_ready = False
+        if self.config.wwmi_dir:
+            wwmi_ready = is_xxmi_ready(Path(self.config.wwmi_dir).parent)
+        xxmi_ready = bool(self.config.xxmi_exe) and Path(self.config.xxmi_exe).is_file()
+        if self.config.wwmi_dir and xxmi_ready:
+            # wwmi_dir and xxmi_exe must belong to the same XXMI tree; mixing
+            # the bundled WWMI with C:\XXMI's launcher made DX11 load nothing
+            # (E032) and hid the user's mods.
+            expected = expected_xxmi_exe(self.config.wwmi_dir)
+            try:
+                if Path(self.config.xxmi_exe).resolve() != expected.resolve():
+                    startup_log.log(
+                        "app: XXMI 配置不一致 "
+                        f"wwmi={self.config.wwmi_dir!r} "
+                        f"xxmi_exe={self.config.xxmi_exe!r} "
+                        f"expected={str(expected)!r}",
+                        "WARNING",
+                    )
+                    xxmi_ready = False
+            except OSError:
+                xxmi_ready = False
+        needs_bootstrap = (
+            not self.config.bootstrapped
+            or not self.config.game_root
+            or not self.config.wwmi_dir
+            or not wwmi_ready
+            or not xxmi_ready
+        )
+        if needs_bootstrap:
+            startup_log.log(
+                "app: 需要重新准备环境 "
+                f"(bootstrapped={self.config.bootstrapped} "
+                f"game={self.config.game_root!r} "
+                f"wwmi={self.config.wwmi_dir!r} "
+                f"wwmi_ready={wwmi_ready} xxmi_ready={xxmi_ready})"
+            )
+            startup_log.mark_phase("bootstrap-start")
+            result = self.bootstrap.run(progress).to_dict()
+            startup_log.mark_phase("bootstrap-done")
+            return result
+        self._clean_conflicts_once()
+        return None
+
+    def _clean_conflicts_once(self) -> None:
+        """One pre-launch cleanup for upgrades that skip bootstrap.
+
+        ``ensure_ready`` returns early when the tree is already usable, so an
+        existing install would otherwise never run the conflict cleanup added
+        in 0.2.7.  It is idempotent and only touches foreign files.
+        """
+        if self._conflicts_checked:
+            return
+        self._conflicts_checked = True
+        if self.portable is None or self.config.mode == "dx12":
+            return
+        marker = self.portable.data / f"conflicts-cleaned-{__version__}"
+        if marker.is_file():
+            return
+        game_root = (
+            normalize_game_path(self.config.game_root)
+            if self.config.game_root
+            else None
+        )
+        wwmi = Path(self.config.wwmi_dir) if self.config.wwmi_dir else None
+        if game_root is None or wwmi is None:
+            return
+        try:
+            runtime = select_runtime(self.portable.payload)
+            report = clean_conflicts(
+                build_game_paths(game_root),
+                xxmi_root_from_wwmi(wwmi),
+                self.portable.payload / "XXMI",
+                self.portable.data / "backups",
+                managed_root=self.paths.base / "modes" / "baseline",
+                runtime_source=runtime,
+            )
+            startup_log.log(
+                "app: 启动前冲突清理 "
+                f"moved={len(report.moved)} installed={len(report.installed)} "
+                f"seeded={report.seeded} backup={report.backup or '-'} "
+                f"runtime={runtime.name if runtime else '-'}"
+            )
+            try:
+                marker.write_text("ok", encoding="utf-8")
+            except OSError:
+                pass
+        except Exception as exc:
+            startup_log.log(f"app: 启动前冲突清理失败: {exc}", "WARNING")
+
+    def run_gui(self) -> None:
+        startup_log.mark_phase("gui-select")
+        if self.portable is not None and not self.config.advanced_ui:
+            startup_log.log("app: 使用简易界面")
+            from .gui.simple_window import SimpleWindow
+
+            window = SimpleWindow(self)
+        else:
+            startup_log.log("app: 使用高级界面")
+            from .gui.main_window import MainWindow
+
+            window = MainWindow(self)
+        install_tk_hooks(window)
+        startup_log.mark_phase("gui-created", window=type(window).__name__)
+        window.mainloop()
+        startup_log.mark_phase("gui-exit")

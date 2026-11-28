@@ -1,0 +1,158 @@
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Callable
+
+from .backup import BackupService
+from .config import AppConfig, AppPaths
+from .deployer import Deployer
+from .dx11_injector import Dx11Launcher
+from .dx12_mode import Dx12Launcher
+from .errors import AppError, ErrorCode
+from .launcher import LaunchService
+from .mode_assets import ModeAssetStore
+from .mode_switcher import ModeSwitcher
+from .paths import (
+    build_game_paths,
+    detect_wwmi_dirs,
+    detect_xxmi_exe,
+    normalize_game_path,
+)
+from .process_guard import ProcessGuard
+
+
+class DualModeService:
+    """Facade used by the GUI and CLI for DX11/DX12 switching."""
+
+    def __init__(
+        self,
+        config: AppConfig,
+        paths: AppPaths,
+        backup: BackupService,
+        deployer: Deployer,
+        require_admin: bool = True,
+        require_frame_modules: bool = False,
+        payload_root: Path | None = None,
+    ) -> None:
+        self.config = config
+        self.paths = paths
+        self.backup = backup
+        self.deployer = deployer
+        self.require_admin = require_admin
+        self.require_frame_modules = require_frame_modules
+        self.payload_root = Path(payload_root) if payload_root else None
+
+    def _resolve(self) -> tuple:
+        game_root = normalize_game_path(self.config.game_root) if self.config.game_root else None
+        if game_root is None:
+            raise AppError(
+                ErrorCode.GAME_NOT_FOUND,
+                "未检测到游戏目录",
+                hint="在设置中选择游戏根目录",
+            )
+        game = build_game_paths(game_root)
+        wwmi = Path(self.config.wwmi_dir) if self.config.wwmi_dir else None
+        if wwmi is None or not (wwmi / "d3dx.ini").is_file():
+            detected = detect_wwmi_dirs(game.root)
+            if not detected or detected[0].path is None:
+                raise AppError(
+                    ErrorCode.WWMI_NOT_FOUND,
+                    "未检测到 WWMI 目录",
+                    hint="在设置中选择包含 d3dx.ini 与 Core\\WWMI 的目录",
+                )
+            wwmi = detected[0].path
+            self.config.wwmi_dir = str(wwmi)
+        store = ModeAssetStore(
+            self.paths.base,
+            game,
+            wwmi,
+            reshade_dir=wwmi / "reshade",
+            require_legacy_proxy=not self.config.portable,
+        )
+        guard = ProcessGuard()
+        xxmi_exe = (
+            Path(self.config.xxmi_exe)
+            if self.config.xxmi_exe
+            else detect_xxmi_exe()
+        )
+        dx11 = Dx11Launcher(
+            self.config,
+            game,
+            wwmi,
+            guard,
+            xxmi_exe=xxmi_exe,
+            require_admin=self.require_admin,
+            require_frame_modules=self.require_frame_modules,
+        )
+        dx12 = Dx12Launcher(
+            self.config,
+            game,
+            LaunchService(self.config, self.deployer),
+        )
+        switcher = ModeSwitcher(
+            self.config,
+            self.paths,
+            store,
+            self.backup,
+            guard,
+            dx11,
+            dx12,
+            require_admin=self.require_admin,
+        )
+        return game, wwmi, store, switcher
+
+    def prepare(self) -> dict[str, object]:
+        game, wwmi, store, switcher = self._resolve()
+        store.ensure()
+        detected = store.detect_mode()
+        if detected and self.config.mode != detected:
+            self.config.mode = detected
+            self.config.save(self.paths.config)
+        return {
+            "game": str(game.root),
+            "wwmi": str(wwmi),
+            "mode": self.config.mode,
+            "detected_mode": detected,
+            "baseline": str(store.baseline),
+            "dx12_assets": str(store.dx12),
+        }
+
+    def status(self) -> dict[str, object]:
+        _, _, _, switcher = self._resolve()
+        return switcher.status()
+
+    def switch(
+        self,
+        target: str,
+        launch: bool = True,
+        on_status: Callable[[str], None] | None = None,
+    ) -> dict[str, object]:
+        if target == "dx11" and self.payload_root is not None and self.config.wwmi_dir:
+            # clean_conflicts() is gated by a once-per-version marker; a tree
+            # that is re-copied or lost the RenoDX add-on afterwards would
+            # start the game without it and time out with E033.  Refill the
+            # managed files from the payload before every DX11 launch.
+            from .conflict_cleaner import ensure_managed_reshade
+            from .dlss5_runtime import select_runtime
+
+            ensure_managed_reshade(
+                self.config.wwmi_dir,
+                self.payload_root,
+                select_runtime(self.payload_root),
+            )
+        _, _, _, switcher = self._resolve()
+        return switcher.switch(target, launch=launch, on_status=on_status)
+
+    def launch_current(
+        self, on_status: Callable[[str], None] | None = None
+    ) -> dict[str, object]:
+        _, _, store, switcher = self._resolve()
+        store.ensure()
+        mode = switcher.current_mode()
+        return switcher.switch(mode, launch=True, on_status=on_status)
+
+    def restore_baseline(
+        self, on_status: Callable[[str], None] | None = None
+    ) -> dict[str, object]:
+        _, _, _, switcher = self._resolve()
+        return switcher.restore_baseline(on_status=on_status)

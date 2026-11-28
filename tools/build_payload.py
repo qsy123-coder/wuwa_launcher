@@ -1,0 +1,290 @@
+﻿from __future__ import annotations
+
+r"""Stage a portable payload from an installed XXMI tree.
+
+Example:
+    python tools/build_payload.py \
+        --xxmi-root F:\XXMI \
+        --win64 "F:\Wuthering Waves\Wuthering Waves Game\Client\Binaries\Win64" \
+        --output .build/payload
+
+The output is copied next to WuWaLauncher.exe by build_portable.ps1.
+"""
+
+import argparse
+import hashlib
+import json
+import os
+import shutil
+import sys
+from datetime import datetime
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SRC = ROOT / "src"
+if str(SRC) not in sys.path:
+    sys.path.insert(0, str(SRC))
+
+from wuwa_dx12_launcher.core.dlss5_config import seed_dlss5_config  # noqa: E402
+from wuwa_dx12_launcher.core.reshade_config import sanitize_reshade_ini  # noqa: E402
+
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+STRAY_SUFFIXES = (".log", ".bak", ".tmp", ".dmp", ".mdmp", ".old", ".orig")
+
+
+def is_stray_name(name: str) -> bool:
+    """Build-machine leftovers that must never ship to users."""
+    lower = name.lower()
+    return (
+        lower.endswith(STRAY_SUFFIXES)
+        or ".bak." in lower
+        or ".before-" in lower
+        or ".prev.log" in lower
+        or lower.startswith("_dlss5-backup")
+    )
+
+
+def ignore_factory(root: Path, exclude_names: set[str], exclude_parts: set[str]):
+    def ignore(directory: str, names: list[str]) -> set[str]:
+        current = Path(directory)
+        ignored: set[str] = set()
+        for name in names:
+            lower = name.lower()
+            if lower in exclude_names:
+                ignored.add(name)
+                continue
+            if is_stray_name(name):
+                ignored.add(name)
+                continue
+            if any(part.lower() in exclude_parts for part in current.relative_to(root).parts):
+                ignored.add(name)
+        return ignored
+
+    return ignore
+
+
+def copy_tree(source: Path, target: Path, exclude_names: set[str], exclude_parts: set[str]) -> None:
+    if not source.is_dir():
+        return
+    shutil.copytree(
+        source,
+        target,
+        dirs_exist_ok=True,
+        ignore=ignore_factory(source, exclude_names, exclude_parts),
+    )
+
+
+def write_json(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=4, ensure_ascii=False), encoding="utf-8")
+
+
+def sanitize_xxmi_config(source_config: Path, target_config: Path) -> None:
+    if source_config.is_file():
+        try:
+            data = json.loads(source_config.read_text(encoding="utf-8-sig"))
+        except Exception:
+            data = {}
+    else:
+        data = {}
+    launcher = data.setdefault("Launcher", {})
+    launcher["active_importer"] = "WWMI"
+    launcher["enabled_importers"] = ["WWMI"]
+    launcher["auto_update"] = False
+    launcher.setdefault("locale", "CN")
+    security = data.setdefault("Security", {})
+    security["user_signature"] = ""
+    wrappers = data.setdefault("Importers", {})
+    for importer_id, wrapper in wrappers.items():
+        if not isinstance(wrapper, dict):
+            continue
+        importer = wrapper.setdefault("Importer", {})
+        importer["importer_folder"] = "WWMI/"
+        importer["game_folder"] = ""
+        importer["shortcut_deployed"] = False
+        importer["launch_count"] = 0
+        importer["deployed_migoto_signatures"] = {}
+        importer["extra_libraries"] = ""
+        importer["extra_libraries_signature"] = ""
+        for key in list(importer):
+            if key.endswith("_warned"):
+                importer[key] = False
+    write_json(target_config, data)
+
+
+def find_dx12_source(win64: Path | None) -> Path | None:
+    candidates: list[Path] = []
+    if win64 is not None:
+        candidates.append(win64)
+    backups = Path.home() / "AppData" / "Roaming" / "WuWaDX12Launcher" / "backups"
+    if backups.is_dir():
+        for root in sorted(backups.glob("pre-restore-*"), reverse=True):
+            candidate = root / "Win64"
+            if candidate.is_dir():
+                candidates.append(candidate)
+    for candidate in candidates:
+        if (candidate / "wwmi_dx12.addon64").is_file():
+            return candidate
+    return None
+
+
+def build_payload(xxmi_root: Path, win64: Path | None, output: Path, with_shaders: bool) -> Path:
+    if output.exists():
+        shutil.rmtree(output)
+    xxmi_out = output / "XXMI"
+    xxmi_out.mkdir(parents=True)
+
+    common_exclude = {
+        "security",
+        "backups",
+        "shadercache",
+        "cache",
+        "tmp",
+        "mods",
+        ".git",
+        "__pycache__",
+        "logs",
+    }
+    # Resources / Bin + Packages are required; keep config out of the way.
+    for name in ("Resources", "Locale", "Themes"):
+        copy_tree(xxmi_root / name, xxmi_out / name, common_exclude, {"security"})
+    for name in ("3dmloader.dll", "d3d11.dll", "d3dcompiler_47.dll", "Manifest.json"):
+        source = xxmi_root / name
+        if source.is_file():
+            shutil.copy2(source, xxmi_out / name)
+
+    wwmi_src = xxmi_root / "WWMI"
+    wwmi_out = xxmi_out / "WWMI"
+    wwmi_out.mkdir(parents=True)
+    for name in (
+        "Core",
+        "ShaderFixes",
+        "d3dx.ini",
+        "d3dx_user.ini",
+        "d3d11.dll",
+        "d3dcompiler_47.dll",
+        "README.md",
+    ):
+        source = wwmi_src / name
+        if source.is_dir():
+            copy_tree(source, wwmi_out / name, common_exclude, set())
+        elif source.is_file():
+            shutil.copy2(source, wwmi_out / name)
+    (wwmi_out / "Mods").mkdir(exist_ok=True)
+    (wwmi_out / "ShaderCache").mkdir(exist_ok=True)
+
+    reshade_src = wwmi_src / "reshade"
+    if reshade_src.is_dir():
+        for item in reshade_src.iterdir():
+            name = item.name
+            if name.lower() in {"reshade-shaders", "cache"} and not with_shaders:
+                continue
+            if name.lower().endswith((".log", ".png")) or is_stray_name(name):
+                continue
+            lowered = name.lower()
+            # Ship exactly one DLSS neural-rendering add-on.
+            if lowered.startswith(("renodx-dlss", "dlss5-feed", "optiscaler")) and lowered != "renodx-dlss5.addon64":
+                continue
+            if item.is_dir():
+                copy_tree(item, wwmi_out / "reshade" / name, common_exclude, set())
+            else:
+                (wwmi_out / "reshade").mkdir(parents=True, exist_ok=True)
+                shutil.copy2(item, wwmi_out / "reshade" / name)
+
+    # The source tree lives on the build machine; its ReShade.ini may point at
+    # absolute F:\XXMI paths and a personal preset that no user PC has.
+    for change in sanitize_reshade_ini(
+        wwmi_out / "reshade" / "ReShade.ini", force_relative=True
+    ):
+        print(f"sanitized ReShade.ini: {change}", file=sys.stderr)
+    if seed_dlss5_config(wwmi_out / "reshade" / "ReShade.ini", force=True):
+        print("seeded [RenoDX.DLSS5] section", file=sys.stderr)
+
+    # One NR runtime per GPU generation; the launcher installs the matching one
+    # and leaves an existing generation-specific DLL alone when it cannot tell.
+    runtime_src = ROOT / "assets" / "dlss5-runtimes"
+    if runtime_src.is_dir():
+        runtimes_out = output / "runtimes"
+        runtimes_out.mkdir(parents=True, exist_ok=True)
+        for item in runtime_src.iterdir():
+            if item.is_file():
+                shutil.copy2(item, runtimes_out / item.name)
+        default_runtime = wwmi_out / "reshade" / "nvngx_dlssnr.dll"
+        if default_runtime.exists():
+            default_runtime.unlink()
+
+    sanitize_xxmi_config(xxmi_root / "XXMI Launcher Config.json", xxmi_out / "XXMI Launcher Config.json")
+
+    dx12 = output / "dx12"
+    dx12.mkdir(parents=True)
+    reshade_dll = wwmi_src / "reshade" / "d3d12.dll"
+    if reshade_dll.is_file():
+        shutil.copy2(reshade_dll, dx12 / "dxgi.dll")
+    dx12_source = find_dx12_source(win64)
+    if dx12_source is not None:
+        addon = dx12_source / "wwmi_dx12.addon64"
+        if addon.is_file():
+            shutil.copy2(addon, dx12 / "wwmi_dx12.addon64")
+        runtime = dx12_source / "wwmi_dx12"
+        if runtime.is_dir():
+            shutil.copytree(runtime, dx12 / "wwmi_dx12")
+        for name in ("ReShade.ini", "wwmi_dx12.ini"):
+            source = dx12_source / name
+            if source.is_file():
+                shutil.copy2(source, dx12 / name)
+    else:
+        print("WARNING: no wwmi_dx12 source found; DX12 will be unavailable", file=sys.stderr)
+    (dx12 / "ReShade.ini").write_text(
+        "[GENERAL]\nPerformanceMode=0\n\n[ADDON]\nAddonPath=.\n\n[INPUT]\nKeyOverlay=36,0,0,0\n",
+        encoding="utf-8",
+    )
+
+    files = []
+    for path in sorted(output.rglob("*")):
+        if path.is_file():
+            files.append(
+                {
+                    "path": path.relative_to(output).as_posix(),
+                    "sha256": sha256_file(path),
+                    "size": path.stat().st_size,
+                }
+            )
+    manifest = {
+        "schema": 1,
+        "version": datetime.now().strftime("%Y.%m.%d.%H%M"),
+        "created": datetime.now().isoformat(timespec="seconds"),
+        "files": files,
+    }
+    write_json(output / "manifest.json", manifest)
+    return output
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--xxmi-root", type=Path, default=Path(r"F:\XXMI"))
+    parser.add_argument("--win64", type=Path, default=None)
+    parser.add_argument("--output", type=Path, default=ROOT / ".build" / "payload")
+    parser.add_argument("--with-shaders", action="store_true")
+    args = parser.parse_args()
+    if not (args.xxmi_root / "WWMI" / "d3dx.ini").is_file():
+        raise SystemExit(f"not an XXMI root: {args.xxmi_root}")
+    out = build_payload(args.xxmi_root, args.win64, args.output.resolve(), args.with_shaders)
+    manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+    print(f"payload: {out}")
+    print(f"version: {manifest['version']}")
+    print(f"files: {len(manifest['files'])}")
+    print(f"bytes: {sum(item['size'] for item in manifest['files']):,}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
