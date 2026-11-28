@@ -22,7 +22,21 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--check", action="store_true", help="检测环境并输出 JSON")
     parser.add_argument("--deploy", action="store_true", help="部署/修复 WWMI-DX12 add-on")
     parser.add_argument("--launch", action="store_true", help="启动当前模式")
-    parser.add_argument("--switch", choices=["dx11", "dx12"], help="切换模式并启动")
+    parser.add_argument(
+        "--switch",
+        choices=["dx11", "dx12", "overtone"],
+        help="切换模式并启动（overtone = Timbre 的 DX12 启动方式）",
+    )
+    parser.add_argument(
+        "--overtone-payload",
+        type=Path,
+        help="Overtone payload 目录（默认 %APPDATA%%\\Overtone\\payload）",
+    )
+    parser.add_argument(
+        "--overtone-direct",
+        action="store_true",
+        help="Overtone 模式直接启动 Client-Win64-Shipping.exe（默认走 Wuthering Waves.exe）",
+    )
     parser.add_argument("--no-launch", action="store_true", help="仅切换文件，不启动游戏")
     parser.add_argument("--prepare", action="store_true", help="冻结 DX11 基线并准备 DX12 资产")
     parser.add_argument("--bootstrap", action="store_true", help="便携版首次准备")
@@ -71,6 +85,10 @@ def _apply_overrides(app: Application, args: argparse.Namespace) -> None:
         app.config.coexist = True
     if getattr(args, "coexist_delay", None) is not None:
         app.config.coexist_delay_ms = max(50, min(5000, int(args.coexist_delay)))
+    if getattr(args, "overtone_payload", None):
+        app.config.overtone_payload = str(args.overtone_payload)
+    if getattr(args, "overtone_direct", False):
+        app.config.overtone_start_client_directly = True
 
 
 def _command_name(args: argparse.Namespace) -> str:

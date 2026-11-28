@@ -24,6 +24,11 @@ if TYPE_CHECKING:
 
 RESHADE_DOWNLOAD = "https://reshade.me/#download"
 
+MODE_LABELS = {"dx12": "DX12 Mod", "overtone": "DX12 Overtone", "dx11": "DX11 XXMI"}
+MODE_VALUES = list(MODE_LABELS.values())
+LABEL_MODES = {label: key for key, label in MODE_LABELS.items()}
+TARGET_NAMES = {"dx11": "DX11", "dx12": "DX12", "overtone": "DX12 Overtone"}
+
 
 class MainWindow(ctk.CTk):
     def __init__(self, app: "Application") -> None:
@@ -58,7 +63,7 @@ class MainWindow(ctk.CTk):
         ).grid(row=0, column=0, sticky="w")
         ctk.CTkLabel(
             header,
-            text="DX11 XXMI + RenoDX  ⇄  DX12 WWMI-DX12 + ReShade",
+            text="DX11 XXMI + RenoDX  ⇄  DX12 WWMI-DX12 + ReShade  ⇄  DX12 Overtone",
             font=ctk.CTkFont(size=12),
             text_color=("gray40", "gray65"),
             anchor="w",
@@ -110,11 +115,11 @@ class MainWindow(ctk.CTk):
         ctk.CTkLabel(options, text="模式", width=58, anchor="w").grid(
             row=0, column=0, padx=(16, 8), pady=(12, 6), sticky="w"
         )
-        mode_value = "DX11 XXMI" if self.app.config.mode == "dx11" else "DX12 Mod"
+        mode_value = MODE_LABELS.get(self.app.config.mode, "DX12 Mod")
         self.mode_var = ctk.StringVar(value=mode_value)
         self.mode_segment = ctk.CTkSegmentedButton(
             options,
-            values=["DX12 Mod", "DX11 XXMI"],
+            values=MODE_VALUES,
             variable=self.mode_var,
             command=self._on_mode,
         )
@@ -312,8 +317,25 @@ class MainWindow(ctk.CTk):
             )
 
         dx11_mode = self.app.config.mode == "dx11"
+        overtone_mode = self.app.config.mode == "overtone"
         dx12_prepared = (self.app.paths.modes / "dx12" / "dxgi.dll").is_file()
-        if dx11_mode:
+        overtone_prepared = (self.app.paths.modes / "overtone" / "dxgi.dll").is_file()
+        if overtone_mode:
+            self.card_reshade.set(
+                overtone_prepared,
+                (
+                    "DX12 Overtone：dxgi.dll + d3d12.dll 已准备"
+                    if overtone_prepared
+                    else "未找到 Overtone payload（%APPDATA%\\Overtone\\payload）"
+                ),
+                fix_text="" if overtone_prepared else "设置",
+                fix_command=None if overtone_prepared else self.open_settings,
+                warn=not overtone_prepared,
+            )
+            self.card_addon.set(
+                True, "Overtone 模式不使用 ReShade / wwmi_dx12；启动时部署 4 个文件"
+            )
+        elif dx11_mode:
             reshade_dll = (
                 Path(self.app.config.wwmi_dir) / "reshade" / "d3d12.dll"
                 if self.app.config.wwmi_dir
@@ -406,7 +428,12 @@ class MainWindow(ctk.CTk):
         )
 
         dx11_ready = bool(report.game is not None and report.wwmi.ok)
-        if dx11_mode and dx11_ready:
+        if overtone_mode and overtone_prepared and report.game is not None:
+            self._set_banner(
+                "DX12 Overtone 就绪：复制 Overtone 运行时并以 -dx12 -d3d12 -krqlv=<档位> 启动。",
+                "#4ade80",
+            )
+        elif dx11_mode and dx11_ready:
             self._set_banner(
                 "DX11 就绪：XXMI 当前注入链 + ReShade/RenoDX 额外库。",
                 "#4ade80",
@@ -433,7 +460,7 @@ class MainWindow(ctk.CTk):
 
         self.status_label.configure(
             text=(
-                f"{'DX11' if dx11_mode else 'DX12'}  ·  "
+                f"{TARGET_NAMES.get(self.app.config.mode, 'DX12')}  ·  "
                 f"游戏 {report.game.root if report.game else '未检测到'}  ·  "
                 f"WWMI {report.wwmi.version or '未检测到'}"
             )
@@ -468,9 +495,9 @@ class MainWindow(ctk.CTk):
         if self._busy:
             self.launch_button.configure(state="disabled")
             return
-        dx11 = self.mode_var.get() == "DX11 XXMI"
+        target = LABEL_MODES.get(self.mode_var.get(), "dx12")
         self.launch_button.configure(
-            text=("切换并启动 DX11" if dx11 else "切换并启动 DX12")
+            text=f"切换并启动 {TARGET_NAMES.get(target, 'DX12')}"
         )
         ready = bool(
             self.report
@@ -483,7 +510,7 @@ class MainWindow(ctk.CTk):
         self.banner.configure(text=text, text_color=color)
 
     def _on_mode(self, value: str) -> None:
-        self.app.config.mode = "dx11" if value == "DX11 XXMI" else "dx12"
+        self.app.config.mode = LABEL_MODES.get(value, "dx12")
         self.app.save_config()
         self._update_launch_state()
         if self.report is not None:
@@ -502,10 +529,10 @@ class MainWindow(ctk.CTk):
             self.open_settings()
             return
 
-        target = "dx11" if self.mode_var.get() == "DX11 XXMI" else "dx12"
+        target = LABEL_MODES.get(self.mode_var.get(), "dx12")
         tier = self.tier_var.get().lower()
         installed = {item.name for item in self.report.tiers if item.installed}
-        if target == "dx12" and tier not in installed:
+        if target in {"dx12", "overtone"} and tier not in installed:
             show_error(
                 self,
                 AppError(
@@ -530,7 +557,8 @@ class MainWindow(ctk.CTk):
 
     def _on_launch_done(self, result: dict) -> None:
         self._set_busy(False)
-        target = str(result.get("to") or self.app.config.mode).upper()
+        mode_key = str(result.get("to") or self.app.config.mode)
+        target = TARGET_NAMES.get(mode_key, mode_key.upper())
         inner = result.get("result") or {}
         pid = inner.get("pid") if isinstance(inner, dict) else None
         self._set_banner(

@@ -67,7 +67,7 @@ class AppConfig:
     game_root: str = ""
     wwmi_dir: str = ""
     xxmi_exe: str = ""
-    mode: str = "dx12"  # dx12 | dx11
+    mode: str = "dx12"  # dx12 | dx11 | overtone
     resource_tier: str = "hd"  # uhd | hd | sd
     proxy: ProxyConfig = field(default_factory=ProxyConfig)
     debug_log: bool = False
@@ -94,6 +94,13 @@ class AppConfig:
     # Optional explicit path to WuWaSwapchainProxy.dll; the launcher also
     # looks next to itself and in payload\XXMI\WWMI.
     swapchain_proxy: str = ""
+    # Overtone DX12 mode (replicated from Timbre).  Payload defaults to
+    # %APPDATA%\Overtone\payload; pin_drift allows a payload newer than the
+    # pinned Overtone 26.1114.0 hashes; direct starts Client-Win64-Shipping.exe
+    # instead of Kuro's wrapper (Timbre's start_client_directly option).
+    overtone_payload: str = ""
+    overtone_allow_drift: bool = False
+    overtone_start_client_directly: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
@@ -117,7 +124,7 @@ class AppConfig:
             if item.name == "resource_tier":
                 value = value if value in {"uhd", "hd", "sd"} else "hd"
             if item.name == "mode":
-                value = value if value in {"dx12", "dx11"} else "dx12"
+                value = value if value in {"dx12", "dx11", "overtone"} else "dx12"
             if item.name in {
                 "debug_log",
                 "portable",
@@ -125,6 +132,8 @@ class AppConfig:
                 "auto_check_update",
                 "advanced_ui",
                 "use_bundled_xxmi",
+                "overtone_allow_drift",
+                "overtone_start_client_directly",
             }:
                 value = bool(value)
             setattr(config, item.name, value)

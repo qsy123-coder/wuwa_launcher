@@ -51,14 +51,52 @@ powershell -ExecutionPolicy Bypass -File .\build_release.ps1
 `dist\WuWaLauncher-portable-<版本>-<日期>.zip`，并写出 `SHA256SUMS-<版本>.txt`。
 只构建管理员版可单独运行 `build_portable.ps1`；云电脑测试包用 `build_cloud_kit.ps1`。
 
-## 两条链路
+## 三条链路
 
 | 模式 | 入口 | 参数 | Mod 层 |
 |---|---|---|---|
 | DX11 | `XXMI Launcher.exe -x WWMI -n`（无窗口） | XXMI 配置 + `d3d11_mode_cmd_args=-dx11` | `3dmloader` + `d3d11.dll` + ReShade/RenoDX `d3d12.dll` |
 | DX12 | `Wuthering Waves.exe`（UAC 提升） | `-krqlv=<uhd\|hd\|sd> -dx12` | ReShade `dxgi.dll` + `wwmi_dx12.addon64` |
+| DX12 Overtone | `Wuthering Waves.exe`（UAC 提升；可改为直启客户端） | `-dx12 -d3d12 -krqlv=<uhd\|hd\|sd>` | Overtone `dxgi.dll` + `d3d12.dll` + `dxcompiler.dll` |
 
 DX11 不自行调用 `3dmloader.Inject`：XXMI 已经处理注入时机和 `extra_libraries`，重复注入会触发 1114。启动器只调用 XXMI 自带的 `-n/--nogui` 与 `-x WWMI`。
+
+### 第三种启动方式：DX12 Overtone（对照 Timbre）
+
+`--switch overtone` 复刻 Timbre 26.1114 的 `overtone-launch`：
+
+1. 把 payload 拷进 `Client\Binaries\Win64`，四个文件与 Overtone 自己部署的字节一致：
+
+   | payload | 落盘名 | 作用 |
+   |---|---|---|
+   | `overtone-dxgi.dll` | `dxgi.dll` | DXGI/D3D12 Present 宿主 |
+   | `overtone-d3d12.dll` | `d3d12.dll` | `D3D12CreateDevice` 桩，转给宿主 |
+   | `dxcompiler.dll` | `dxcompiler.dll` | DXC v1.9.2607（固定版本） |
+   | `overtone.settings.json` | `overtone.settings.json` | 版本 2 设置表 |
+
+2. 启动 Kuro 薄封装 `Wuthering Waves.exe`，参数 `-dx12 -d3d12 -krqlv=<档位>`。
+   档位默认自动判断：`Client\Content\HD` 存在 → `hd`，否则 `UHD` → `uhd`，都没有 → `sd`。
+3. 以 `%LOCALAPPDATA%\Overtone\wuwa\overtone.log` 的
+   `=== run started ... by overtone <版本> in Wuthering Waves, process <PID> ===`
+   作为注入成功判据。
+
+payload 来源按顺序：设置里的 `overtone_payload` → 便携包 `payload\overtone` →
+`%APPDATA%\Overtone\payload`（Timbre 自己缓存的目录）。四个文件按 SHA-256 固定，
+版本更新时在 `core/overtone_mode.py` 里改 pin，或打开 `overtone_allow_drift`。
+
+```powershell
+# 只切换文件（不启动）
+wuwa-dx12-launcher --switch overtone --no-launch
+# 切换并启动
+wuwa-dx12-launcher --switch overtone
+# 直启 Client-Win64-Shipping.exe（Timbre 的 start_client_directly）
+wuwa-dx12-launcher --switch overtone --overtone-direct
+# 指定 payload
+wuwa-dx12-launcher --switch overtone --overtone-payload "D:\Overtone\payload"
+```
+
+切回 DX11/DX12 时会自动移除 Overtone 的四个文件；切走前的文件都在
+`%APPDATA%\WuWaDX12Launcher\backups` 里，`--restore-baseline` 可回到 DX11 基线。
 
 ## 前置条件
 
@@ -85,7 +123,8 @@ DX11 不自行调用 `3dmloader.Inject`：XXMI 已经处理注入时机和 `extr
 - 备份/恢复：部署、写 ini、每次模式切换前自动备份；`prune` 不删除手工/预恢复备份。
 - 代理：自动 / 手动 / WinINET 系统代理 / 直连。
 - DX11 入口：`XXMI Launcher.exe -x WWMI -n`，自动同步 `resource_tier`，不改 `extra_libraries`/签名/`d3dx.ini`。
-- 双模式切换：一次点击结束游戏/XXMI → 备份 → 安装 → 哈希校验 → 启动；失败自动回滚并清理新文件。
+- 三模式切换：一次点击结束游戏/XXMI → 备份 → 安装 → 哈希校验 → 启动；失败自动回滚并清理新文件。
+- DX12 Overtone：从 Timbre 的 payload 部署 `dxgi.dll`/`d3d12.dll`/`dxcompiler.dll`/`overtone.settings.json`，按 `-dx12 -d3d12 -krqlv=<档位>` 启动，并用 `overtone.log` 的 run 记录确认注入。
 - RenoDX 1114：自动结束进程并重试一次。
 - 日志与错误码。
 
@@ -175,10 +214,23 @@ WuWaLauncher-Standard.exe --diagnose   # 生成 WuWaDiagnostics-*.zip
 ## 启动参数
 
 ```text
-Wuthering Waves.exe -krqlv=<uhd|hd|sd> -dx12
+DX12          Wuthering Waves.exe -krqlv=<uhd|hd|sd> -dx12
+DX12 Overtone Wuthering Waves.exe -dx12 -d3d12 -krqlv=<uhd|hd|sd>
 ```
 
 附加参数里的 `-dx11`、`-dx12`、`-d3d11`、`-d3d12`、`-krqlv` 会被过滤，避免冲突。
+
+## 常见问题（Overtone）
+
+**E044：未找到 Overtone payload**
+先运行一次 Timbre，Overtone 会把运行时落在 `%APPDATA%\Overtone\payload`；或用
+`--overtone-payload` / 设置页指定目录。四个文件必须与 `core/overtone_mode.py` 的
+SHA-256 一致；换新版 Overtone 时改 pin，或打开 `overtone_allow_drift`。
+
+**overtone.log 没有 run 记录**
+游戏进程已起但 Overtone 没注入：确认 `Win64\dxgi.dll` 与 `d3d12.dll` 都是 Overtone
+（大小 36,439,040 / 39,424 字节），并确认启动参数带 `-dx12`。日志在
+`%LOCALAPPDATA%\Overtone\wuwa\overtone.log`。
 
 ## 常见问题
 

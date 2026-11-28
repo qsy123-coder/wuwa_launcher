@@ -11,8 +11,11 @@ from .dx11_injector import Dx11Launcher
 from .dx12_mode import Dx12Launcher
 from .errors import AppError, ErrorCode
 from .mode_assets import ModeAssetStore, ModePlan, remove_path
+from .overtone_mode import OvertoneLauncher
 from .process_guard import ProcessGuard
 from .win32 import is_admin
+
+MODES = {"dx11", "dx12", "overtone"}
 
 
 class ModeSwitcher:
@@ -25,6 +28,7 @@ class ModeSwitcher:
         process_guard: ProcessGuard,
         dx11_launcher: Dx11Launcher,
         dx12_launcher: Dx12Launcher,
+        overtone_launcher: OvertoneLauncher | None = None,
         require_admin: bool = True,
     ) -> None:
         self.config = config
@@ -34,18 +38,35 @@ class ModeSwitcher:
         self.process_guard = process_guard
         self.dx11_launcher = dx11_launcher
         self.dx12_launcher = dx12_launcher
+        self.overtone_launcher = overtone_launcher
         self.require_admin = require_admin
 
     def current_mode(self) -> str:
-        return self.store.detect_mode() or (self.config.mode if self.config.mode in {"dx11", "dx12"} else "dx11")
+        return self.store.detect_mode() or (
+            self.config.mode if self.config.mode in MODES else "dx11"
+        )
 
     def _plan(self, mode: str) -> ModePlan:
-        return self.store.dx11_plan() if mode == "dx11" else self.store.dx12_plan()
+        if mode == "dx11":
+            return self.store.dx11_plan()
+        if mode == "overtone":
+            return self.store.overtone_plan()
+        return self.store.dx12_plan()
 
     def _launch(self, mode: str, on_status: Callable[[str], None] | None) -> dict[str, object]:
         tier = self.config.resource_tier
         if mode == "dx11":
             return self.dx11_launcher.launch(
+                tier, self.config.extra_args, on_status=on_status
+            )
+        if mode == "overtone":
+            if self.overtone_launcher is None:
+                raise AppError(
+                    ErrorCode.MODE_ASSET_MISSING,
+                    "Overtone 启动器未初始化",
+                    hint="重启启动器后再试",
+                )
+            return self.overtone_launcher.launch(
                 tier, self.config.extra_args, on_status=on_status
             )
         return self.dx12_launcher.launch(
@@ -58,7 +79,7 @@ class ModeSwitcher:
         launch: bool = True,
         on_status: Callable[[str], None] | None = None,
     ) -> dict[str, object]:
-        if target not in {"dx11", "dx12"}:
+        if target not in MODES:
             raise AppError(ErrorCode.SWITCH_FAILED, f"未知模式：{target}")
         if self.require_admin and not is_admin():
             raise AppError(
@@ -188,11 +209,16 @@ class ModeSwitcher:
 
     def status(self) -> dict[str, object]:
         self.store.ensure()
+        overtone_ready, overtone_detail = self.store.overtone_ready()
         return {
             "detected_mode": self.store.detect_mode(),
             "config_mode": self.config.mode,
             "dx11_problems": self.store.verify_plan(self.store.dx11_plan()),
             "dx12_problems": self.store.verify_plan(self.store.dx12_plan()),
+            "overtone_problems": [] if overtone_ready else [overtone_detail],
+            "overtone_assets": str(self.store.overtone),
+            "overtone_plan_ready": overtone_ready,
+            "overtone_deployed": not self.store.overtone_deployed_problems(),
             "baseline": str(self.store.baseline),
             "dx12_assets": str(self.store.dx12),
         }

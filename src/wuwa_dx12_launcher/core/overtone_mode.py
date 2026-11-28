@@ -1,0 +1,487 @@
+"""Overtone DX12 launch mode, replicated from Timbre 26.1114.
+
+Timbre's ``overtone-launch`` starts Wuthering Waves on DirectX 12 like this:
+
+1. Deploy the Overtone payload into ``Client/Binaries/Win64``:
+
+   ==========================  ===========================  ==============================
+   payload file                deployed name                role
+   ==========================  ===========================  ==============================
+   ``overtone-dxgi.dll``       ``dxgi.dll``                 host: DXGI/D3D12 present hook
+   ``overtone-d3d12.dll``      ``d3d12.dll``                stub: D3D12CreateDevice -> host
+   ``dxcompiler.dll``          ``dxcompiler.dll``           DXC v1.9.2607 (pinned)
+   ``overtone.settings.json``  ``overtone.settings.json``   settings table, version 2
+   ==========================  ===========================  ==============================
+
+2. Start Kuro's thin wrapper ``Wuthering Waves.exe`` (not the shipping exe: a
+   direct start crashed NVIDIA Optimus and some Steam installs) with
+   ``-dx12 -d3d12 -krqlv=<tier>``.  ``-dx12``/``-d3d12`` come from the wuwa
+   profile's ``dx12`` list; ``-krqlv`` from its ``[tier] argument``, with the
+   first tier whose paks the install holds (HD first, then UHD, SD otherwise).
+
+3. Confirm the run from ``%LOCALAPPDATA%\\Overtone\\wuwa\\overtone.log``:
+
+   ``=== run started 2026-11-21 00:29:29 by overtone 26.1114.0 in Wuthering
+   Waves, process 35872 ===``
+
+The payload is byte-identical to the files Overtone deploys itself (the
+SHA-256 pins below are the ones observed in Timbre's Overtone 26.1114.0
+payload under ``%APPDATA%\\Overtone\\payload``).
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable
+
+import psutil
+
+from .errors import AppError, ErrorCode
+
+# payload name -> (deployed name, SHA-256 of Overtone 26.1114.0)
+OVERTONE_FILES: dict[str, tuple[str, str]] = {
+    "overtone-dxgi.dll": (
+        "dxgi.dll",
+        "b02108bcf244dd44012192a1c63f1c79c168ba61138cc61f5cbd0e2a5b02e5ab",
+    ),
+    "overtone-d3d12.dll": (
+        "d3d12.dll",
+        "ebc2989783662f923589e14a6b702eced4d5106b7a79aed67d0dd9fcc575e022",
+    ),
+    "dxcompiler.dll": (
+        "dxcompiler.dll",
+        "9a5100511e127c6a2fc78edf984f95074a76d35b90c90c4d342430a5ae160e9b",
+    ),
+    "overtone.settings.json": (
+        "overtone.settings.json",
+        "14ff4ea11f516c713b7aae0dbdc9196aad783cd446ff792802345c48c071a4b1",
+    ),
+}
+
+OVERTONE_DEPLOYED = {src: dst for src, (dst, _) in OVERTONE_FILES.items()}
+OVERTONE_PINS = {src: digest for src, (_, digest) in OVERTONE_FILES.items()}
+OVERTONE_VERSION = "26.1114.0"
+
+# Files Overtone owns inside Win64; they must not be treated as a DX11 proxy.
+OVERTONE_WIN64_FILES = tuple(OVERTONE_DEPLOYED.values())
+
+# ReShade / WWMI-DX12 files that would sit in front of Overtone if left behind.
+RESHADE_CHAIN_FILES = [
+    "ReShade.ini",
+    "ReShade.log",
+    "ReShadePreset.ini",
+    "reshade-shaders",
+    "wwmi_dx12.addon64",
+    "wwmi_dx12",
+    "wwmi_dx12.ini",
+    "wwmi_dx12.ini.seed",
+    "wwmi_dx12_README.md",
+    "wwmi_dx12_addon.log",
+    "wwmi_dx12_addon.prev.log",
+    "wwmi_dx12_crash.log",
+    "licenses",
+]
+
+TIERS = ("uhd", "hd", "sd")
+RUN_LINE = re.compile(
+    r"^=== run started (?P<started>[^=]+?) by overtone (?P<version>\S+) "
+    r"in (?P<game>[^,]+), process (?P<pid>\d+) ===$",
+    re.MULTILINE,
+)
+
+
+_HASH_CACHE: dict[tuple[str, int, int], str] = {}
+
+
+def sha256_file(path: Path | str) -> str:
+    """SHA-256 with an mtime/size cache: Overtone files are 36/28 MiB and are
+    compared on every status/detect call."""
+    import hashlib
+
+    target = Path(path)
+    try:
+        stat = target.stat()
+        key = (str(target).lower(), stat.st_mtime_ns, stat.st_size)
+    except OSError:
+        key = None
+    if key is not None and key in _HASH_CACHE:
+        return _HASH_CACHE[key]
+    digest = hashlib.sha256()
+    with target.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    value = digest.hexdigest()
+    if key is not None:
+        _HASH_CACHE[key] = value
+    return value
+
+
+def default_payload_dirs(bundled: Path | None = None) -> list[Path]:
+    """Where an Overtone payload is looked for, in Timbre's own order."""
+    candidates: list[Path] = []
+    if bundled is not None:
+        candidates.append(Path(bundled))
+    appdata = os.environ.get("APPDATA")
+    if appdata:
+        candidates.append(Path(appdata) / "Overtone" / "payload")
+    return candidates
+
+
+def find_payload_dir(explicit: Path | str | None = None, bundled: Path | None = None) -> Path:
+    if explicit:
+        path = Path(explicit)
+        if path.is_dir():
+            return path
+        raise AppError(
+            ErrorCode.OVERTONE_PAYLOAD_MISSING,
+            f"指定的 Overtone payload 不存在：{path}",
+            hint="指向包含 overtone-dxgi.dll / overtone-d3d12.dll 的目录",
+            context={"path": str(path)},
+        )
+    for candidate in default_payload_dirs(bundled):
+        if candidate.is_dir() and any(
+            (candidate / name).is_file() for name in OVERTONE_FILES
+        ):
+            return candidate
+    raise AppError(
+        ErrorCode.OVERTONE_PAYLOAD_MISSING,
+        "未找到 Overtone payload",
+        hint=(
+            "先运行一次 Timbre（Overtone 会落在 %APPDATA%\\Overtone\\payload），"
+            "或在设置里指定 payload 目录"
+        ),
+        context={"searched": [str(p) for p in default_payload_dirs(bundled)]},
+    )
+
+
+def verify_payload(
+    payload: Path | str,
+    allow_drift: bool = False,
+) -> dict[str, str]:
+    """Check a payload directory against the pinned Overtone 26.1114.0 hashes."""
+    root = Path(payload)
+    hashes: dict[str, str] = {}
+    problems: list[str] = []
+    for name, (_, expected) in OVERTONE_FILES.items():
+        source = root / name
+        if not source.is_file():
+            problems.append(f"缺少 {name}")
+            continue
+        actual = sha256_file(source)
+        hashes[name] = actual
+        if actual.lower() != expected.lower() and not allow_drift:
+            problems.append(f"{name} SHA-256 不匹配：{actual} != {expected}")
+    if problems:
+        raise AppError(
+            ErrorCode.OVERTONE_PAYLOAD_MISSING,
+            "Overtone payload 校验失败",
+            hint="换成与 Overtone 26.1114.0 一致的 payload，或允许版本漂移",
+            detail="; ".join(problems),
+            context={"payload": str(root)},
+        )
+    return hashes
+
+
+def is_overtone_file(name: str, path: Path | str | None) -> bool:
+    """True when *path* is one of the pinned Overtone files."""
+    if path is None:
+        return False
+    target = Path(path)
+    if not target.is_file() or name not in OVERTONE_PINS:
+        return False
+    try:
+        return sha256_file(target).lower() == OVERTONE_PINS[name].lower()
+    except OSError:
+        return False
+
+
+def is_overtone_dxgi(path: Path | str | None) -> bool:
+    return is_overtone_file("overtone-dxgi.dll", path)
+
+
+def detect_installed_tier(game) -> str:
+    """The first tier whose paks the install holds: HD, then UHD, else SD."""
+    content = Path(getattr(game, "content_dir", Path(game.root) / "Client" / "Content"))
+    if (content / "HD").is_dir():
+        return "hd"
+    if (content / "UHD").is_dir():
+        return "uhd"
+    return "sd"
+
+
+def build_overtone_args(tier: str, extra_args: str = "") -> list[str]:
+    from .launcher import split_extra_args
+
+    normalized = (tier or "").lower().strip()
+    if normalized not in TIERS:
+        raise AppError(
+            ErrorCode.TIER_NOT_INSTALLED,
+            f"未知画质档位：{tier}",
+            hint="选择 UHD、HD 或 SD",
+        )
+    tokens = split_extra_args(extra_args)
+    filtered = [
+        token
+        for token in tokens
+        if not re.match(
+            r"^-(?:dx11|dx12|d3d11|d3d12|krqlv)(?:=|$)", token, re.IGNORECASE
+        )
+    ]
+    return ["-dx12", "-d3d12", f"-krqlv={normalized}", *filtered]
+
+
+def overtone_log_path() -> Path | None:
+    local = os.environ.get("LOCALAPPDATA")
+    if not local:
+        return None
+    return Path(local) / "Overtone" / "wuwa" / "overtone.log"
+
+
+def read_new_log(path: Path | None, offset: int) -> tuple[str, int]:
+    if path is None or not path.is_file():
+        return "", offset
+    try:
+        size = path.stat().st_size
+        start = offset if size >= offset else 0
+        with path.open("r", encoding="utf-8", errors="ignore") as handle:
+            handle.seek(start)
+            text = handle.read()
+        return text, size
+    except OSError:
+        return "", offset
+
+
+def parse_run_line(text: str) -> dict[str, str] | None:
+    matches = list(RUN_LINE.finditer(text))
+    if not matches:
+        return None
+    last = matches[-1]
+    return {
+        "started": last.group("started").strip(),
+        "version": last.group("version"),
+        "game": last.group("game").strip(),
+        "pid": last.group("pid"),
+        "line": last.group(0),
+    }
+
+
+@dataclass
+class OvertoneStatus:
+    deployed: bool
+    payload: str = ""
+    version: str = ""
+    problems: list[str] | None = None
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "deployed": self.deployed,
+            "payload": self.payload,
+            "version": self.version,
+            "problems": self.problems or [],
+        }
+
+
+class OvertoneLauncher:
+    """Deploy check + start for the Overtone DX12 mode."""
+
+    def __init__(self, config, game, asset_dir: Path | None = None) -> None:
+        self.config = config
+        self.game = game
+        self.asset_dir = Path(asset_dir) if asset_dir else None
+        self.log_path = overtone_log_path()
+
+    # ------------------------------------------------------------------ checks
+    def deployed_files(self) -> dict[str, Path]:
+        win64 = Path(self.game.win64)
+        return {name: win64 / name for name in OVERTONE_WIN64_FILES}
+
+    def verify(self) -> list[str]:
+        problems: list[str] = []
+        pins = {OVERTONE_DEPLOYED[src]: pin for src, pin in OVERTONE_PINS.items()}
+        for name, path in self.deployed_files().items():
+            if not path.is_file():
+                problems.append(f"缺失：{path}")
+                continue
+            expected = pins.get(name)
+            if expected and sha256_file(path).lower() != expected.lower():
+                problems.append(f"哈希不一致：{path}")
+        return problems
+
+    def status(self) -> OvertoneStatus:
+        problems = self.verify()
+        payload = ""
+        try:
+            payload = str(
+                find_payload_dir(
+                    getattr(self.config, "overtone_payload", "") or None,
+                    None,
+                )
+            )
+        except AppError:
+            payload = ""
+        return OvertoneStatus(
+            deployed=not problems,
+            payload=payload,
+            version=OVERTONE_VERSION,
+            problems=problems,
+        )
+
+    # ------------------------------------------------------------------ launch
+    def launch(
+        self,
+        tier: str = "",
+        extra_args: str = "",
+        on_status: Callable[[str], None] | None = None,
+        timeout: float = 180.0,
+        direct: bool | None = None,
+    ) -> dict[str, object]:
+        from .launcher import (
+            ERROR_CANCELLED,
+            GAME_PROCESS,
+            WRAPPER_PROCESS,
+            LaunchService,
+            shell_execute_runas,
+        )
+
+        running, process_name = LaunchService.is_game_running()
+        if running:
+            raise AppError(
+                ErrorCode.GAME_RUNNING,
+                f"游戏正在运行（{process_name}）",
+                hint="关闭游戏后再启动",
+            )
+
+        problems = self.verify()
+        if problems:
+            raise AppError(
+                ErrorCode.MODE_ASSET_MISSING,
+                "Overtone 文件未部署完整",
+                hint="先切换到 Overtone 模式（部署 4 个文件）再启动",
+                context={"problems": problems[:8]},
+            )
+
+        selected = (tier or detect_installed_tier(self.game)).lower()
+        arguments = build_overtone_args(selected, extra_args)
+
+        if direct is None:
+            direct = bool(getattr(self.config, "overtone_start_client_directly", False))
+        if direct:
+            exe = Path(self.game.win64) / "Client-Win64-Shipping.exe"
+            cwd = Path(self.game.win64)
+        else:
+            exe = Path(self.game.exe)
+            cwd = Path(self.game.root)
+        if not exe.is_file():
+            raise AppError(
+                ErrorCode.GAME_NOT_FOUND,
+                f"启动目标不存在：{exe}",
+                hint="检查游戏目录是否完整",
+            )
+
+        offset = self.log_path.stat().st_size if self.log_path and self.log_path.is_file() else 0
+        if on_status:
+            on_status(
+                f"Overtone DX12：{'直接启动客户端' if direct else '启动 Wuthering Waves.exe'}"
+                f"，参数 {' '.join(arguments)}"
+            )
+        try:
+            result = shell_execute_runas(exe, arguments, cwd)
+        except OSError as exc:
+            raise AppError(
+                ErrorCode.GAME_NOT_FOUND,
+                "启动游戏失败",
+                hint="检查游戏目录和启动参数",
+                detail=str(exc),
+            ) from exc
+
+        if result <= 32:
+            if result == ERROR_CANCELLED or result == 5:
+                raise AppError(
+                    ErrorCode.ELEVATION_REQUIRED,
+                    "启动游戏需要管理员权限，UAC 已取消",
+                    hint="再次点击启动，并在 UAC 弹窗中选择“是”",
+                    detail=f"ShellExecuteW={result}",
+                )
+            raise AppError(
+                ErrorCode.GAME_NOT_FOUND,
+                "启动游戏失败",
+                hint="检查游戏目录、权限和启动参数",
+                detail=f"ShellExecuteW={result} arguments={arguments}",
+            )
+
+        if on_status:
+            on_status("已请求启动，等待 Client-Win64-Shipping.exe ...")
+        started_at = time.monotonic()
+        deadline = started_at + timeout
+        wrapper_seen = False
+        wrapper_gone_at: float | None = None
+        started = False
+        while time.monotonic() < deadline:
+            names = LaunchService._process_names()
+            if GAME_PROCESS in names:
+                started = True
+                break
+            if WRAPPER_PROCESS in names:
+                wrapper_seen = True
+                wrapper_gone_at = None
+            elif wrapper_seen:
+                if wrapper_gone_at is None:
+                    wrapper_gone_at = time.monotonic()
+                elif time.monotonic() - wrapper_gone_at > 20.0:
+                    break
+            elif time.monotonic() - started_at > 90.0:
+                break
+            time.sleep(1.0)
+
+        if not started:
+            raise AppError(
+                ErrorCode.GAME_START_TIMEOUT,
+                "游戏未在限定时间内启动",
+                hint="确认 UAC 已允许；也可先用官方启动器启动一次",
+                detail=f"arguments={arguments}",
+            )
+
+        if on_status:
+            on_status("游戏已启动，等待 Overtone 日志 ...")
+        run: dict[str, str] | None = None
+        log_deadline = time.monotonic() + 45.0
+        while time.monotonic() < log_deadline:
+            text, _ = read_new_log(self.log_path, offset)
+            if text:
+                run = parse_run_line(text)
+                if run:
+                    break
+            time.sleep(0.5)
+
+        pid = None
+        for process in psutil.process_iter(["name", "pid"]):
+            try:
+                if (process.info.get("name") or "").lower() == GAME_PROCESS:
+                    pid = process.info.get("pid")
+                    break
+            except Exception:
+                continue
+
+        if on_status:
+            if run:
+                on_status(f"Overtone {run['version']} 已注入（PID {run['pid']}）")
+            else:
+                on_status("游戏已启动；overtone.log 暂未写入 run 记录")
+
+        payload: dict[str, object] = {
+            "mode": "overtone",
+            "pid": pid,
+            "arguments": arguments,
+            "cwd": str(cwd),
+            "exe": str(exe),
+            "tier": selected,
+            "direct": direct,
+            "overtone_version": run["version"] if run else "",
+            "overtone_log": str(self.log_path) if self.log_path else "",
+            "log_line": run["line"] if run else "",
+        }
+        return payload

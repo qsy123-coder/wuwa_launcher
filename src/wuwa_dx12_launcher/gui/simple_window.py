@@ -97,6 +97,19 @@ class SimpleWindow(ctk.CTk):
         )
         self.secondary.grid(row=3, column=0, padx=24, pady=(0, 8), sticky="ew")
 
+        self.tertiary = ctk.CTkButton(
+            self,
+            text="尝试 DX12 Overtone（实验，失败自动回 DX11）",
+            height=36,
+            fg_color="transparent",
+            border_width=1,
+            text_color=("gray20", "gray80"),
+            hover_color=("gray85", "gray28"),
+            command=lambda: self.start("overtone"),
+            state="disabled",
+        )
+        self.tertiary.grid(row=4, column=0, padx=24, pady=(0, 8), sticky="ew")
+
         self.status = ctk.CTkLabel(
             self,
             text="",
@@ -106,10 +119,10 @@ class SimpleWindow(ctk.CTk):
             font=ctk.CTkFont(size=12),
             text_color=("gray35", "gray70"),
         )
-        self.status.grid(row=4, column=0, padx=28, pady=(4, 6), sticky="ew")
+        self.status.grid(row=5, column=0, padx=28, pady=(4, 6), sticky="ew")
 
         footer = ctk.CTkFrame(self, fg_color="transparent")
-        footer.grid(row=5, column=0, padx=24, pady=(4, 18), sticky="ew")
+        footer.grid(row=6, column=0, padx=24, pady=(4, 18), sticky="ew")
         for index in range(4):
             footer.grid_columnconfigure(index, weight=1)
         for index, (text, command) in enumerate(
@@ -174,6 +187,7 @@ class SimpleWindow(ctk.CTk):
         state = "disabled" if busy else "normal"
         self.primary.configure(state=state)
         self.secondary.configure(state=state)
+        self.tertiary.configure(state=state)
         if text is not None:
             self.status.configure(text=text)
 
@@ -201,6 +215,11 @@ class SimpleWindow(ctk.CTk):
         self.secondary.configure(
             text="尝试 DX12（实验，失败自动回 DX11）",
             command=lambda: self.start("dx12"),
+            state="normal",
+        )
+        self.tertiary.configure(
+            text="尝试 DX12 Overtone（实验，失败自动回 DX11）",
+            command=lambda: self.start("overtone"),
             state="normal",
         )
 
@@ -288,7 +307,12 @@ class SimpleWindow(ctk.CTk):
         ):
             return
         get_logger().info("界面：开始 %s", target.upper())
-        self._set_busy(True, "正在关闭旧游戏 ..." if target == "dx11" else "正在尝试 DX12 ...")
+        busy_text = {
+            "dx11": "正在关闭旧游戏 ...",
+            "dx12": "正在尝试 DX12 ...",
+            "overtone": "正在尝试 DX12 Overtone ...",
+        }.get(target, "正在启动 ...")
+        self._set_busy(True, busy_text)
         self.primary.configure(text="正在启动 ...")
         self._thread(
             lambda: self.app.dual_mode.switch(
@@ -300,7 +324,8 @@ class SimpleWindow(ctk.CTk):
 
     def _started(self, result, target: str) -> None:
         self._set_busy(False)
-        mode = "DX12" if target == "dx12" else "DX11"
+        labels = {"dx11": "DX11", "dx12": "DX12", "overtone": "DX12 Overtone"}
+        mode = labels.get(target, target.upper())
         get_logger().info("界面：%s 已启动", mode)
         self.status.configure(
             text=f"{mode} 已启动，Mod 会随游戏加载。窗口可能还要 30–60 秒出现，请勿重复点击。"
@@ -313,29 +338,26 @@ class SimpleWindow(ctk.CTk):
             state="normal",
             command=lambda: self.start(target),
         )
-        other = "dx11" if target == "dx12" else "dx12"
-        other_text = (
-            "用 DX11 启动（会关闭当前游戏）"
-            if target == "dx12"
-            else "尝试 DX12（会关闭当前游戏）"
-        )
-        self.secondary.configure(
-            text=other_text,
-            state="normal",
-            command=lambda: self.start(other),
-        )
+        others = [item for item in ("dx11", "dx12", "overtone") if item != target]
+        for button, other in zip((self.secondary, self.tertiary), others):
+            button.configure(
+                text=f"用 {labels[other]} 启动（会关闭当前游戏）",
+                state="normal",
+                command=lambda other=other: self.start(other),
+            )
         self._refresh_values()
 
     def _start_failed(self, exc: Exception, target: str) -> None:
-        if target == "dx12":
+        if target in {"dx12", "overtone"}:
             # Keep the buttons disabled while rolling back: a second click
             # started a concurrent install against the same Win64 files and
             # both attempts died on the same locked log.
-            self._set_busy(True, "DX12 没起来，正在回到 DX11 ...")
+            label = "DX12 Overtone" if target == "overtone" else "DX12"
+            self._set_busy(True, f"{label} 没起来，正在回到 DX11 ...")
             self._thread(
                 lambda: self.app.dual_mode.restore_baseline(on_status=self._thread_status),
-                lambda _: self._dx12_fallback_done(exc),
-                lambda restore_exc: self._dx12_fallback_failed(exc, restore_exc),
+                lambda _: self._dx_fallback_done(exc, label),
+                lambda restore_exc: self._dx_fallback_failed(exc, restore_exc, label),
             )
             return
         if target == "dx11" and exc.code in {
@@ -355,24 +377,25 @@ class SimpleWindow(ctk.CTk):
         self.primary.configure(text="一键修复", state="normal", command=self.repair)
         self.secondary.configure(state="normal")
 
-    def _dx12_fallback_done(self, exc: Exception) -> None:
+    def _dx_fallback_done(self, exc: Exception, label: str) -> None:
         self._set_busy(False)
-        self.status.configure(text=f"DX12 没起来，已回到 DX11。原因：{exc}")
+        self.status.configure(text=f"{label} 没起来，已回到 DX11。原因：{exc}")
         self.primary.configure(text="用 DX11 开始游戏", state="normal")
         self.primary.configure(command=lambda: self.start("dx11"))
         self.secondary.configure(
-            text="再试一次 DX12（会关闭当前游戏）",
+            text=f"再试一次 {label}（会关闭当前游戏）",
             state="normal",
-            command=lambda: self.start("dx12"),
+            command=lambda: self.start("overtone" if label == "DX12 Overtone" else "dx12"),
         )
+        self.tertiary.configure(state="normal")
 
-    def _dx12_fallback_failed(self, exc: Exception, restore_exc: Exception) -> None:
+    def _dx_fallback_failed(self, exc: Exception, restore_exc: Exception, label: str) -> None:
         self._set_busy(False)
         self.status.configure(
             text=(
-                f"DX12 没起来，自动回滚也失败了：{restore_exc}\n"
+                f"{label} 没起来，自动回滚也失败了：{restore_exc}\n"
                 "请先关闭游戏和 XXMI，再点“一键修复”。\n"
-                f"DX12 失败原因：{exc}"
+                f"{label} 失败原因：{exc}"
             )
         )
         self.primary.configure(text="一键修复", state="normal")

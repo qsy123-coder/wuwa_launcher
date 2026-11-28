@@ -12,6 +12,16 @@ from . import startup_log
 from .errors import AppError, ErrorCode
 from .ini_manager import IniManager
 from .models import GamePaths
+from .overtone_mode import (
+    OVERTONE_FILES,
+    OVERTONE_VERSION,
+    OVERTONE_WIN64_FILES,
+    RESHADE_CHAIN_FILES,
+    find_payload_dir,
+    is_overtone_dxgi,
+    is_overtone_file,
+    verify_payload,
+)
 from .reshade_config import sanitize_reshade_ini
 from .win32 import get_file_version_info, parse_version, set_readonly
 
@@ -168,6 +178,9 @@ class ModeAssetStore:
         wwmi_dir: Path,
         reshade_dir: Path | None = None,
         require_legacy_proxy: bool = True,
+        overtone_payload: Path | None = None,
+        overtone_bundled: Path | None = None,
+        overtone_allow_drift: bool = False,
     ) -> None:
         self.base = Path(base)
         self.game = game
@@ -177,6 +190,10 @@ class ModeAssetStore:
         self.modes = self.base / "modes"
         self.baseline = self.modes / "baseline"
         self.dx12 = self.modes / "dx12"
+        self.overtone = self.modes / "overtone"
+        self.overtone_payload = Path(overtone_payload) if overtone_payload else None
+        self.overtone_bundled = Path(overtone_bundled) if overtone_bundled else None
+        self.overtone_allow_drift = overtone_allow_drift
         self.xxmi_config = self.wwmi_dir.parent / "XXMI Launcher Config.json"
         self.d3dx_ini = self.wwmi_dir / "d3dx.ini"
         self.d3dx_user_ini = self.wwmi_dir / "d3dx_user.ini"
@@ -221,7 +238,10 @@ class ModeAssetStore:
     def ensure(self) -> None:
         self.baseline.mkdir(parents=True, exist_ok=True)
         self.dx12.mkdir(parents=True, exist_ok=True)
+        self.overtone.mkdir(parents=True, exist_ok=True)
         self._repair_reshade_paths()
+        # The Overtone payload (64 MiB) is staged lazily, only when the mode is
+        # switched to or its status is asked for with a payload present.
         # A baseline captured while the game was in DX12 mode would reinstall
         # the DX12 dxgi.dll into DX11 and make ReShade abort with
         # "Another ReShade instance was already loaded from dxgi.dll".
@@ -233,6 +253,68 @@ class ModeAssetStore:
                 pass
         self._ensure_baseline()
         self._ensure_dx12()
+
+    # ---------------------------------------------------------------- overtone
+    def _overtone_staged(self) -> bool:
+        return all(
+            (self.overtone / name).is_file() for name in OVERTONE_WIN64_FILES
+        )
+
+    def ensure_overtone(self) -> dict[str, str]:
+        """Stage Timbre's Overtone payload under ``modes/overtone``.
+
+        Sources, in order: the configured payload path, a payload bundled with
+        the portable build (``payload\\overtone``), then Overtone's own cache
+        at ``%APPDATA%\\Overtone\\payload``.
+        """
+        if self._overtone_staged():
+            return {
+                src: sha256_file(self.overtone / dst)
+                for src, (dst, _) in OVERTONE_FILES.items()
+            }
+        payload = find_payload_dir(self.overtone_payload, self.overtone_bundled)
+        hashes = verify_payload(payload, allow_drift=self.overtone_allow_drift)
+        self.overtone.mkdir(parents=True, exist_ok=True)
+        for src, (dst, _pin) in OVERTONE_FILES.items():
+            copy_file_atomic(payload / src, self.overtone / dst)
+        startup_log.log(
+            f"overtone: 已从 {payload} 准备 payload（Overtone {OVERTONE_VERSION}）"
+        )
+        return hashes
+
+    def overtone_ready(self) -> tuple[bool, str]:
+        """Whether a usable payload exists, without copying 64 MiB first."""
+        if self._overtone_staged():
+            problems = self.overtone_problems()
+            return (not problems, "; ".join(problems) or "已准备")
+        try:
+            payload = find_payload_dir(self.overtone_payload, self.overtone_bundled)
+            verify_payload(payload, allow_drift=self.overtone_allow_drift)
+            return True, str(payload)
+        except AppError as exc:
+            return False, str(exc)
+
+    def overtone_problems(self) -> list[str]:
+        problems: list[str] = []
+        for src, (dst, pin) in OVERTONE_FILES.items():
+            staged = self.overtone / dst
+            if not staged.is_file():
+                problems.append(f"缺少 Overtone 资产：{staged}")
+                continue
+            if not self.overtone_allow_drift and sha256_file(staged).lower() != pin.lower():
+                problems.append(f"Overtone 资产版本不一致：{staged}")
+        return problems
+
+    def overtone_deployed_problems(self) -> list[str]:
+        problems: list[str] = []
+        for src, (dst, pin) in OVERTONE_FILES.items():
+            path = self.game.win64 / dst
+            if not path.is_file():
+                problems.append(f"缺失：{path}")
+                continue
+            if sha256_file(path).lower() != pin.lower():
+                problems.append(f"哈希不一致：{path}")
+        return problems
 
     def _repair_reshade_paths(self) -> None:
         """Drop build-machine absolute paths from the staged ReShade.ini.
@@ -394,26 +476,48 @@ class ModeAssetStore:
             )
 
     # ------------------------------------------------------------------ plans
+    _PROXY_PIN_NAMES = {
+        "dxgi.dll": "overtone-dxgi.dll",
+        "d3d12.dll": "overtone-d3d12.dll",
+        "dxcompiler.dll": "dxcompiler.dll",
+        "overtone.settings.json": "overtone.settings.json",
+    }
+
+    def _baseline_usable(self, name: str, source: Path) -> bool:
+        """Baseline files that must not go back into Win64 for DX11.
+
+        A dxgi.dll that is ReShade (or Overtone's host) is DX12-only: XXMI
+        injects WWMI's own ReShade d3d12.dll for DX11 and a second proxy
+        aborts initialization.  The Overtone stub/dxcompiler/settings are
+        equally foreign to the DX11 chain.
+        """
+        if not source.is_file():
+            return False
+        if name == "dxgi.dll" and self._is_reshade_dxgi(source):
+            return False
+        pin_name = self._PROXY_PIN_NAMES.get(name)
+        if pin_name and is_overtone_file(pin_name, source):
+            return False
+        return True
+
     def dx11_plan(self) -> ModePlan:
         files: list[ModeFile] = []
-        baseline_dxgi = self.baseline / "dxgi.dll"
-        dxgi_usable = baseline_dxgi.is_file() and not self._is_reshade_dxgi(baseline_dxgi)
         for name in BASELINE_FILES:
-            # No usable DX11 dxgi proxy: remove the game's DX12 ReShade dxgi
-            # instead of reinstalling it, or XXMI's d3d12.dll injection aborts.
-            if name == "dxgi.dll" and not dxgi_usable:
-                continue
             source = self.baseline / name
-            if source.is_file():
-                files.append(
-                    ModeFile(
-                        action="install",
-                        target=self.game.win64 / name,
-                        source=source,
-                        sha256=sha256_file(source),
-                        size=source.stat().st_size,
-                    )
+            if not self._baseline_usable(name, source):
+                # Also remove a copy already sitting in Win64 (e.g. Overtone
+                # deployed from Timbre before this launcher ever ran).
+                files.append(ModeFile(action="remove", target=self.game.win64 / name))
+                continue
+            files.append(
+                ModeFile(
+                    action="install",
+                    target=self.game.win64 / name,
+                    source=source,
+                    sha256=sha256_file(source),
+                    size=source.stat().st_size,
                 )
+            )
         for name, target in (
             ("Engine.ini", self.game.engine_ini),
             ("UserEngine.ini", self.game.user_engine_ini),
@@ -435,10 +539,6 @@ class ModeAssetStore:
                 )
         for name in DX12_REMOVE_FILES:
             files.append(ModeFile(action="remove", target=self.game.win64 / name))
-        if not dxgi_usable:
-            files.append(
-                ModeFile(action="remove", target=self.game.win64 / "dxgi.dll")
-            )
         return ModePlan(mode="dx11", files=files)
 
     def dx12_plan(self) -> ModePlan:
@@ -496,13 +596,59 @@ class ModeAssetStore:
                 )
         for name in ("ReShade.log", "wwmi_dx12_addon.log", "wwmi_dx12_addon.prev.log", "wwmi_dx12_crash.log"):
             files.append(ModeFile(action="remove", target=self.game.win64 / name))
+        # Leftovers of a previous Overtone deploy would preload a second
+        # D3D12 host in front of ReShade.
+        files.append(
+            ModeFile(action="remove", target=self.game.win64 / "overtone.settings.json")
+        )
+        if is_overtone_file("dxcompiler.dll", self.game.win64 / "dxcompiler.dll"):
+            files.append(ModeFile(action="remove", target=self.game.win64 / "dxcompiler.dll"))
         return ModePlan(mode="dx12", files=files)
+
+    def overtone_plan(self) -> ModePlan:
+        self.ensure_overtone()
+        problems = self.overtone_problems()
+        if problems:
+            raise AppError(
+                ErrorCode.MODE_ASSET_MISSING,
+                "缺少 Overtone 运行时资产",
+                hint=(
+                    "先运行一次 Timbre 让 Overtone 落盘，或在设置中指定 "
+                    "%APPDATA%\\Overtone\\payload"
+                ),
+                context={"problems": problems[:8]},
+            )
+        files: list[ModeFile] = []
+        for src, (dst, _pin) in OVERTONE_FILES.items():
+            source = self.overtone / dst
+            files.append(
+                ModeFile(
+                    action="install",
+                    target=self.game.win64 / dst,
+                    source=source,
+                    sha256=sha256_file(source),
+                    size=source.stat().st_size,
+                )
+            )
+        for name in RESHADE_CHAIN_FILES:
+            files.append(ModeFile(action="remove", target=self.game.win64 / name))
+        files.extend(
+            [
+                ModeFile(action="remove", target=self.game.win64 / "ReShade.log"),
+                ModeFile(action="remove", target=self.game.win64 / "wwmi_dx12_addon.log"),
+                ModeFile(action="remove", target=self.game.win64 / "wwmi_dx12_addon.prev.log"),
+                ModeFile(action="remove", target=self.game.win64 / "wwmi_dx12_crash.log"),
+            ]
+        )
+        return ModePlan(mode="overtone", files=files)
 
     def detect_mode(self) -> str | None:
         win64 = self.game.win64
         dxgi = win64 / "dxgi.dll"
         if not dxgi.is_file():
             return None
+        if is_overtone_dxgi(dxgi):
+            return "overtone"
         dx12_dxgi = self.dx12 / "dxgi.dll"
         if (
             (win64 / "wwmi_dx12.addon64").is_file()
@@ -511,7 +657,11 @@ class ModeAssetStore:
         ):
             return "dx12"
         baseline_dxgi = self.baseline / "dxgi.dll"
-        if baseline_dxgi.is_file() and sha256_file(dxgi) == sha256_file(baseline_dxgi):
+        if (
+            baseline_dxgi.is_file()
+            and not is_overtone_dxgi(baseline_dxgi)
+            and sha256_file(dxgi) == sha256_file(baseline_dxgi)
+        ):
             return "dx11"
         return None
 
@@ -519,13 +669,14 @@ class ModeAssetStore:
         targets: list[Path] = []
         for plan in (self.dx11_plan(), self.dx12_plan()):
             targets.extend(plan.targets())
+        # Overtone is optional and its plan stages a 64 MiB payload, so back up
+        # the fixed Win64 names directly (whatever Timbre left included).
         targets.extend(
             [
                 self.xxmi_config,
                 self.d3dx_ini,
                 self.d3dx_user_ini,
-                self.game.win64 / "dxcompiler.dll",
-                self.game.win64 / "overtone.settings.json",
+                *(self.game.win64 / name for name in OVERTONE_WIN64_FILES),
             ]
         )
         unique: dict[str, Path] = {}

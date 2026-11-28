@@ -12,6 +12,7 @@ from .errors import AppError, ErrorCode
 from .launcher import LaunchService
 from .mode_assets import ModeAssetStore
 from .mode_switcher import ModeSwitcher
+from .overtone_mode import OvertoneLauncher
 from .paths import (
     build_game_paths,
     detect_wwmi_dirs,
@@ -68,6 +69,17 @@ class DualModeService:
             wwmi,
             reshade_dir=wwmi / "reshade",
             require_legacy_proxy=not self.config.portable,
+            overtone_payload=(
+                Path(self.config.overtone_payload)
+                if self.config.overtone_payload
+                else None
+            ),
+            overtone_bundled=(
+                self.payload_root / "overtone"
+                if self.payload_root is not None
+                else None
+            ),
+            overtone_allow_drift=bool(self.config.overtone_allow_drift),
         )
         guard = ProcessGuard()
         xxmi_exe = (
@@ -89,6 +101,7 @@ class DualModeService:
             game,
             LaunchService(self.config, self.deployer),
         )
+        overtone = OvertoneLauncher(self.config, game)
         switcher = ModeSwitcher(
             self.config,
             self.paths,
@@ -97,6 +110,7 @@ class DualModeService:
             guard,
             dx11,
             dx12,
+            overtone_launcher=overtone,
             require_admin=self.require_admin,
         )
         return game, wwmi, store, switcher
@@ -115,6 +129,8 @@ class DualModeService:
             "detected_mode": detected,
             "baseline": str(store.baseline),
             "dx12_assets": str(store.dx12),
+            "overtone_assets": str(store.overtone),
+            "overtone_ready": store.overtone_ready()[0],
         }
 
     def status(self) -> dict[str, object]:
