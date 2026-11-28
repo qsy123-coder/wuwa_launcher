@@ -8,6 +8,7 @@ from .config import AppConfig
 from .errors import AppError, ErrorCode
 from .launcher import LaunchService
 from .models import GamePaths
+from .reshade_filters import ReshadeFilters
 
 
 class Dx12Launcher:
@@ -65,6 +66,14 @@ class Dx12Launcher:
         extra_args: str = "",
         on_status: Callable[[str], None] | None = None,
     ) -> dict[str, object]:
+        applied = ReshadeFilters(self.config, self.game).apply_for_launch("dx12")
+        if on_status and applied.get("applied"):
+            preset = applied.get("preset")
+            on_status(
+                "ReShade 滤镜："
+                + (str(preset).rsplit("\\", 1)[-1] if preset else "沿用当前预设")
+            )
+
         offset = self.reshade_log.stat().st_size if self.reshade_log.is_file() else 0
         result = self.launch_service.launch_dx12(
             self.game,

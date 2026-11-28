@@ -364,6 +364,25 @@ class OvertoneLauncher:
                 context={"problems": problems[:8]},
             )
 
+        from .reshade_filters import ReshadeFilters
+
+        filters = ReshadeFilters(self.config, self.game)
+        chain = filters.chain_status()
+        if chain["enabled"] and not chain["present"]:
+            raise AppError(
+                ErrorCode.MODE_ASSET_MISSING,
+                "Overtone 滤镜缺少链式 ReShade（dxgi.reshade.dll）",
+                hint="关闭滤镜，或重新切换到 Overtone 模式让启动器部署链式代理",
+                context={"proxy": chain["proxy"]},
+            )
+        applied_filters = filters.apply_for_launch("dx12")
+        if on_status and applied_filters.get("applied"):
+            preset = applied_filters.get("preset")
+            on_status(
+                "ReShade 滤镜："
+                + (Path(str(preset)).name if preset else "沿用当前预设")
+            )
+
         selected = (tier or detect_installed_tier(self.game)).lower()
         arguments = build_overtone_args(selected, extra_args)
 

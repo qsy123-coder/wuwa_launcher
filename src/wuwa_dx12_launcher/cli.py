@@ -37,6 +37,38 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Overtone 模式直接启动 Client-Win64-Shipping.exe（默认走 Wuthering Waves.exe）",
     )
+    parser.add_argument(
+        "--reshade",
+        action="store_true",
+        help="启动时启用 ReShade 滤镜（shader 搜索路径 + 预设）",
+    )
+    parser.add_argument(
+        "--no-reshade",
+        action="store_true",
+        help="启动时不改动 ReShade 滤镜配置",
+    )
+    parser.add_argument(
+        "--preset",
+        help="ReShade 预设：.ini 绝对路径或预设名（在 ReShade 目录/presets 里查找）",
+    )
+    parser.add_argument(
+        "--reshade-shaders",
+        help="额外的 ReShade Shaders 目录（多个用 ; 分隔）",
+    )
+    parser.add_argument(
+        "--reshade-presets",
+        help="额外的预设目录（多个用 ; 分隔）",
+    )
+    parser.add_argument(
+        "--no-reshade-chain",
+        action="store_true",
+        help="Overtone 模式不链式加载 ReShade（默认链式）",
+    )
+    parser.add_argument(
+        "--filters",
+        action="store_true",
+        help="输出 ReShade 滤镜状态与可用预设",
+    )
     parser.add_argument("--no-launch", action="store_true", help="仅切换文件，不启动游戏")
     parser.add_argument("--prepare", action="store_true", help="冻结 DX11 基线并准备 DX12 资产")
     parser.add_argument("--bootstrap", action="store_true", help="便携版首次准备")
@@ -89,6 +121,19 @@ def _apply_overrides(app: Application, args: argparse.Namespace) -> None:
         app.config.overtone_payload = str(args.overtone_payload)
     if getattr(args, "overtone_direct", False):
         app.config.overtone_start_client_directly = True
+    if getattr(args, "reshade", False):
+        app.config.reshade_enabled = True
+    if getattr(args, "no_reshade", False):
+        app.config.reshade_enabled = False
+    if getattr(args, "preset", None):
+        app.config.reshade_preset = str(args.preset)
+        app.config.reshade_enabled = True
+    if getattr(args, "reshade_shaders", None):
+        app.config.reshade_shader_dirs = str(args.reshade_shaders)
+    if getattr(args, "reshade_presets", None):
+        app.config.reshade_preset_dirs = str(args.reshade_presets)
+    if getattr(args, "no_reshade_chain", False):
+        app.config.reshade_overtone_chain = False
 
 
 def _command_name(args: argparse.Namespace) -> str:
@@ -104,6 +149,7 @@ def _command_name(args: argparse.Namespace) -> str:
         "status",
         "restore_baseline",
         "logs",
+        "filters",
     ):
         if getattr(args, name, None):
             return name
@@ -310,6 +356,34 @@ def _dispatch(
 
     if args.status:
         _json_print(app.dual_mode.status())
+        return 0
+
+    if args.filters:
+        from .core.reshade_filters import ReshadeFilters
+
+        report = check_environment(app.config)
+        if report.game is None:
+            raise AppError("E001", "未检测到游戏目录", hint="用 --game-root 指定")
+        filters = ReshadeFilters(
+            app.config,
+            report.game,
+            app.config.wwmi_dir or None,
+        )
+        _json_print(
+            {
+                "enabled": filters.enabled,
+                "chain_overtone": filters.chain_overtone,
+                "resolved_preset": str(filters.resolve_preset() or ""),
+                "presets": [item.to_dict() for item in filters.list_presets()],
+                "shader_roots": [str(p) for p in filters.shader_roots()],
+                "texture_roots": [str(p) for p in filters.texture_roots()],
+                "ini": {
+                    "dx11": str(filters.ini_path("dx11") or ""),
+                    "dx12": str(filters.ini_path("dx12") or ""),
+                },
+                "chain": filters.chain_status(),
+            }
+        )
         return 0
 
     if args.restore_baseline:

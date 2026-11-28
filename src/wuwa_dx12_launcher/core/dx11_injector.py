@@ -22,6 +22,7 @@ from .models import GamePaths
 from .nvidia_smooth_motion import CONFLICT_HINT as SMOOTH_MOTION_HINT
 from .nvidia_smooth_motion import probe_smooth_motion
 from .process_guard import ProcessGuard
+from .reshade_filters import ReshadeFilters
 from .win32 import get_process_module_paths, is_admin
 from .xxmi_security import sign_config_values
 
@@ -510,6 +511,16 @@ class Dx11Launcher:
                 "DX11: 已限制 DLSS5 性能参数（防止 watchdog 丢帧）: "
                 + "; ".join(clamped)
             )
+
+        filters = ReshadeFilters(self.config, self.game, self.wwmi_dir)
+        applied = filters.apply_for_launch("dx11")
+        if applied.get("applied"):
+            if on_status:
+                on_status(
+                    "ReShade 滤镜："
+                    + (Path(str(applied["preset"])).stem if applied.get("preset") else "沿用当前预设")
+                )
+            startup_log.log(f"DX11: ReShade 滤镜 -> {applied}")
 
         original_log_size = self.reshade_log.stat().st_size if self.reshade_log.is_file() else 0
         # Without logging there is no d3d11_log.txt, and "no log" is

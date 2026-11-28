@@ -101,6 +101,14 @@ class AppConfig:
     overtone_payload: str = ""
     overtone_allow_drift: bool = False
     overtone_start_client_directly: bool = False
+    # ReShade 滤镜：启动前把 shader/texture 搜索路径与预设写进对应模式的
+    # ReShade.ini。Overtone 模式按 <base>.reshade.dll 约定把 ReShade 链在
+    # 宿主后面（实验特性，默认开，关掉则 Overtone 不带滤镜）。
+    reshade_enabled: bool = True
+    reshade_preset: str = ""
+    reshade_shader_dirs: str = ""
+    reshade_preset_dirs: str = ""
+    reshade_overtone_chain: bool = True
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
@@ -134,6 +142,8 @@ class AppConfig:
                 "use_bundled_xxmi",
                 "overtone_allow_drift",
                 "overtone_start_client_directly",
+                "reshade_enabled",
+                "reshade_overtone_chain",
             }:
                 value = bool(value)
             setattr(config, item.name, value)

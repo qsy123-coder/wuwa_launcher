@@ -80,6 +80,10 @@ class DualModeService:
                 else None
             ),
             overtone_allow_drift=bool(self.config.overtone_allow_drift),
+            reshade_chain=bool(
+                self.config.reshade_enabled and self.config.reshade_overtone_chain
+            ),
+            reshade_chain_source=self.paths.modes / "dx12" / "dxgi.dll",
         )
         guard = ProcessGuard()
         xxmi_exe = (

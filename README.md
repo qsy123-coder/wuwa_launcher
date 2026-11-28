@@ -98,6 +98,32 @@ wuwa-dx12-launcher --switch overtone --overtone-payload "D:\Overtone\payload"
 切回 DX11/DX12 时会自动移除 Overtone 的四个文件；切走前的文件都在
 `%APPDATA%\WuWaDX12Launcher\backups` 里，`--restore-baseline` 可回到 DX11 基线。
 
+### ReShade 滤镜（三种模式通用）
+
+启动前把 shader/texture 搜索路径与选中的预设写进当前模式的 `ReShade.ini`：
+
+| 模式 | ReShade 位置 | 配置 |
+|---|---|---|
+| DX11 | XXMI 的 `WWMI\reshade\d3d12.dll` | `WWMI\reshade\ReShade.ini` |
+| DX12 | `Win64\dxgi.dll` | `Win64\ReShade.ini` |
+| DX12 Overtone | `Win64\dxgi.reshade.dll`（链在 Overtone 之后） | `Win64\ReShade.ini` |
+
+- 已存在的 `EffectSearchPaths` / `TextureSearchPaths` 条目保留，只补缺失目录；
+  预设留空时不动文件里已有的 `PresetPath`。
+- 默认扫描 `WWMI\reshade\reshade-shaders\Shaders`、`WWMI\reshade\presets`、
+  `Win64\presets`，以及当前 `PresetPath` 所在目录（预设包通常放同一文件夹）。
+- 设置页「滤镜」标签：启用开关、预设下拉框、额外 Shaders/预设目录。
+- Overtone 的链式加载按 Overtone 的 `<base>.reshade.dll` 约定部署，属实验特性；
+  不想用就在设置里关掉「Overtone 模式链式加载 ReShade」。
+
+```powershell
+wuwa-dx12-launcher --reshade --preset "3 best柔和版"     # 按名字找预设
+wuwa-dx12-launcher --preset "F:\...\预设\HDR+.ini"       # 按路径
+wuwa-dx12-launcher --filters                             # 看当前预设列表与链状态
+wuwa-dx12-launcher --no-reshade                          # 启动时不动滤镜配置
+wuwa-dx12-launcher --no-reshade-chain                    # Overtone 不链 ReShade
+```
+
 ## 前置条件
 
 1. 用 XXMI Launcher 安装好 WWMI（目录包含 `d3dx.ini` 与 `Core\WWMI`），并确认手动点 Launch 能正常启动、RenoDX 可用。
@@ -125,6 +151,7 @@ wuwa-dx12-launcher --switch overtone --overtone-payload "D:\Overtone\payload"
 - DX11 入口：`XXMI Launcher.exe -x WWMI -n`，自动同步 `resource_tier`，不改 `extra_libraries`/签名/`d3dx.ini`。
 - 三模式切换：一次点击结束游戏/XXMI → 备份 → 安装 → 哈希校验 → 启动；失败自动回滚并清理新文件。
 - DX12 Overtone：从 Timbre 的 payload 部署 `dxgi.dll`/`d3d12.dll`/`dxcompiler.dll`/`overtone.settings.json`，按 `-dx12 -d3d12 -krqlv=<档位>` 启动，并用 `overtone.log` 的 run 记录确认注入。
+- ReShade 滤镜：启动前沿用/合并 `EffectSearchPaths`、`TextureSearchPaths`，写入选中预设；DX11/DX12/Overtone 三模式都接，Overtone 用 `dxgi.reshade.dll` 链式加载。
 - RenoDX 1114：自动结束进程并重试一次。
 - 日志与错误码。
 

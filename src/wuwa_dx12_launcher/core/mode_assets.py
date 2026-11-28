@@ -23,6 +23,7 @@ from .overtone_mode import (
     verify_payload,
 )
 from .reshade_config import sanitize_reshade_ini
+from .reshade_filters import CHAIN_PROXY_NAME, is_reshade_proxy
 from .win32 import get_file_version_info, parse_version, set_readonly
 
 DX12_ENGINE_CVARS = {
@@ -181,6 +182,8 @@ class ModeAssetStore:
         overtone_payload: Path | None = None,
         overtone_bundled: Path | None = None,
         overtone_allow_drift: bool = False,
+        reshade_chain: bool = False,
+        reshade_chain_source: Path | None = None,
     ) -> None:
         self.base = Path(base)
         self.game = game
@@ -194,6 +197,10 @@ class ModeAssetStore:
         self.overtone_payload = Path(overtone_payload) if overtone_payload else None
         self.overtone_bundled = Path(overtone_bundled) if overtone_bundled else None
         self.overtone_allow_drift = overtone_allow_drift
+        self.reshade_chain = reshade_chain
+        self.reshade_chain_source = (
+            Path(reshade_chain_source) if reshade_chain_source else None
+        )
         self.xxmi_config = self.wwmi_dir.parent / "XXMI Launcher Config.json"
         self.d3dx_ini = self.wwmi_dir / "d3dx.ini"
         self.d3dx_user_ini = self.wwmi_dir / "d3dx_user.ini"
@@ -539,6 +546,9 @@ class ModeAssetStore:
                 )
         for name in DX12_REMOVE_FILES:
             files.append(ModeFile(action="remove", target=self.game.win64 / name))
+        files.append(
+            ModeFile(action="remove", target=self.game.win64 / CHAIN_PROXY_NAME)
+        )
         return ModePlan(mode="dx11", files=files)
 
     def dx12_plan(self) -> ModePlan:
@@ -603,6 +613,9 @@ class ModeAssetStore:
         )
         if is_overtone_file("dxcompiler.dll", self.game.win64 / "dxcompiler.dll"):
             files.append(ModeFile(action="remove", target=self.game.win64 / "dxcompiler.dll"))
+        files.append(
+            ModeFile(action="remove", target=self.game.win64 / CHAIN_PROXY_NAME)
+        )
         return ModePlan(mode="dx12", files=files)
 
     def overtone_plan(self) -> ModePlan:
@@ -640,7 +653,31 @@ class ModeAssetStore:
                 ModeFile(action="remove", target=self.game.win64 / "wwmi_dx12_crash.log"),
             ]
         )
+        chain_target = self.game.win64 / CHAIN_PROXY_NAME
+        if self._chain_available():
+            source = self.reshade_chain_source
+            files.append(
+                ModeFile(
+                    action="install",
+                    target=chain_target,
+                    source=source,
+                    sha256=sha256_file(source),
+                    size=source.stat().st_size,
+                )
+            )
+        else:
+            files.append(ModeFile(action="remove", target=chain_target))
         return ModePlan(mode="overtone", files=files)
+
+    def _chain_available(self) -> bool:
+        """Whether a ReShade proxy can be chained after Overtone."""
+        source = self.reshade_chain_source
+        return bool(
+            self.reshade_chain
+            and source is not None
+            and source.is_file()
+            and is_reshade_proxy(source)
+        )
 
     def detect_mode(self) -> str | None:
         win64 = self.game.win64
@@ -676,6 +713,7 @@ class ModeAssetStore:
                 self.xxmi_config,
                 self.d3dx_ini,
                 self.d3dx_user_ini,
+                self.game.win64 / CHAIN_PROXY_NAME,
                 *(self.game.win64 / name for name in OVERTONE_WIN64_FILES),
             ]
         )

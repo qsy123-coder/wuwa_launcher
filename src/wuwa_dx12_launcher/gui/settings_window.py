@@ -23,6 +23,7 @@ from ..core.paths import (
     xxmi_root_from_wwmi,
 )
 from ..core.proxy import normalize_proxy_url, test_connection
+from ..core.reshade_filters import split_paths
 from ..core.xxmi_repair import repair_xxmi
 from .widgets import choose_from_list, show_error, show_info, show_warning
 
@@ -56,6 +57,13 @@ class SettingsWindow(ctk.CTkToplevel):
             )
         )
         self.proxy_url_var = ctk.StringVar(value=config.proxy.url)
+        self.reshade_enabled_var = ctk.BooleanVar(value=bool(config.reshade_enabled))
+        self.reshade_preset_var = ctk.StringVar(value=config.reshade_preset)
+        self.reshade_shader_dirs_var = ctk.StringVar(value=config.reshade_shader_dirs)
+        self.reshade_preset_dirs_var = ctk.StringVar(value=config.reshade_preset_dirs)
+        self.reshade_chain_var = ctk.BooleanVar(
+            value=bool(config.reshade_overtone_chain)
+        )
         self.status_var = ctk.StringVar(value="")
 
         self.grid_columnconfigure(0, weight=1)
@@ -64,9 +72,11 @@ class SettingsWindow(ctk.CTkToplevel):
         self.tabview = ctk.CTkTabview(self)
         self.tabview.grid(row=0, column=0, padx=16, pady=(16, 8), sticky="nsew")
         self.tabview.add("路径")
+        self.tabview.add("滤镜")
         self.tabview.add("网络与高级")
         self.tabview.add("维护")
         self._build_paths_tab(self.tabview.tab("路径"))
+        self._build_filters_tab(self.tabview.tab("滤镜"))
         self._build_network_tab(self.tabview.tab("网络与高级"))
         self._build_maintenance_tab(self.tabview.tab("维护"))
 
@@ -147,6 +157,184 @@ class SettingsWindow(ctk.CTkToplevel):
             text_color=("gray35", "gray70"),
             font=ctk.CTkFont(size=11),
         ).pack(padx=12, pady=10, anchor="w")
+
+    # ------------------------------------------------------------- 滤镜
+    def _preset_roots(self) -> list[Path]:
+        roots: list[Path] = []
+        for value in split_paths(self.reshade_preset_dirs_var.get()):
+            roots.append(Path(value))
+        wwmi = self.wwmi_var.get().strip()
+        if wwmi:
+            reshade = Path(wwmi) / "reshade"
+            roots.append(reshade / "presets")
+            roots.append(reshade)
+        try:
+            report = check_environment(self.app.config)
+            if report.game is not None:
+                roots.append(report.game.win64 / "presets")
+                roots.append(report.game.win64)
+        except Exception:
+            pass
+        unique: dict[str, Path] = {}
+        for root in roots:
+            unique.setdefault(str(root).lower(), root)
+        return [root for root in unique.values() if root.is_dir()]
+
+    def _collect_presets(self) -> list[Path]:
+        presets: list[Path] = []
+        seen: set[str] = set()
+        for root in self._preset_roots():
+            try:
+                files = sorted(root.glob("*.ini"))
+            except OSError:
+                continue
+            for path in files:
+                key = str(path).lower()
+                if key in seen or path.name.lower() == "reshade.ini":
+                    continue
+                seen.add(key)
+                presets.append(path)
+        return presets
+
+    def _refresh_preset_menu(self) -> None:
+        presets = self._collect_presets()
+        labels = ["（沿用 ReShade.ini 当前预设）"] + [p.stem for p in presets]
+        self._preset_map = {p.stem: p for p in presets}
+        self.preset_menu.configure(values=labels)
+        current = self.reshade_preset_var.get().strip()
+        selected = "（沿用 ReShade.ini 当前预设）"
+        if current:
+            for path in presets:
+                if str(path).lower() == current.lower() or path.stem == current:
+                    selected = path.stem
+                    break
+            else:
+                selected = Path(current).stem if Path(current).suffix else current
+        self.preset_menu.set(selected)
+
+    def _on_preset_selected(self, label: str) -> None:
+        if label.startswith("（"):
+            self.reshade_preset_var.set("")
+            return
+        path = getattr(self, "_preset_map", {}).get(label)
+        self.reshade_preset_var.set(str(path) if path else label)
+
+    def _add_shader_dir(self) -> None:
+        path = filedialog.askdirectory(parent=self, title="选择 ReShade Shaders 目录")
+        if not path:
+            return
+        current = self.reshade_shader_dirs_var.get().strip()
+        self.reshade_shader_dirs_var.set(f"{current};{path}" if current else path)
+
+    def _add_preset_dir(self) -> None:
+        path = filedialog.askdirectory(parent=self, title="选择 ReShade 预设目录")
+        if not path:
+            return
+        current = self.reshade_preset_dirs_var.get().strip()
+        self.reshade_preset_dirs_var.set(f"{current};{path}" if current else path)
+        self._refresh_preset_menu()
+
+    def _build_filters_tab(self, parent) -> None:
+        parent.grid_columnconfigure(0, weight=1)
+        box = ctk.CTkFrame(parent, fg_color="transparent")
+        box.grid(row=0, column=0, sticky="nsew", padx=14, pady=14)
+        box.grid_columnconfigure(1, weight=1)
+
+        ctk.CTkLabel(
+            box,
+            text="启动前把 Shader 搜索路径与预设写进对应模式的 ReShade.ini。\n"
+                 "DX11 用 WWMI\\reshade\\ReShade.ini；DX12 用 Win64\\ReShade.ini；"
+                 "Overtone 模式按 dxgi.reshade.dll 约定链式加载 ReShade。",
+            justify="left",
+            anchor="w",
+            wraplength=620,
+            text_color=("gray40", "gray65"),
+            font=ctk.CTkFont(size=11),
+        ).grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 10))
+
+        ctk.CTkCheckBox(
+            box,
+            text="启用 ReShade 滤镜",
+            variable=self.reshade_enabled_var,
+            onvalue=True,
+            offvalue=False,
+        ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(0, 8))
+
+        ctk.CTkLabel(box, text="预设", width=96, anchor="w").grid(
+            row=2, column=0, sticky="w", pady=6
+        )
+        self.preset_menu = ctk.CTkOptionMenu(
+            box,
+            values=["（沿用 ReShade.ini 当前预设）"],
+            command=self._on_preset_selected,
+            width=360,
+        )
+        self.preset_menu.grid(row=2, column=1, sticky="ew", padx=(0, 8), pady=6)
+        ctk.CTkButton(
+            box,
+            text="刷新",
+            width=62,
+            fg_color="transparent",
+            border_width=1,
+            text_color=("gray20", "gray80"),
+            hover_color=("gray85", "gray28"),
+            command=self._refresh_preset_menu,
+        ).grid(row=2, column=2, sticky="e", pady=6)
+
+        ctk.CTkLabel(box, text="Shaders", width=96, anchor="w").grid(
+            row=3, column=0, sticky="w", pady=6
+        )
+        ctk.CTkEntry(box, textvariable=self.reshade_shader_dirs_var).grid(
+            row=3, column=1, sticky="ew", padx=(0, 8), pady=6
+        )
+        ctk.CTkButton(
+            box,
+            text="添加",
+            width=62,
+            fg_color="transparent",
+            border_width=1,
+            text_color=("gray20", "gray80"),
+            hover_color=("gray85", "gray28"),
+            command=self._add_shader_dir,
+        ).grid(row=3, column=2, sticky="e", pady=6)
+
+        ctk.CTkLabel(box, text="预设目录", width=96, anchor="w").grid(
+            row=4, column=0, sticky="w", pady=6
+        )
+        ctk.CTkEntry(box, textvariable=self.reshade_preset_dirs_var).grid(
+            row=4, column=1, sticky="ew", padx=(0, 8), pady=6
+        )
+        ctk.CTkButton(
+            box,
+            text="添加",
+            width=62,
+            fg_color="transparent",
+            border_width=1,
+            text_color=("gray20", "gray80"),
+            hover_color=("gray85", "gray28"),
+            command=self._add_preset_dir,
+        ).grid(row=4, column=2, sticky="e", pady=6)
+
+        ctk.CTkCheckBox(
+            box,
+            text="Overtone 模式链式加载 ReShade（dxgi.reshade.dll，实验）",
+            variable=self.reshade_chain_var,
+            onvalue=True,
+            offvalue=False,
+        ).grid(row=5, column=0, columnspan=3, sticky="w", pady=(10, 4))
+
+        ctk.CTkLabel(
+            box,
+            text="预设选择留空时保留 ReShade.ini 里已有的 PresetPath；"
+                 "多个目录用 ; 分隔。",
+            justify="left",
+            anchor="w",
+            wraplength=620,
+            text_color=("gray40", "gray65"),
+            font=ctk.CTkFont(size=11),
+        ).grid(row=6, column=0, columnspan=3, sticky="w", pady=(4, 0))
+
+        self._refresh_preset_menu()
 
     def _build_network_tab(self, parent) -> None:
         parent.grid_columnconfigure(0, weight=1)
@@ -767,6 +955,11 @@ class SettingsWindow(ctk.CTkToplevel):
         config.coexist_delay_ms = coexist_delay
         config.proxy.mode = mode
         config.proxy.url = url
+        config.reshade_enabled = bool(self.reshade_enabled_var.get())
+        config.reshade_preset = self.reshade_preset_var.get().strip()
+        config.reshade_shader_dirs = self.reshade_shader_dirs_var.get().strip()
+        config.reshade_preset_dirs = self.reshade_preset_dirs_var.get().strip()
+        config.reshade_overtone_chain = bool(self.reshade_chain_var.get())
 
         self.app.save_config()
         if wwmi_text != old_wwmi or xxmi_text != old_xxmi:
