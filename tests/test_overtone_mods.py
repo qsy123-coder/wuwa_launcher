@@ -11,6 +11,7 @@ from wuwa_dx12_launcher.core.errors import AppError
 from wuwa_dx12_launcher.core.overtone_mods import (
     DISABLED_PREFIX,
     OvertoneModLibrary,
+    OvertoneModWatcher,
     disabled_folder_name,
     enabled_folder_name,
     parse_profile_text,
@@ -300,6 +301,53 @@ class ToggleTests(unittest.TestCase):
             self.assertIn(name, text)
             doc = parse_profile_text(root / "overtone.profile.toml", text)
             self.assertIn("cjk", [entry.get_str("id") for entry in doc.entries])
+
+
+class WatcherTests(unittest.TestCase):
+    def test_rename_is_picked_up_and_synced(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            profile = write_profile(root)
+            add_mod(root, "character/lily/Alpha", "aaa")
+            library = OvertoneModLibrary(root)
+            watcher = OvertoneModWatcher(lambda: library, interval=0.2, settle=0.0)
+            self.assertIsNone(watcher.check())  # initial snapshot only
+
+            (root / "character/lily/Alpha").rename(
+                root / "character/lily/DISABLED_Alpha"
+            )
+            report = watcher.check()
+            self.assertIsNotNone(report)
+            assert report is not None
+            self.assertTrue(report.written)
+            self.assertNotIn("aaa", profile_ids(profile))
+            self.assertIsNone(watcher.check())  # unchanged tree -> no write
+
+    def test_vanished_library_is_not_treated_as_empty_mods(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            profile = write_profile(root)
+            add_mod(root, "character/lily/Alpha", "aaa")
+            library = OvertoneModLibrary(root)
+            watcher = OvertoneModWatcher(lambda: library, interval=0.2, settle=0.0)
+            watcher.check()
+            before = profile_text(profile)
+
+            gone = Path(tempfile.mkdtemp()) / "gone"
+            root.rename(gone)
+            self.assertIsNone(watcher.check())
+            self.assertEqual(profile_text(gone / profile.name), before)
+
+    def test_thread_starts_and_stops(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            library = OvertoneModLibrary(Path(tmp))
+            watcher = OvertoneModWatcher(
+                lambda: library, interval=0.2, settle=0.0
+            )
+            watcher.start()
+            self.assertTrue(watcher.running)
+            watcher.stop()
+            self.assertFalse(watcher.running)
 
 
 class DiscoveryTests(unittest.TestCase):

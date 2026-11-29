@@ -35,7 +35,27 @@ Overtone 完全不变；JASM（Just Another Skin Manager）里关掉的 Mod 在 
   - 可勾选“启动 Overtone 前自动按文件夹前缀同步 profile”。
 - 启动 Overtone 前自动同步（`--switch overtone`、界面「开始游戏」都走这里）；
   同步失败只提示，不阻断启动。
-- 新增 `overtone_library` / `overtone_sync_mods` 配置项。
+- 启动器窗口打开期间常驻文件夹监视（`OvertoneModWatcher`，每秒比对一次 Mod 根目录，
+  改名后等 0.8 秒稳定再写）：JASM 桌面浮窗（Ctrl+Alt+J）勾选后 1–2 秒内写入
+  profile，Overtone 热重载，游戏内立即生效。启动器关闭时无监视，改动在下次
+  用启动器进 Overtone 时同步。
+- 新增 `overtone_library` / `overtone_sync_mods` 配置项（后者同时控制启动前同步
+  与运行期监视，默认开）。
+
+## 关于 JASM 的两套“浮窗”
+
+按 `F:\Projects\JASM` 源码确认：
+
+- **桌面浮窗**（`OverlayWindow`，Ctrl+Alt+J）是独立的 WPF 置顶窗口；勾选走
+  `CharacterModList.ToggleMod` → 文件夹加/去 `DISABLED_` 前缀，然后给前台游戏发
+  F10。它不写 Overtone 的 profile，Overtone 的 F10 又只按 profile 重载，所以只靠
+  JASM 勾选对 Overtone 无效。本次新增的文件夹监视补上了这一段。
+- **游戏内菜单**（`JASM_Menu.ini` + `JASM_Menu/`，F7）由
+  `InGameMenuGenerator` 生成，靠 3DMigoto 的 `[Key*]`、`[Present]` 和自定义 shader
+  运行；Overtone 不加载 3DMigoto，所以勾选“游戏内 Mod 菜单”在 Overtone 下不会出现，
+  只有 DX11/XXMI 能用。
+- JASM 自带的 `Start Wuthering Waves (XXMI)` 命令启动的是 XXMI/WWMI（DX11），
+  不是 Overtone；Overtone 模式要用本启动器启动。
 
 ## 命令行
 
@@ -61,6 +81,6 @@ GBK 控制台遇到韩文/特殊字符时自动退回 ASCII JSON，不再因编�
 
 ## 验证
 
-- 全量测试 176 项通过（新增 `tests/test_overtone_mods.py` 18 项：profile 解析、
-  前缀同步、CJK/引号往返、批量开关、重命名冲突、库发现）。
+- 全量测试 180 项通过（新增 `tests/test_overtone_mods.py` 22 项：profile 解析、
+  前缀同步、CJK/引号往返、批量开关、重命名冲突、写失败回滚、库发现、文件夹监视）。
 - 真机只读检查：`--mods` 正确列出 15 个 Mod，并指出 3 个“前缀与 profile 不一致”。

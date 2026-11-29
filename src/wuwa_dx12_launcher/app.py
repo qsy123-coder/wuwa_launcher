@@ -333,5 +333,33 @@ class Application:
             window = MainWindow(self)
         install_tk_hooks(window)
         startup_log.mark_phase("gui-created", window=type(window).__name__)
-        window.mainloop()
+
+        # JASM's desktop overlay only renames mod folders; Overtone reloads its
+        # profile on F10.  Watch the library while the launcher window is open
+        # so a tick in JASM lands in Overtone within a couple of seconds.
+        watcher = None
+        if bool(getattr(self.config, "overtone_sync_mods", True)):
+            try:
+                from .core.overtone_mods import OvertoneModLibrary, OvertoneModWatcher
+
+                watcher = OvertoneModWatcher(
+                    lambda: OvertoneModLibrary.discover(
+                        self.config,
+                        wwmi_dir=self.config.wwmi_dir or None,
+                    )
+                ).start()
+                startup_log.log("app: Overtone Mod 文件夹监视已启动")
+            except Exception as exc:
+                startup_log.log(
+                    f"app: Overtone Mod 文件夹监视启动失败: {exc}", "WARNING"
+                )
+        try:
+            window.mainloop()
+        finally:
+            if watcher is not None:
+                try:
+                    watcher.stop()
+                except Exception:
+                    pass
+                startup_log.log("app: Overtone Mod 文件夹监视已停止")
         startup_log.mark_phase("gui-exit")

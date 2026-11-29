@@ -28,6 +28,7 @@ import json
 import os
 import re
 import tempfile
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -1002,6 +1003,177 @@ class OvertoneModLibrary:
         mods = self.scan()
         mod = self.resolve(mods, selector)
         return self.apply([(mod, enabled)], raise_on_error=True)
+
+
+class OvertoneModWatcher:
+    """Keep the Overtone profile in step while the folder tree changes.
+
+    JASM's desktop overlay (Ctrl+Alt+J) toggles a mod by renaming its folder
+    and then sending F10 to the foreground game.  Under Overtone, F10 reloads
+    the *profile* — the rename alone changes nothing, so the tick looked like
+    it did not work until the next launch.  This watcher polls the mod-root
+    list once a second and rewrites ``[drawn] selected`` after a rename (or a
+    new/deleted mod folder) settles.  Overtone watches the profile, so the
+    change lands live without touching JASM.
+
+    Polling rather than ``ReadDirectoryChangesW`` keeps the launcher free of
+    native handles/third-party packages; a library scan is a few hundred
+    directory reads.
+    """
+
+    def __init__(
+        self,
+        provider,
+        interval: float = 1.0,
+        settle: float = 0.8,
+        on_report=None,
+        on_error=None,
+    ) -> None:
+        self._provider = provider
+        self.interval = max(0.2, float(interval))
+        self.settle = max(0.0, float(settle))
+        self.on_report = on_report
+        self.on_error = on_error
+        self._snapshot: tuple[tuple[str, str], ...] | None = None
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._log = None
+
+    # ------------------------------------------------------------ snapshots
+    @staticmethod
+    def _snapshot_of(library: OvertoneModLibrary) -> tuple[tuple[str, str], ...] | None:
+        try:
+            if not library.root.is_dir():
+                return None
+            roots = iter_mod_roots(library.root)
+        except OSError:
+            return None
+        return tuple(sorted((str(path).lower(), path.name) for path in roots))
+
+    def check(self, settle: bool = False) -> ModSyncReport | None:
+        """Poll once.  Returns the sync report when a change was applied.
+
+        A library that vanishes (drive unmounted, folder deleted mid-operation)
+        yields ``None`` and never an empty-mod sync: wiping the profile because
+        a scan came back empty would silently disable every mod.
+        """
+        try:
+            library = self._provider()
+        except Exception as exc:
+            self._error(exc)
+            return None
+        if library is None or not library.has_profile():
+            self._snapshot = None
+            return None
+        snapshot = self._snapshot_of(library)
+        if snapshot is None:
+            return None
+        if self._snapshot is None:
+            self._snapshot = snapshot
+            return None
+        if snapshot == self._snapshot:
+            return None
+        self._snapshot = snapshot
+
+        if settle and self.settle:
+            # JASM's single-select mode disables the old mod and enables the
+            # new one in two renames; wait until the tree stops moving so one
+            # sync sees the final state instead of a half-applied one.
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                if self._stop.wait(self.settle):
+                    return None
+                current = self._snapshot_of(library)
+                if current is None:
+                    return None
+                if current == snapshot:
+                    break
+                snapshot = current
+                self._snapshot = current
+
+        try:
+            report = library.sync_from_prefix()
+        except Exception as exc:
+            self._error(exc)
+            return None
+        if report.written:
+            self._report(report)
+        return report
+
+    # ------------------------------------------------------------ lifecycle
+    def start(self) -> "OvertoneModWatcher":
+        if self._thread is not None and self._thread.is_alive():
+            return self
+        self._stop.clear()
+        self._thread = threading.Thread(
+            target=self._run, name="overtone-mod-watch", daemon=True
+        )
+        self._thread.start()
+        return self
+
+    def stop(self) -> None:
+        self._stop.set()
+        thread = self._thread
+        if thread is not None:
+            thread.join(timeout=max(2.0, self.interval + self.settle + 1.0))
+        self._thread = None
+
+    @property
+    def running(self) -> bool:
+        return self._thread is not None and self._thread.is_alive()
+
+    def _run(self) -> None:
+        while not self._stop.wait(self.interval):
+            try:
+                self.check(settle=True)
+            except Exception as exc:  # never let the watcher thread die
+                self._error(exc)
+
+    # ------------------------------------------------------------ logging
+    def _logger(self):
+        if self._log is None:
+            try:
+                from .diagnostics import get_logger
+
+                self._log = get_logger()
+            except Exception:
+                self._log = False
+        return self._log or None
+
+    def _report(self, report: ModSyncReport) -> None:
+        logger = self._logger()
+        if logger is not None:
+            try:
+                logger.info("Overtone Mod 监视：%s", report.summary())
+            except Exception:
+                pass
+        if self.on_report is not None:
+            try:
+                self.on_report(report)
+            except Exception:
+                pass
+
+    def _error(self, exc: Exception) -> None:
+        logger = self._logger()
+        if logger is not None:
+            try:
+                logger.warning("Overtone Mod 监视失败: %s", exc)
+            except Exception:
+                pass
+        if self.on_error is not None:
+            try:
+                self.on_error(exc)
+            except Exception:
+                pass
+
+
+def start_overtone_mod_watcher(
+    config=None,
+    wwmi_dir: Path | str | None = None,
+) -> OvertoneModWatcher:
+    return OvertoneModWatcher(
+        lambda: OvertoneModLibrary.discover(config, wwmi_dir=wwmi_dir)
+    ).start()
 
 
 def sync_overtone_mods(

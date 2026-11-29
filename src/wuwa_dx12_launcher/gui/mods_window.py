@@ -131,7 +131,7 @@ class ModsWindow(ctk.CTkToplevel):
         )
         ctk.CTkCheckBox(
             self,
-            text="启动 Overtone 前自动按文件夹前缀同步 profile",
+            text="启动前与运行期间自动按文件夹前缀同步 profile（JASM 浮窗勾选即生效）",
             variable=self.sync_before_launch,
             onvalue=True,
             offvalue=False,
@@ -141,8 +141,9 @@ class ModsWindow(ctk.CTkToplevel):
         ctk.CTkLabel(
             self,
             text=(
-                "文件夹前缀是唯一状态：JASM / XXMI 改名后点“从文件夹同步”即可。"
-                "游戏运行时 Overtone 会自动重载 profile；DX11 需要重进游戏。"
+                "文件夹前缀是唯一状态：启动器打开时会自动监视改名并同步（约 1–2 秒），"
+                "JASM 浮窗勾选后不用再点按钮；没生效时点“从文件夹同步”。"
+                "Overtone 会热重载 profile；DX11 需要重进游戏。"
             ),
             anchor="w",
             justify="left",

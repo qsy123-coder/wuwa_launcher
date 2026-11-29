@@ -110,10 +110,19 @@ Overtone 完全看不到——这就是“JASM 开关对 Overtone 无效”的�
 启动器现在做双向桥接：
 
 - 启动 Overtone 前，自动按文件夹前缀重写 `[drawn] selected`；
+- 启动器窗口打开期间，每秒检查 Mod 文件夹（不只是启动前）：JASM 桌面浮窗
+  （Ctrl+Alt+J）勾选后约 1–2 秒自动写入 profile，Overtone 热重载，游戏内立即生效；
+  启动器关闭时，改动会在下次用启动器进 Overtone 时同步；
 - 「Mod 管理」窗口里拨动开关，会同时改文件夹名和 profile；
-- JASM / XXMI 自己改完文件夹后，点「从文件夹同步」按文件夹状态覆盖 profile；
+- JASM / XXMI 自己改完文件夹后，也可点「从文件夹同步」按文件夹状态覆盖 profile；
 - 写 profile 前会备份到 `<库>\.overtone\backups`，并递增 `serial`；Overtone
   检测到文件变化会热重载（游戏内无需重启）。
+
+JASM 的 **F7 游戏内菜单**（`JASM_Menu.ini` + `JASM_Menu/`）是 3DMigoto 产物，靠
+`[Key*]`、`[Present]` 和自定义 shader 绘制；Overtone 不加载 3DMigoto，所以这套
+菜单在 Overtone 模式下不会出现。桌面浮窗（Ctrl+Alt+J）是独立的外部窗口，能显示，
+勾选动作就是改文件夹前缀，上面那条监视会把它同步进 Overtone。JASM 自带启动命令
+`Start Wuthering Waves (XXMI)` 启动的是 DX11/XXMI；要在 Overtone 下玩请用本启动器。
 
 库目录默认读 `%APPDATA%\Overtone\settings.ini` 的 `[Game.wuwa] Library=`，找不到
 时用 `WWMI\Mods`；也可以用 `--overtone-library` 或配置项 `overtone_library` 指定。
