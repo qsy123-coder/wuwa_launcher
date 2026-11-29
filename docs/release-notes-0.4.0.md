@@ -42,6 +42,30 @@ Overtone 完全不变；JASM（Just Another Skin Manager）里关掉的 Mod 在 
 - 新增 `overtone_library` / `overtone_sync_mods` 配置项（后者同时控制启动前同步
   与运行期监视，默认开）。
 
+## 新增：Overtone 的 F7 按键菜单
+
+JASM 的 F7 菜单靠 3DMigoto 的 `JASM_Menu.ini` + 自定义 shader 绘制，Overtone 不
+加载 3DMigoto，所以它在 Overtone 下不存在。新增启动器侧 F7：
+
+- `core/overtone_options.py` 读取每个已转换 Mod 的 `overtone.mod.toml` 里
+  `[option.<name>]`（`key`、`choices`、`default`、`on.show`），并把 3DMigoto 按键
+  写法（`F7`、`[`、`'`、`Up`、`Numpad4`、`Alt+R`、`VK_1`）映射为 Windows VK；
+- `gui/key_menu.py` 是一个置顶小窗：F7 开/关，按 Mod 分组列出选项，点击用
+  `SendInput` 把原按键发给游戏，由 Overtone 自己切换；
+- 只列出 `[drawn]` 里激活且文件夹未停用的 Mod；没有 `key` 的选项显示“无按键”；
+- 只在 `Win64\dxgi.dll` 是 Overtone 时启用热键，DX11 下 F7 仍留给 JASM；
+- 发送前把游戏切到前台，发完把焦点还给菜单；启动器非管理员时菜单提示
+  「以管理员重启」（UIPI 会挡下跨权限 SendInput）；
+- Overtone 可能已注册 F7（默认 Close-up fade），`RegisterHotKey` 失败时退回
+  `GetAsyncKeyState` 轮询，并只在游戏/启动器/菜单前台时响应。
+
+已知边界：
+
+- 没有绑定按键的选项无法从外部触发（Overtone 没暴露变量写入接口）；
+- 当前选项值不可读，菜单显示的是“按什么键切换什么”，效果在游戏内看；
+- 按 F7 可能同时切换 Overtone 的近距虚化，到 Overtone 覆盖层 Settings → Keys
+  改掉 Close-up fade 即可。
+
 ## 关于 JASM 的两套“浮窗”
 
 按 `F:\Projects\JASM` 源码确认：
@@ -81,6 +105,8 @@ GBK 控制台遇到韩文/特殊字符时自动退回 ASCII JSON，不再因编�
 
 ## 验证
 
-- 全量测试 180 项通过（新增 `tests/test_overtone_mods.py` 22 项：profile 解析、
-  前缀同步、CJK/引号往返、批量开关、重命名冲突、写失败回滚、库发现、文件夹监视）。
+- 全量测试 194 项通过（新增 `tests/test_overtone_mods.py` 22 项：profile 解析、
+  前缀同步、CJK/引号往返、批量开关、重命名冲突、写失败回滚、库发现、文件夹监视；
+  `tests/test_overtone_options.py` 14 项：按键映射、option 解析、激活 Mod 筛选、
+  发送事件批次与权限/窗口错误）。
 - 真机只读检查：`--mods` 正确列出 15 个 Mod，并指出 3 个“前缀与 profile 不一致”。

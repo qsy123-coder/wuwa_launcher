@@ -346,6 +346,10 @@ class SimpleWindow(ctk.CTk):
                 command=lambda other=other: self.start(other),
             )
         self._refresh_values()
+        if target == "overtone":
+            self.after(150, self.app.enable_key_menu_if_overtone)
+        else:
+            self.app.disable_key_menu()
 
     def _start_failed(self, exc: Exception, target: str) -> None:
         if target in {"dx12", "overtone"}:

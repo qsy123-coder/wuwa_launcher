@@ -140,6 +140,28 @@ wuwa-dx12-launcher --no-mod-sync          # 本次启动不自动同步
 “以文件夹为准”是唯一状态来源：在 Overtone 覆盖层里临时开关 Mod，下次通过启动器
 启动时会按文件夹前缀恢复。
 
+### F7 按键菜单（Overtone）
+
+JASM 的 F7 菜单是 3DMigoto 的 `JASM_Menu.ini` + shader，Overtone 不加载 3DMigoto，
+所以那套菜单在 Overtone 下画不出来。启动器按 Overtone 自己的转换格式补一个 F7：
+
+- Overtone 的导入器把每个 WWMI `[Key*]` 开关写成 `overtone.mod.toml` 的
+  `[option.<name>]`（`key`、`choices`、`on.show` 等），运行时绑定这个 `key`；
+- 启动器窗口开着、且 `Win64\dxgi.dll` 是 Overtone 时，F7 打开一个置顶窗口，
+  列出当前 `[drawn]` 激活 Mod 的全部 `[option]`；
+- 点一行 = 把该选项的原按键发给游戏（`SendInput`），Overtone 下一帧应用；
+- 没有绑定按键的选项（作者没写 `key`，如 `kind = "detected"` 或纯变量开关）会显示
+  “无按键”，外部无法触发；
+- 只有 Overtone 模式启用这个 F7；DX11 下 F7 仍归 JASM/3DMigoto。
+
+前提：游戏由本启动器以 Overtone 启动且启动器保持打开。发送按键要求启动器与游戏
+权限一致——游戏是管理员启动的，所以启动器也要管理员；菜单底部有「以管理员重启」，
+UAC 点“是”即可。
+
+Overtone 默认把 F7 绑给「Close-up fade」（近距虚化），并且它可能已经全局注册了
+F7；启动器会退回轮询，所以按 F7 可能同时切换虚化。到 Overtone 覆盖层
+（Home）→ Settings → Keys 把 Close-up fade 改成别的键即可。
+
 ### ReShade 滤镜（三种模式通用）
 
 启动前把 shader/texture 搜索路径与选中的预设写进当前模式的 `ReShade.ini`：

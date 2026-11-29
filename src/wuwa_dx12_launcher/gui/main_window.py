@@ -610,6 +610,10 @@ class MainWindow(ctk.CTk):
         self.status_label.configure(
             text=f"{target} 已启动（PID {pid}）" if pid else f"{target} 已启动"
         )
+        if mode_key == "overtone":
+            self.after(150, self.app.enable_key_menu_if_overtone)
+        else:
+            self.app.disable_key_menu()
         self.refresh()
 
     def on_restore_baseline(self) -> None:

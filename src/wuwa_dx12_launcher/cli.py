@@ -318,6 +318,7 @@ def _run_gui(app: Application, argv: list[str] | None = None) -> int:
         startup_log.log_exception(exc, "GUI 启动前置检查失败")
         raise
 
+    app.app_mutex = instance
     try:
         app.run_gui()
         return 0
