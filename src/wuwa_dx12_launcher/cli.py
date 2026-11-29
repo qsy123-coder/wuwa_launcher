@@ -70,6 +70,21 @@ def build_parser() -> argparse.ArgumentParser:
         help="停用 Mod：加 DISABLED_ 前缀并移出 profile（可重复）",
     )
     parser.add_argument(
+        "--mods-import",
+        action="store_true",
+        help="启动/重启 Timbre，把新装 Mod 导入 Overtone 库并等待 intake 完成",
+    )
+    parser.add_argument(
+        "--timbre-exe",
+        type=Path,
+        help="Timbre 可执行文件路径（默认自动查找 F:\\Timbre\\timbre.exe 等）",
+    )
+    parser.add_argument(
+        "--restart-timbre",
+        action="store_true",
+        help="Timbre 已在运行时先关闭再重启（它只在启动时做 intake）",
+    )
+    parser.add_argument(
         "--reshade",
         action="store_true",
         help="启动时启用 ReShade 滤镜（shader 搜索路径 + 预设）",
@@ -162,6 +177,8 @@ def _apply_overrides(app: Application, args: argparse.Namespace) -> None:
         app.config.overtone_library = str(args.overtone_library)
     if getattr(args, "no_mod_sync", False):
         app.config.overtone_sync_mods = False
+    if getattr(args, "timbre_exe", None):
+        app.config.timbre_exe = str(args.timbre_exe)
     if getattr(args, "reshade", False):
         app.config.reshade_enabled = True
     if getattr(args, "no_reshade", False):
@@ -195,6 +212,7 @@ def _command_name(args: argparse.Namespace) -> str:
         "filters",
         "mods",
         "mods_sync",
+        "mods_import",
         "mod_enable",
         "mod_disable",
     ):
@@ -415,7 +433,13 @@ def _dispatch(
         _json_print(report)
         return 0
 
-    if args.mods or args.mods_sync or args.mod_enable or args.mod_disable:
+    if (
+        args.mods
+        or args.mods_sync
+        or args.mods_import
+        or args.mod_enable
+        or args.mod_disable
+    ):
         from .core.overtone_mods import OvertoneModLibrary
 
         wwmi_dir = app.config.wwmi_dir
@@ -459,6 +483,12 @@ def _dispatch(
                 output["sync"] = library.sync_from_prefix().to_dict()
             except AppError as exc:
                 output["sync"] = {"error": str(exc), "code": exc.code}
+        if args.mods_import:
+            from .core.overtone_import import run_intake
+
+            output["intake"] = run_intake(
+                app.config, restart=bool(args.restart_timbre)
+            ).to_dict()
         if args.mods:
             output["status"] = library.status()
         _json_print(output)

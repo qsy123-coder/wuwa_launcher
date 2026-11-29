@@ -102,11 +102,12 @@ class ModsWindow(ctk.CTkToplevel):
 
         actions = ctk.CTkFrame(self, fg_color="transparent")
         actions.grid(row=4, column=0, padx=16, pady=(2, 4), sticky="ew")
-        for index in range(5):
+        for index in range(6):
             actions.grid_columnconfigure(index, weight=1)
         self.buttons: list[ctk.CTkButton] = []
         specs = [
             ("刷新", self.refresh),
+            ("Timbre 导入", self.on_import),
             ("从文件夹同步（JASM）", self.on_sync),
             ("全部启用", lambda: self.on_apply_all(True)),
             ("全部停用", lambda: self.on_apply_all(False)),
@@ -125,6 +126,7 @@ class ModsWindow(ctk.CTkToplevel):
             )
             button.grid(row=0, column=index, padx=3, sticky="ew")
             self.buttons.append(button)
+        self.import_button = self.buttons[1]
 
         self.sync_before_launch = ctk.BooleanVar(
             value=bool(getattr(self.app.config, "overtone_sync_mods", True))
@@ -234,6 +236,14 @@ class ModsWindow(ctk.CTkToplevel):
             self.banner.configure(text=str(status["error"]), text_color="#f87171")
             return
         self._mods = list(status.get("mods") or [])
+        undescribed = [mod for mod in self._mods if not mod.get("converted")]
+        self.import_button.configure(
+            text=(
+                f"Timbre 导入（{len(undescribed)}）"
+                if undescribed
+                else "Timbre 导入"
+            )
+        )
         if not self._mods:
             ctk.CTkLabel(
                 self.list_frame,
@@ -377,6 +387,37 @@ class ModsWindow(ctk.CTkToplevel):
             self.app.save_config()
         except Exception as exc:
             self._log.warning("保存 Mod 同步设置失败: %s", exc)
+
+    def on_import(self) -> None:
+        if self._busy or self._library is None:
+            return
+        from ..core.overtone_import import run_intake, timbre_running
+
+        running = timbre_running()
+        if running and not messagebox.askyesno(
+            "重启 Timbre 导入",
+            "Timbre 正在运行，但它只在启动时做 intake。\n\n"
+            "现在关闭并重启 Timbre，把新装的 Mod 导入 Overtone 库吗？",
+            parent=self,
+        ):
+            return
+        self._set_busy(True, "正在启动 Timbre 导入（可能需要 10–60 秒）...")
+        self._thread(
+            lambda: run_intake(self.app.config, restart=running),
+            self._import_done,
+            self._action_failed,
+        )
+
+    def _import_done(self, report) -> None:
+        self._set_busy(False)
+        text = report.summary()
+        if not report.error:
+            text += "。到 Overtone Home 点 Read the library again，或重进游戏。"
+        self.banner.configure(
+            text=text,
+            text_color="#f87171" if report.error else "#4ade80",
+        )
+        self.refresh()
 
     def on_open_library(self) -> None:
         root = self._library.root if self._library is not None else None

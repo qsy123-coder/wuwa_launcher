@@ -115,6 +115,11 @@ Overtone 完全看不到——这就是“JASM 开关对 Overtone 无效”的�
   启动器关闭时，改动会在下次用启动器进 Overtone 时同步；
 - 「Mod 管理」窗口里拨动开关，会同时改文件夹名和 profile；
 - JASM / XXMI 自己改完文件夹后，也可点「从文件夹同步」按文件夹状态覆盖 profile；
+- JASM / XXMI 新装的 Mod 只是源文件；Overtone 的库需要 **Timbre 的 intake** 生成
+  `overtone.mod.toml` 描述。点「Timbre 导入」（Timbre 在运行时先确认重启）会启动
+  Timbre、等待 `intake ... took` 完成并重新统计；之后在 Overtone Home 点
+  **Read the library again**，或重进游戏。RabbitFX / 隐藏 UID 这类没有可描述网格的
+  前置会被标 `nothing describes it`，Overtone 永远不列，两边 Mod 数量不会相等；
 - 写 profile 前会备份到 `<库>\.overtone\backups`，并递增 `serial`；Overtone
   检测到文件变化会热重载（游戏内无需重启）。
 
@@ -132,6 +137,8 @@ JASM 的 **F7 游戏内菜单**（`JASM_Menu.ini` + `JASM_Menu/`）是 3DMigoto 
 ```powershell
 wuwa-dx12-launcher --mods                 # 列出 Mod / 文件夹状态 / Overtone 激活状态
 wuwa-dx12-launcher --mods-sync            # 按文件夹前缀同步 profile（JASM 改完后用）
+wuwa-dx12-launcher --mods-import          # 启动 Timbre，导入新 Mod 的描述并等待完成
+wuwa-dx12-launcher --mods-import --restart-timbre  # Timbre 已在运行时先关再开
 wuwa-dx12-launcher --mod-disable "名字"    # 加 DISABLED_ 前缀并移出 profile
 wuwa-dx12-launcher --mod-enable "名字"     # 去前缀并写回 profile
 wuwa-dx12-launcher --no-mod-sync          # 本次启动不自动同步

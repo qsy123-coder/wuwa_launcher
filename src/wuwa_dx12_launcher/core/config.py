@@ -111,6 +111,9 @@ class AppConfig:
     # selected；启动前按文件夹前缀同步 profile，JASM/XXMI 的开关才生效。
     overtone_library: str = ""
     overtone_sync_mods: bool = True
+    # Timbre 可执行文件；Overtone 的库描述（overtone.mod.toml）由 Timbre 的
+    # intake 生成，JASM/XXMI 只复制文件。留空时自动查找常见安装位置。
+    timbre_exe: str = ""
     # ReShade 滤镜：启动前把 shader/texture 搜索路径与预设写进对应模式的
     # ReShade.ini。Overtone 模式按 <base>.reshade.dll 约定把 ReShade 链在
     # 宿主后面（实验特性，默认开，关掉则 Overtone 不带滤镜）。

@@ -82,6 +82,28 @@ Overtone 默认把 `FadeKey` 绑到 F7，并在启动时全局注册，启动器
 - 按 F7 可能同时切换 Overtone 的近距虚化，到 Overtone 覆盖层 Settings → Keys
   改掉 Close-up fade 即可。
 
+## JASM 安装后同步到 Overtone 库（Timbre intake）
+
+现象：JASM 浮窗装完新 Mod，Overtone Home/Wardrobe 不立刻出现；两边 Mod 数量不同。
+
+原因（实机日志确认）：
+
+- JASM/XXMI 只把 Mod 文件夹复制进 `F:\XXMI\WWMI\Mods`，**不会**运行 Overtone 的
+  导入器；
+- Overtone 只显示 Timbre **描述**过的 Mod（转换后的 `overtone.mod.toml`）；Timbre
+  只在启动时做 intake（日志 `intake taking in ...` / `took 11 drops in: 3 described`）；
+- RabbitFX、隐藏 UID 这类没有可描述网格的前置会被 Timbre 标
+  `nothing describes it`，Overtone 永远不列，所以两边数量不会相等。
+
+新增 `core/overtone_import.py` 和「Timbre 导入」按钮：
+
+- 扫描库里没有 `overtone.mod.toml` 的 Mod 根目录；
+- 启动 Timbre（已运行则先确认重启，因为它只在启动时 intake），最小化窗口；
+- 等待新的 `intake ... took` 行，最多 120 秒，重新统计库内描述数；
+- GUI 在 Mod 管理窗口显示未入库数量并给出导入结果；CLI：
+  `--mods-import [--restart-timbre] [--timbre-exe 路径]`；
+- 导入后到 Overtone Home 点 **Read the library again**，或重进游戏。
+
 ## 原生控件面板入口
 
 Overtone 的 Home 覆盖层自带每个 Mod 的 controls 面板（`dxgi.dll` 字符串：
@@ -131,7 +153,8 @@ GBK 控制台遇到韩文/特殊字符时自动退回 ASCII JSON，不再因编�
 
 ## 验证
 
-- 全量测试 201 项通过（新增 `tests/test_overtone_mods.py` 22 项：profile 解析、
+- 全量测试 207 项通过（新增 `tests/test_overtone_import.py` 6 项：未描述 Mod 扫描、
+  Timbre 路径查找、导入报告；`tests/test_overtone_mods.py` 22 项：profile 解析、
   前缀同步、CJK/引号往返、批量开关、重命名冲突、写失败回滚、库发现、文件夹监视；
   `tests/test_overtone_options.py` 14 项：按键映射、option 解析、激活 Mod 筛选、
   发送事件批次与权限/窗口错误；`tests/test_overtone.py` 新增 3 项：settings.ini
