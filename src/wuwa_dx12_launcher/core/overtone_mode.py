@@ -31,8 +31,10 @@ payload under ``%APPDATA%\\Overtone\\payload``).
 
 from __future__ import annotations
 
+import json
 import os
 import re
+import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -65,6 +67,88 @@ OVERTONE_FILES: dict[str, tuple[str, str]] = {
 OVERTONE_DEPLOYED = {src: dst for src, (dst, _) in OVERTONE_FILES.items()}
 OVERTONE_PINS = {src: digest for src, (_, digest) in OVERTONE_FILES.items()}
 OVERTONE_VERSION = "26.1114.0"
+
+# Overtone writes every Settings change back into this file (the overlay's
+# "Save" says so), so its hash is allowed to drift while the three DLLs stay
+# pinned.  FadeKey defaults to F7, the key the launcher's own F7 mod menu
+# needs; Overtone registers it globally, which blocks RegisterHotKey here.
+SETTINGS_FILE = "overtone.settings.json"
+FADE_KEY = "FadeKey"
+FADE_KEY_REPLACEMENT = "Shift+F7"
+
+
+def _settings_value(item: object) -> str:
+    if not isinstance(item, dict):
+        return ""
+    value = item.get("value", item.get("default", ""))
+    return str(value).strip()
+
+
+def settings_valid(path: Path | str) -> bool:
+    """A deployed settings file the Overtone runtime can parse."""
+    target = Path(path)
+    try:
+        data = json.loads(target.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError, UnicodeDecodeError):
+        return False
+    return (
+        isinstance(data, dict)
+        and isinstance(data.get("settings"), list)
+        and isinstance(data.get("version"), int)
+    )
+
+
+def ensure_fade_key_free(
+    path: Path | str,
+    replacement: str = FADE_KEY_REPLACEMENT,
+) -> tuple[str, str]:
+    """Move Overtone's Close-up fade off F7 so the F7 menu can register.
+
+    Returns ``(old, new)``.  A user who already chose another key is left
+    alone; only the stock/``F7`` value is rewritten.  The file keeps every
+    other setting and its schema untouched.
+    """
+    target = Path(path)
+    try:
+        data = json.loads(target.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError, UnicodeDecodeError):
+        return ("", "")
+    settings = data.get("settings")
+    if not isinstance(settings, list):
+        return ("", "")
+    for item in settings:
+        if not isinstance(item, dict) or item.get("key") != FADE_KEY:
+            continue
+        current = _settings_value(item)
+        if current.lower() not in {"f7", "vk_f7"}:
+            return (current, current)
+        if "value" in item:
+            item["value"] = replacement
+        item["default"] = replacement
+        payload = json.dumps(data, ensure_ascii=False, indent=2)
+        handle = tempfile.NamedTemporaryFile(
+            "w",
+            encoding="utf-8",
+            dir=str(target.parent),
+            prefix=f".{target.name}-",
+            suffix=".tmp",
+            delete=False,
+        )
+        temp_path = Path(handle.name)
+        try:
+            with handle:
+                handle.write(payload)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temp_path, target)
+        finally:
+            if temp_path.exists():
+                try:
+                    temp_path.unlink()
+                except OSError:
+                    pass
+        return (current, replacement)
+    return ("", "")
 
 # Files Overtone owns inside Win64; they must not be treated as a DX11 proxy.
 OVERTONE_WIN64_FILES = tuple(OVERTONE_DEPLOYED.values())
@@ -306,6 +390,12 @@ class OvertoneLauncher:
             if not path.is_file():
                 problems.append(f"缺失：{path}")
                 continue
+            if name == SETTINGS_FILE:
+                # Overtone saves the Settings page into this file; its hash is
+                # expected to drift (FadeKey is moved off F7 on purpose).
+                if not settings_valid(path):
+                    problems.append(f"设置文件不是有效的 Overtone JSON：{path}")
+                continue
             expected = pins.get(name)
             if expected and sha256_file(path).lower() != expected.lower():
                 problems.append(f"哈希不一致：{path}")
@@ -354,6 +444,21 @@ class OvertoneLauncher:
                 f"游戏正在运行（{process_name}）",
                 hint="关闭游戏后再启动",
             )
+
+        # Overtone registers its configurable keys globally; the stock F7 is
+        # Close-up fade and would fight the launcher's F7 mod menu.  Move only
+        # the stock value, leave a user-chosen key alone.
+        fade: dict[str, str] | None = None
+        try:
+            old, new = ensure_fade_key_free(Path(self.game.win64) / SETTINGS_FILE)
+            if old or new:
+                fade = {"from": old, "to": new}
+                if old != new and on_status:
+                    on_status(
+                        f"Overtone Close-up fade：{old or 'F7'} → {new}，F7 留给按键菜单"
+                    )
+        except Exception as exc:
+            fade = {"error": str(exc)}
 
         problems = self.verify()
         if problems:
@@ -524,5 +629,6 @@ class OvertoneLauncher:
             "overtone_log": str(self.log_path) if self.log_path else "",
             "log_line": run["line"] if run else "",
             "mods": mod_sync,
+            "fade_key": fade,
         }
         return payload

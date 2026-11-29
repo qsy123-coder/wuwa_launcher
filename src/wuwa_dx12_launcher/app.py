@@ -324,21 +324,49 @@ class Application:
         except Exception as exc:
             startup_log.log(f"app: 启动前冲突清理失败: {exc}", "WARNING")
 
+    def _deployed_win64(self) -> Path | None:
+        if not self.config.game_root:
+            return None
+        try:
+            root = normalize_game_path(self.config.game_root)
+            if root is None:
+                return None
+            return Path(build_game_paths(root).win64)
+        except Exception:
+            return None
+
     def overtone_deployed(self) -> bool:
         """True when Win64's dxgi.dll is the pinned Overtone host."""
-        if not self.config.game_root:
+        win64 = self._deployed_win64()
+        if win64 is None:
             return False
         try:
             from .core.overtone_mode import is_overtone_dxgi
 
-            root = normalize_game_path(self.config.game_root)
-            if root is None:
-                return False
-            return is_overtone_dxgi(
-                Path(build_game_paths(root).win64) / "dxgi.dll"
-            )
+            return is_overtone_dxgi(win64 / "dxgi.dll")
         except Exception:
             return False
+
+    def _free_overtone_f7(self) -> None:
+        """Move Overtone's Close-up fade off F7 in the deployed settings.
+
+        Done as soon as the launcher sees Overtone deployed, not only at the
+        next launch, so a user who rebinds it in Overtone's overlay and saves
+        still gets a clean F7 on the following game start.
+        """
+        win64 = self._deployed_win64()
+        if win64 is None:
+            return
+        try:
+            from .core.overtone_mode import SETTINGS_FILE, ensure_fade_key_free
+
+            old, new = ensure_fade_key_free(win64 / SETTINGS_FILE)
+            if old != new:
+                startup_log.log(
+                    f"app: Overtone FadeKey {old or 'F7'} → {new}（F7 留给按键菜单）"
+                )
+        except Exception as exc:
+            startup_log.log(f"app: 调整 Overtone FadeKey 失败: {exc}", "WARNING")
 
     def enable_key_menu(self) -> None:
         """Start the F7 menu hotkey (only meaningful in Overtone mode)."""
@@ -360,6 +388,7 @@ class Application:
 
     def enable_key_menu_if_overtone(self) -> None:
         if self.overtone_deployed():
+            self._free_overtone_f7()
             self.enable_key_menu()
         else:
             self.disable_key_menu()

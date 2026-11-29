@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -9,11 +10,14 @@ from wuwa_dx12_launcher.core.errors import AppError
 from wuwa_dx12_launcher.core.mode_assets import ModeAssetStore
 from wuwa_dx12_launcher.core.overtone_mode import (
     OVERTONE_FILES,
+    SETTINGS_FILE,
     OvertoneLauncher,
     build_overtone_args,
     detect_installed_tier,
+    ensure_fade_key_free,
     find_payload_dir,
     parse_run_line,
+    settings_valid,
     verify_payload,
 )
 from wuwa_dx12_launcher.core.paths import build_game_paths
@@ -135,6 +139,99 @@ class OvertonePayloadTests(unittest.TestCase):
             launcher = OvertoneLauncher(AppConfig(), game)
             problems = launcher.verify()
             self.assertEqual(len(problems), 4)
+
+
+def write_settings(path: Path, fade: str = "F7", with_value: bool = False) -> None:
+    entry = {"key": "FadeKey", "kind": "key", "default": fade}
+    if with_value:
+        entry["value"] = fade
+    path.write_text(
+        json.dumps(
+            {
+                "version": 2,
+                "groups": [{"name": "Keys", "developer": False}],
+                "settings": [
+                    {"key": "OverlayKey", "kind": "key", "default": "Home"},
+                    entry,
+                    {"key": "ReloadKey", "kind": "key", "default": "F10"},
+                ],
+            },
+            ensure_ascii=False,
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+
+
+class FadeKeyTests(unittest.TestCase):
+    def test_stock_f7_is_moved(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "overtone.settings.json"
+            write_settings(path, "F7")
+            old, new = ensure_fade_key_free(path)
+            self.assertEqual((old, new), ("F7", "Shift+F7"))
+            data = json.loads(path.read_text(encoding="utf-8"))
+            fade = [item for item in data["settings"] if item["key"] == "FadeKey"][0]
+            self.assertEqual(fade["default"], "Shift+F7")
+            self.assertTrue(settings_valid(path))
+            # A saved user value moves too, but a custom key is left alone.
+            write_settings(path, "F7", with_value=True)
+            ensure_fade_key_free(path)
+            data = json.loads(path.read_text(encoding="utf-8"))
+            fade = [item for item in data["settings"] if item["key"] == "FadeKey"][0]
+            self.assertEqual(fade["value"], "Shift+F7")
+
+    def test_custom_key_is_kept(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "overtone.settings.json"
+            write_settings(path, "F8")
+            before = path.read_text(encoding="utf-8")
+            old, new = ensure_fade_key_free(path)
+            self.assertEqual((old, new), ("F8", "F8"))
+            self.assertEqual(path.read_text(encoding="utf-8"), before)
+
+    def test_garbage_is_not_valid(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "overtone.settings.json"
+            path.write_text("not json", encoding="utf-8")
+            self.assertFalse(settings_valid(path))
+            self.assertEqual(ensure_fade_key_free(path), ("", ""))
+
+    def test_plan_keeps_saved_settings_and_allows_drift(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            root = make_game(base)
+            payload = make_payload(base)
+            game = build_game_paths(root)
+            store = ModeAssetStore(
+                base / "appdata",
+                game,
+                base / "wwmi",
+                require_legacy_proxy=False,
+                overtone_payload=payload,
+                overtone_allow_drift=True,
+            )
+            store.ensure_overtone()
+            store.install_plan(store.overtone_plan())
+
+            settings = game.win64 / "overtone.settings.json"
+            write_settings(settings, "F7")
+            self.assertEqual(ensure_fade_key_free(settings)[1], "Shift+F7")
+            saved = settings.read_text(encoding="utf-8")
+
+            # A later switch must not reset the saved settings file...
+            store.install_plan(store.overtone_plan())
+            self.assertEqual(settings.read_text(encoding="utf-8"), saved)
+            # ...and its drift must not fail the plan or the deployed check.
+            self.assertEqual(store.verify_plan(store.overtone_plan()), [])
+            # The dummy payload DLLs cannot match the real pins, but the
+            # settings file must not be reported as a problem.
+            self.assertFalse(
+                any(
+                    SETTINGS_FILE in problem
+                    for problem in store.overtone_deployed_problems()
+                )
+            )
 
 
 if __name__ == "__main__":

@@ -135,7 +135,7 @@ class KeyMenuWindow(ctk.CTkToplevel):
             self.admin_button.grid(row=0, column=0, sticky="ew", padx=2, pady=2)
         ctk.CTkLabel(
             footer,
-            text="按键由 Overtone 自己处理；F7 若同时切换了近距虚化，可在 Overtone 覆盖层把 Close-up fade 改成别的键。",
+            text="按键由 Overtone 自己处理。启动器会把 Overtone 的 Close-up fade 改到 Shift+F7；当前这一局若仍占着 F7，到 Overtone 覆盖层 Settings → Keys 改一下或重进游戏。",
             font=ctk.CTkFont(size=10),
             text_color="#6b7f92",
             anchor="w",
