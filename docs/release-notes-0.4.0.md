@@ -42,45 +42,21 @@ Overtone 完全不变；JASM（Just Another Skin Manager）里关掉的 Mod 在 
 - 新增 `overtone_library` / `overtone_sync_mods` 配置项（后者同时控制启动前同步
   与运行期监视，默认开）。
 
-## 新增：Overtone 的 F7 按键菜单
+## 按键菜单改为 Overtone 原生 Home，F7 恢复为近距虚化
 
-JASM 的 F7 菜单靠 3DMigoto 的 `JASM_Menu.ini` + 自定义 shader 绘制，Overtone 不
-加载 3DMigoto，所以它在 Overtone 下不存在。新增启动器侧 F7：
+外部 F7 菜单（`core/overtone_options.py` + `gui/key_menu.py`）保留代码，但默认关闭：
 
-- `core/overtone_options.py` 读取每个已转换 Mod 的 `overtone.mod.toml` 里
-  `[option.<name>]`（`key`、`choices`、`default`、`on.show`），并把 3DMigoto 按键
-  写法（`F7`、`[`、`'`、`Up`、`Numpad4`、`Alt+R`、`VK_1`）映射为 Windows VK；
-- `gui/key_menu.py` 是一个置顶小窗：F7 开/关，按 Mod 分组列出选项，点击用
-  `SendInput` 把原按键发给游戏，由 Overtone 自己切换；
-- 只列出 `[drawn]` 里激活且文件夹未停用的 Mod；没有 `key` 的选项显示“无按键”；
-- 只在 `Win64\dxgi.dll` 是 Overtone 时启用热键，DX11 下 F7 仍留给 JASM；
-- 发送前把游戏切到前台，发完把焦点还给菜单；启动器非管理员时菜单提示
-  「以管理员重启」（UIPI 会挡下跨权限 SendInput）；
-- Overtone 可能已注册 F7（默认 Close-up fade），`RegisterHotKey` 失败时退回
-  `GetAsyncKeyState` 轮询，并只在游戏/启动器/菜单前台时响应。
+- 配置 `overtone_key_menu` 默认 `false`，启动器不再注册 F7、不再改
+  `%APPDATA%\Overtone\settings.ini` 的 `FadeKey`；
+- `[Runtime.wuwa]` 恢复为 `FadeKey=F7`，F7 就是 Overtone 的 Close-up fade；
+- 切换/启动 Overtone 不再触碰这个键；旧版自动改成 `Shift+F7` 的机器，本次已恢复；
+- 菜单直接用 **Home → Wardrobe（Ctrl+1）→ 选中 Mod → → Show its controls**，
+  原生、约 1 帧；主界面「Overtone 菜单」按钮只弹出操作提示；
+- 需要旧的外部窗口时，把 `overtone_key_menu` 设为 `true`（仍会与 JASM 浮窗/
+  Overtone 抢 F7 注册）。
 
-### F7 与 Overtone 的 Close-up fade 冲突
-
-Overtone 默认把 `FadeKey` 绑到 F7，并在启动时全局注册，启动器的 `RegisterHotKey`
-会拿到 1409（已注册）。运行时的设置在
-`%APPDATA%\Overtone\settings.ini` 的 `[Runtime.wuwa]` 段（`NoProximityFade=1`
-就是运行时自己写进去的）；`Win64\overtone.settings.json` 只是 schema/默认值表，
-运行时并不读它（实机日志 `settings: every one default` 证实）。
-
-- `overtone_mode.ensure_fade_key_free()` 直接改 `settings.ini`：只把
-  `[Runtime.wuwa]` 里仍是 `F7`/`VK_F7` 的 `FadeKey` 改为 **Shift+F7**；
-  用户自定义的键不动，其他键、段和文件 CRLF 原样保留；
-- 启动器一看到 `Win64\dxgi.dll` 是 Overtone 就执行（不等启动游戏），Overtone
-  每次启动前再确认一次；
-- 已在运行的这局仍持有旧注册，重进游戏或在 Overtone 覆盖层 Settings → Keys
-  手动改一次即可；之后 F7 只开菜单。
-
-已知边界：
-
-- 没有绑定按键的选项无法从外部触发（Overtone 没暴露变量写入接口）；
-- 当前选项值不可读，菜单显示的是“按什么键切换什么”，效果在游戏内看；
-- 按 F7 可能同时切换 Overtone 的近距虚化，到 Overtone 覆盖层 Settings → Keys
-  改掉 Close-up fade 即可。
+外部菜单的历史说明：它读取 `[option]`、用 `SendInput` 重放原按键、需要管理员、
+独占全屏会被盖住。现在只作为可选 fallback。
 
 ## JASM 安装后同步到 Overtone 库（Timbre intake）
 
@@ -108,11 +84,9 @@ Overtone 默认把 `FadeKey` 绑到 F7，并在启动时全局注册，启动器
 
 Overtone 的 Home 覆盖层自带每个 Mod 的 controls 面板（`dxgi.dll` 字符串：
 `Show its controls (Right)`、`switch/slider/look`、`Next key/Back key`、`Key: …`），
-游戏内 D3D12 绘制，点击约 1 帧生效。启动器 F7 菜单新增绿色按钮
-「打开 Overtone 原生覆盖层」：发送 `Home` 后自动收起外部菜单，进入
-Wardrobe（Ctrl+1）→ 选中 Mod → → 展开 `Show its controls`。
-
-外部 F7 菜单保留为备用；原生面板是延迟最低的路径，不需要自建覆盖层 DLL。
+游戏内 D3D12 绘制，点击约 1 帧生效。启动器主界面「Overtone 菜单」按钮只给出
+操作提示；游戏内直接 Home → Wardrobe（Ctrl+1）→ 选中 Mod → → 展开
+`Show its controls`。F7 保持为近距虚化，外部 F7 菜单默认关闭。
 
 ## 关于 JASM 的两套“浮窗”
 

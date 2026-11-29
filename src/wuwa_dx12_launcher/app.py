@@ -347,26 +347,6 @@ class Application:
         except Exception:
             return False
 
-    def _free_overtone_f7(self) -> None:
-        """Move Overtone's Close-up fade off F7 in the deployed settings.
-
-        Done as soon as the launcher sees Overtone deployed, not only at the
-        next launch, so a user who rebinds it in Overtone's overlay and saves
-        still gets a clean F7 on the following game start.
-        """
-        if self._deployed_win64() is None:
-            return
-        try:
-            from .core.overtone_mode import ensure_fade_key_free
-
-            old, new = ensure_fade_key_free()
-            if old != new:
-                startup_log.log(
-                    f"app: Overtone FadeKey {old or 'F7'} → {new}（F7 留给按键菜单）"
-                )
-        except Exception as exc:
-            startup_log.log(f"app: 调整 Overtone FadeKey 失败: {exc}", "WARNING")
-
     def enable_key_menu(self) -> None:
         """Start the F7 menu hotkey (only meaningful in Overtone mode)."""
         if self.gui_window is None:
@@ -386,8 +366,9 @@ class Application:
             startup_log.log(f"app: F7 菜单热键启动失败: {exc}", "WARNING")
 
     def enable_key_menu_if_overtone(self) -> None:
-        if self.overtone_deployed():
-            self._free_overtone_f7()
+        # Default off: the native Home overlay owns the menu, F7 stays the
+        # Close-up fade.  The external F7 window remains opt-in.
+        if bool(getattr(self.config, "overtone_key_menu", False)) and self.overtone_deployed():
             self.enable_key_menu()
         else:
             self.disable_key_menu()

@@ -461,21 +461,6 @@ class OvertoneLauncher:
                 hint="关闭游戏后再启动",
             )
 
-        # Overtone registers its configurable keys globally; the stock F7 is
-        # Close-up fade and would fight the launcher's F7 mod menu.  Move only
-        # the stock value, leave a user-chosen key alone.
-        fade: dict[str, str] | None = None
-        try:
-            old, new = ensure_fade_key_free()
-            if old or new:
-                fade = {"from": old, "to": new}
-                if old != new and on_status:
-                    on_status(
-                        f"Overtone Close-up fade：{old or 'F7'} → {new}，F7 留给按键菜单"
-                    )
-        except Exception as exc:
-            fade = {"error": str(exc)}
-
         problems = self.verify()
         if problems:
             raise AppError(
@@ -645,6 +630,5 @@ class OvertoneLauncher:
             "overtone_log": str(self.log_path) if self.log_path else "",
             "log_line": run["line"] if run else "",
             "mods": mod_sync,
-            "fade_key": fade,
         }
         return payload
