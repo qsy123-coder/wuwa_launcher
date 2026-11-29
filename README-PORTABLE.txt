@@ -1,4 +1,4 @@
-﻿鸣潮 Mod 一键启动器（便携版）v0.4.2
+﻿鸣潮 Mod 一键启动器（便携版）v0.4.3
 
 1. 双击 WuWaLauncher-Standard.exe（推荐，标准用户版）；
    也可以双击 WuWaLauncher.exe（带管理员清单的版本）。
@@ -13,7 +13,8 @@
 - 手动选择目录时，选 XXMI 根目录（如 C:\XXMI）或 WWMI 目录都可以；
   启动器会检查 d3dx.ini 与 Core\WWMI，并自动把 XXMI Launcher.exe 对齐到同一套。
 - 没检测到 Mod 也可以启动游戏，主界面会显示黄色提示。
-- Overtone 模式自带 Timbre：新装的 Mod 首次启动会自动导入（约 10–60 秒），Home 直接可见。
+- Overtone 模式自带 Timbre：新装的 Mod 首次启动会自动导入（约 10–60 秒），不弹管理器窗口，Home 直接可见。
+- DX11 启动会保留 XXMI 的自定义注入库（Extra Libraries），不会清空。
 - 启动失败时点“一键修复”；仍然不行就点“导出诊断”。
 - 启动后等待 8 秒确认游戏没有自己退出；中途退出会报 E021 并自动改用
   内置 XXMI / 通用 DLSS5 运行时再准备，不会再误报“已启动”。

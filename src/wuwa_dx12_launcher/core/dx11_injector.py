@@ -171,6 +171,14 @@ class Dx11Launcher:
                 hint="先用 XXMI Launcher 正常启动一次",
                 detail=str(exc),
             ) from exc
+        backup = self.xxmi_config.with_name(
+            "XXMI Launcher Config.before-launcher.json"
+        )
+        if not backup.is_file():
+            try:
+                shutil.copy2(self.xxmi_config, backup)
+            except OSError:
+                pass
         importer = (
             data.get("Importers", {}).get("WWMI", {}).get("Importer", {})
             if isinstance(data, dict)
@@ -209,11 +217,42 @@ class Dx11Launcher:
         # Order matters: the proxy must load before ReShade so ReShade hooks
         # on top of it (game -> ReShade -> proxy -> 3DMigoto).  With the proxy
         # outermost, ReShade's Present never reaches HackerSwapChain.
-        libraries: list[str] = []
+        #
+        # Preserve the user's own XXMI "extra libraries" entries.  Rebuilding
+        # this list from just the proxy and ReShade used to erase every custom
+        # injection library on each DX11 launch.  The importer's own d3d11.dll
+        # is the one line XXMI's direct injector rejects; drop only that.
+        raw = importer.get("extra_libraries", "")
+        if isinstance(raw, (list, tuple)):
+            existing = [str(item).strip() for item in raw if str(item).strip()]
+        else:
+            existing = [line.strip() for line in str(raw or "").splitlines() if line.strip()]
         proxy = self._install_swapchain_proxy()
+        keep: list[str] = []
+        for line in existing:
+            try:
+                resolved = Path(line).resolve()
+            except OSError:
+                resolved = Path(line)
+            name = resolved.name.lower()
+            # The importer's main DLL is injected by XXMI itself; any copy in
+            # extra_libraries (including one from an older XXMI tree) makes
+            # Direct Mode fail.
+            if name == "d3d11.dll":
+                continue
+            # ReShade and the swap-chain proxy are launcher-managed; drop every
+            # old copy (another drive/XXMI tree) and re-add the selected ones
+            # below in the required order.
+            if name == "d3d12.dll" and resolved.parent.name.lower() == "reshade":
+                continue
+            if name == "wuwaswapchainproxy.dll":
+                continue
+            keep.append(line)
+        libraries: list[str] = []
         if proxy is not None:
             libraries.append(str(proxy))
         libraries.append(str(self.reshade_dll))
+        libraries.extend(keep)
         try:
             sign_config_values(
                 data,

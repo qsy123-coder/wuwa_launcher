@@ -214,7 +214,20 @@ class BootstrapService:
 
         # XXMI injects the importer's main d3d11.dll itself. Listing it again
         # here makes the direct injector fail with "注入额外库 d3d11.dll 失败".
-        extra = str(wwmi / "reshade" / "d3d12.dll")
+        # Keep any custom libraries the user added to the bundled XXMI; the
+        # selected ReShade d3d12.dll goes first.
+        raw = importer.get("extra_libraries", "")
+        if isinstance(raw, (list, tuple)):
+            existing = [str(item).strip() for item in raw if str(item).strip()]
+        else:
+            existing = [line.strip() for line in str(raw or "").splitlines() if line.strip()]
+        keep = [
+            line
+            for line in existing
+            if Path(line).name.lower()
+            not in {"d3d11.dll", "d3d12.dll", "wuwaswapchainproxy.dll"}
+        ]
+        extra = "\n".join([str(wwmi / "reshade" / "d3d12.dll"), *keep])
         sign_config_values(
             config,
             xxmi_root / "Resources" / "Security",

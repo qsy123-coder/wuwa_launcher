@@ -408,6 +408,7 @@ class ModsWindow(ctk.CTkToplevel):
                 restart=running,
                 bundled=self.app.timbre_bundle,
                 state_path=self.app.paths.base / "overtone-intake.json",
+                close_after=True,
             ),
             self._import_done,
             self._action_failed,

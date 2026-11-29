@@ -491,6 +491,7 @@ def _dispatch(
                 restart=bool(args.restart_timbre),
                 bundled=app.timbre_bundle,
                 state_path=app.paths.base / "overtone-intake.json",
+                close_after=True,
             ).to_dict()
         if args.mods:
             output["status"] = library.status()

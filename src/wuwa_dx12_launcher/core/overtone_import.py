@@ -10,7 +10,7 @@ change until Timbre starts and takes the files in:
     intake  took 11 drops in: 3 described, ...
 
 Timbre has no CLI flag for this in the installed build, so this module starts
-its GUI (minimized) and waits for the new ``intake ... took`` line, optionally
+its GUI hidden and waits for the new ``intake ... took`` line, optionally
 restarting an already running Timbre because intake runs at startup only.
 
 Mods Timbre cannot describe (RabbitFX/UID helpers, no mesh/object description)
@@ -24,6 +24,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -328,22 +329,73 @@ def _log_since(path: Path | None, offset: int) -> str:
         return ""
 
 
+def _hide_timbre_windows(seconds: float = 6.0) -> None:
+    """Hide Timbre's top-level windows while it runs intake.
+
+    The automatic path must look like a normal game launch: no Timbre/Overtone
+    manager window in the taskbar or on screen.  TIMBRE has no CLI flag for a
+    headless intake, so it is started hidden and any window it creates (splash,
+    main window, child process) is hidden for the first few seconds.
+    """
+    try:
+        import ctypes
+        from ctypes import wintypes
+    except Exception:
+        return
+    try:
+        user32 = ctypes.windll.user32
+    except Exception:
+        return
+    enum_proc = ctypes.WINFUNCTYPE(
+        wintypes.BOOL, wintypes.HWND, wintypes.LPARAM
+    )
+
+    def hide_for(pids: set[int]) -> None:
+        if not pids:
+            return
+
+        def callback(hwnd, _lparam):
+            pid = wintypes.DWORD()
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            if pid.value in pids:
+                user32.ShowWindow(hwnd, 0)  # SW_HIDE
+            return True
+
+        callback_ref = enum_proc(callback)
+        user32.EnumWindows(callback_ref, 0)
+
+    deadline = time.monotonic() + max(0.5, float(seconds))
+    while time.monotonic() < deadline:
+        pids = {proc.pid for proc in timbre_processes()}
+        hide_for(pids)
+        time.sleep(0.2)
+
+
 def _start_timbre(exe: Path) -> subprocess.Popen:
     startupinfo = subprocess.STARTUPINFO()
     startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-    startupinfo.wShowWindow = 6  # SW_MINIMIZE
+    startupinfo.wShowWindow = 0  # SW_HIDE
     flags = 0
     if hasattr(subprocess, "DETACHED_PROCESS"):
         flags |= subprocess.DETACHED_PROCESS
     if hasattr(subprocess, "CREATE_NEW_PROCESS_GROUP"):
         flags |= subprocess.CREATE_NEW_PROCESS_GROUP
-    return subprocess.Popen(
+    process = subprocess.Popen(
         [str(exe)],
         cwd=str(exe.parent),
         close_fds=True,
         startupinfo=startupinfo,
         creationflags=flags,
     )
+    # A GUI framework can create its window after Popen returns, and it can
+    # ignore SW_HIDE.  Hide every top-level window owned by timbre.exe in the
+    # background so run_intake's log wait is not delayed.
+    threading.Thread(
+        target=_hide_timbre_windows,
+        name="timbre-hide-windows",
+        daemon=True,
+    ).start()
+    return process
 
 
 def _stop_timbre(wait_seconds: float = 5.0) -> None:
@@ -375,6 +427,13 @@ def _stop_timbre(wait_seconds: float = 5.0) -> None:
         )
     except (OSError, subprocess.SubprocessError):
         pass
+    # Let the force-kill settle so the caller does not report Timbre as
+    # running (and the hidden window thread does not re-hide a dead PID).
+    settle = time.monotonic() + 2.0
+    while time.monotonic() < settle:
+        if not timbre_processes():
+            return
+        time.sleep(0.2)
 
 
 def _converted(library: OvertoneModLibrary) -> list[Path]:
