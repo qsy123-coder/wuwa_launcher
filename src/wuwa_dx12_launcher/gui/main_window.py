@@ -218,6 +218,7 @@ class MainWindow(ctk.CTk):
         actions.grid(row=3, column=0, padx=18, pady=(4, 2), sticky="ew")
         quick = [
             ("Mod 管理", self.on_mods_manager),
+            ("按键菜单", self.on_key_menu),
             ("本地 zip 部署", self.on_deploy_local),
             ("打开日志", self.on_logs),
             ("备份 / 恢复", self.on_backup),
@@ -711,6 +712,15 @@ class MainWindow(ctk.CTk):
         from .mods_window import ModsWindow
 
         ModsWindow(self, self.app)
+
+    def on_key_menu(self) -> None:
+        """Open the F7 mod-option menu without relying on the hotkey."""
+        if not self.app.overtone_deployed():
+            show_warning(self, "按键菜单只在 DX12 Overtone 模式下可用")
+            return
+        self.app.enable_key_menu()
+        if self.app.key_menu is not None:
+            self.app.key_menu.show()
 
     def on_logs(self) -> None:
         self.app.launcher.open_path(self.app.paths.logs)
