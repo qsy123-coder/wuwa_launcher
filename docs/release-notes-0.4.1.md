@@ -29,6 +29,30 @@ Overtone 只在 `%APPDATA%\Overtone\settings.ini` 的 `[Game.wuwa] Library=` 指
 或在有 Timbre 的机器上导入后把整个 Mods 目录（含 `overtone.mod.toml` 和 `.overtone`）
 复制过去。没有描述的 Mod，Overtone 永远不会画。
 
+## JASM 新装 Mod 与 Overtone Home 不同步
+
+诊断（PC212-4-010，22:39）显示：Overtone 运行正常，`穗穗` 已经在画，但 JASM 新装
+的 Mod 不在 Overtone 库里。
+
+原因：启动器高级设置用的是默认的便携路径 `data\XXMI\WWMI`，JASM 自己的
+`ModsFolderPath` 却是 `C:\XXMI\WWMI\Mods`。bootstrap 只把这个旧目录**一次性**
+复制进便携库，之后 JASM 新装/启停都发生在 `C:\XXMI`，Overtone 一直看的是那份
+旧副本。
+
+0.4.1 修正：
+
+- 从 `%LOCALAPPDATA%\JASM\ApplicationData_WuWa\LocalSettings.json` 读取
+  `ModManagerOptions.ModsFolderPath`（兼容嵌套 JSON 字符串）；
+- 启动器打开时、以及启动 Overtone 前，如果当前 Overtone `Library` 正好是启动器的
+  一次性副本，就改成 JASM 的 Mods 目录；Timbre 已配置的其它有效库不覆盖；
+- profile 同步与文件夹监视都改用 JASM 的目录，JASM 新装/启停立即进入 Overtone 库；
+- **描述仍由 Timbre 的 intake 生成**：新 Mod 若没有 `overtone.mod.toml`，
+  Overtone Home 仍不会列出；启动状态会显示 `N 个 Mod / M 个已描述`，
+  M 小于 N 时用「Mod 管理 → Timbre 导入」，或在有 Timbre 的机器导入后把整个
+  Mods（含 `.overtone`）复制过去；
+- 新 Mod 出现后，在 Overtone Home 点 **Read the library again**（或重进游戏）。
+- 诊断包新增 `config/JASM-settings.json`。
+
 ## 诊断包补充
 
 `--diagnose` / 界面「导出诊断」现在会收集：
@@ -62,6 +86,6 @@ Home → Wardrobe（Ctrl+1）→ 选中 Mod → → `Show its controls`；外部
 
 ## 验证
 
-- 全量测试 212 项通过。
+- 全量测试 215 项通过。
 - 0.4.1 包不再含 `payload\XXMI\WWMI\reshade\d3d12.dll`、`payload\dx12\dxgi.dll`。
 - 包里仍有 `payload\overtone\` 四个运行时文件。

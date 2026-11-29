@@ -90,10 +90,20 @@ payload 来源按顺序：设置里的 `overtone_payload` → 便携包 `payload
 版本更新时在 `core/overtone_mode.py` 里改 pin，或打开 `overtone_allow_drift`。
 
 干净机器第一次切到 Overtone 时，启动器会自动写 `%APPDATA%\Overtone\settings.ini`
-（`[Game.wuwa] Library=<本启动器 Mods>`、`Install=<游戏目录>`、`Organize=1`）并在库里
-建空 profile；不会覆盖 Timbre 已经配置好的有效库。Overtone 只画 Timbre **描述过**的
-Mod；如果启动状态显示“0 个已描述”，用「Mod 管理 → Timbre 导入」，或把有 Timbre
-的机器上的整个 `Mods`（含 `overtone.mod.toml` 和 `.overtone`）复制过去。
+（`[Game.wuwa] Library=<库>`、`Install=<游戏目录>`、`Organize=1`）并在库里建空
+profile；不会覆盖 Timbre 已经配置好的有效库。
+
+库目录的选择：如果机器上装了 JASM，优先用
+`%LOCALAPPDATA%\JASM\ApplicationData_WuWa\LocalSettings.json` 里的
+`ModManagerOptions.ModsFolderPath`（通常 `C:\XXMI\WWMI\Mods`），而不是启动器
+高级设置里默认的便携 `data\XXMI\WWMI\Mods`。bootstrap 只把旧目录一次性复制进
+便携库；JASM 之后的新装/启停都在它自己的目录里，所以 Overtone 必须直接看那里。
+启动器和启动 Overtone 前都会做这个切换。
+
+Overtone 只画 Timbre **描述过**的 Mod（`overtone.mod.toml`）。启动状态会显示
+“N 个 Mod / M 个已描述”；M 小于 N 时用「Mod 管理 → Timbre 导入」，或在有 Timbre
+的机器导入后把整个 `Mods`（含 `overtone.mod.toml` 和 `.overtone`）复制过去。新
+Mod 入库后，在 Overtone Home 点 **Read the library again**，或重进游戏。
 
 ```powershell
 # 只切换文件（不启动）

@@ -347,6 +347,43 @@ class Application:
         except Exception:
             return False
 
+    def sync_overtone_library_on_start(self) -> None:
+        """Point Overtone at JASM's own Mods folder as soon as the UI opens.
+
+        The portable launcher's default WWMI tree is ``data/XXMI`` and the
+        bootstrap only copies JASM's mods once.  JASM keeps installing and
+        toggling in its configured ``ModsFolderPath`` (often ``C:/XXMI/WWMI``),
+        so Overtone must watch that folder instead of the stale copy.
+        """
+        if self._deployed_win64() is None or not self.overtone_deployed():
+            return
+        wwmi_dir = self.config.wwmi_dir or ""
+        wwmi_mods = Path(wwmi_dir) / "Mods" if wwmi_dir else None
+        try:
+            from .core.overtone_import import jasm_mods_dir
+            from .core.overtone_mode import ensure_overtone_library
+            from .core.overtone_mods import iter_mod_roots
+
+            candidate = jasm_mods_dir()
+            if candidate is not None and not iter_mod_roots(candidate):
+                candidate = None
+            preferred = candidate or wwmi_mods
+            if preferred is None:
+                return
+            info = ensure_overtone_library(
+                preferred,
+                Path(self.config.game_root),
+                managed_mods=wwmi_mods,
+            )
+            startup_log.log(
+                f"app: Overtone 库={info.get('library')} "
+                f"total={info.get('total')} described={info.get('described')}"
+            )
+            if candidate is not None:
+                startup_log.log(f"app: Overtone 使用 JASM 的 Mods：{candidate}")
+        except Exception as exc:
+            startup_log.log(f"app: Overtone 库初始化失败: {exc}", "WARNING")
+
     def enable_key_menu(self) -> None:
         """Start the F7 menu hotkey (only meaningful in Overtone mode)."""
         if self.gui_window is None:
@@ -400,6 +437,7 @@ class Application:
         # deployed dxgi.dll hash keeps F7 free for JASM's own 3DMigoto menu in
         # DX11 mode.
         window.after(600, self.enable_key_menu_if_overtone)
+        window.after(700, self.sync_overtone_library_on_start)
 
         # JASM's desktop overlay only renames mod folders; Overtone reloads its
         # profile on F10.  Watch the library while the launcher window is open

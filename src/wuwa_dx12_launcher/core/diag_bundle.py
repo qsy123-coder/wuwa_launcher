@@ -871,6 +871,14 @@ def build_diagnostics(
         config_entries.append(
             (Path(appdata) / "Overtone" / "settings.ini", "Overtone-settings.ini")
         )
+    local_appdata = os.environ.get("LOCALAPPDATA")
+    if local_appdata:
+        config_entries.append(
+            (
+                Path(local_appdata) / "JASM" / "ApplicationData_WuWa" / "LocalSettings.json",
+                "JASM-settings.json",
+            )
+        )
     wwmi_dir = _attr(_attr(app, "config", None), "wwmi_dir", "") or ""
     if wwmi_dir:
         mods = Path(wwmi_dir) / "Mods"

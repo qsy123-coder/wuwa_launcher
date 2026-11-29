@@ -218,17 +218,32 @@ def _ini_set(lines: list[str], section: str, key: str, value: str) -> bool:
     return True
 
 
+def _same_path(left: Path, right: Path) -> bool:
+    try:
+        return os.path.normcase(str(left.resolve())) == os.path.normcase(
+            str(right.resolve())
+        )
+    except OSError:
+        return False
+
+
 def ensure_overtone_library(
     mods_dir: Path | str,
     install_dir: Path | str,
+    managed_mods: Path | str | None = None,
 ) -> dict[str, object]:
-    """Point the Overtone runtime at the launcher's Mods folder.
+    """Point the Overtone runtime at the user's real Mods folder.
 
     Timbre normally writes ``%APPDATA%\\Overtone\\settings.ini`` and the
     library profile.  A clean PC that only has this launcher has neither, so
     Overtone starts with no library and draws nothing; this creates them
-    without overwriting a Timbre-managed library.  It cannot describe mods —
-    that is Timbre's intake — so ``described == 0`` is reported explicitly.
+    without overwriting a Timbre-managed library.  ``mods_dir`` should be
+    JASM's configured Mods folder when JASM is installed: the launcher's
+    portable copy only receives a one-time bootstrap import, so pointing
+    Overtone at the copy made later JASM installs invisible.  A previous
+    library that is exactly ``managed_mods`` (the launcher's copy) is moved to
+    ``mods_dir``; any other valid library is left alone.  It cannot describe
+    mods — that is Timbre's intake — so ``described == 0`` is reported.
     """
     from .overtone_mods import iter_mod_roots, MOD_TOML
 
@@ -280,7 +295,16 @@ def ensure_overtone_library(
             changed = True
         current = _ini_get(lines, "Game.wuwa", "Library")
         current_path = Path(os.path.expandvars(current)) if current else None
+        managed = Path(managed_mods) if managed_mods else None
         if current_path is None or not current_path.is_dir():
+            changed |= _ini_set(lines, "Game.wuwa", "Library", str(mods))
+        elif (
+            managed is not None
+            and _same_path(current_path, managed)
+            and not _same_path(current_path, mods)
+        ):
+            # The library is the launcher's one-time bootstrap copy; JASM's
+            # own folder is where new installs and toggles happen.
             changed |= _ini_set(lines, "Game.wuwa", "Library", str(mods))
         if not _ini_get(lines, "Game.wuwa", "Install"):
             changed |= _ini_set(
@@ -295,7 +319,25 @@ def ensure_overtone_library(
                 info["note"] = f"写 settings.ini 失败：{exc}"
                 return info
 
-    profile = mods / "overtone.profile.toml"
+    effective = mods
+    try:
+        with ini.open("r", encoding="utf-8-sig", newline="") as handle:
+            final_lines = handle.read().splitlines()
+        value = _ini_get(final_lines, "Game.wuwa", "Library")
+        if value:
+            candidate = Path(os.path.expandvars(value))
+            if candidate.is_dir():
+                effective = candidate
+    except (OSError, UnicodeDecodeError):
+        pass
+    try:
+        effective.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        info["note"] = f"库目录不可用：{effective}（{exc}）"
+        return info
+    info["library"] = str(effective)
+
+    profile = effective / "overtone.profile.toml"
     if not profile.is_file():
         try:
             profile.write_text(
@@ -314,7 +356,7 @@ def ensure_overtone_library(
             info["note"] = f"写 overtone.profile.toml 失败：{exc}"
             return info
 
-    roots = iter_mod_roots(mods)
+    roots = iter_mod_roots(effective)
     described = sum(1 for path in roots if (path / MOD_TOML).is_file())
     info["total"] = len(roots)
     info["described"] = described
@@ -629,23 +671,39 @@ class OvertoneLauncher:
         # overwrite a valid Timbre-managed library.
         library_info: dict[str, object] | None = None
         wwmi_dir = getattr(self.config, "wwmi_dir", "") or ""
-        if wwmi_dir:
+        wwmi_mods = Path(wwmi_dir) / "Mods" if wwmi_dir else None
+        jasm_mods = None
+        try:
+            from .overtone_import import jasm_mods_dir
+            from .overtone_mods import iter_mod_roots
+
+            candidate = jasm_mods_dir()
+            if candidate is not None and iter_mod_roots(candidate):
+                jasm_mods = candidate
+        except Exception:
+            jasm_mods = None
+        preferred = jasm_mods or wwmi_mods
+        if preferred is not None:
             try:
                 library_info = ensure_overtone_library(
-                    Path(wwmi_dir) / "Mods", Path(self.game.root)
+                    preferred,
+                    Path(self.game.root),
+                    managed_mods=wwmi_mods,
                 )
                 if on_status:
                     on_status(
                         f"Overtone 库：{library_info.get('total', 0)} 个 Mod，"
                         f"{library_info.get('described', 0)} 个已描述"
                     )
+                    if jasm_mods is not None:
+                        on_status(f"Overtone 库使用 JASM 的 Mods：{jasm_mods}")
                     note = str(library_info.get("note") or "")
                     if note:
                         on_status(note)
             except Exception as exc:
                 library_info = {"error": str(exc)}
         else:
-            library_info = {"note": "未配置 WWMI 目录，无法定位 Overtone 库"}
+            library_info = {"note": "未配置 WWMI 目录，也没有找到 JASM 的 Mods"}
 
         problems = self.verify()
         if problems:

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import tempfile
 import unittest
@@ -9,6 +10,7 @@ from unittest import mock
 from wuwa_dx12_launcher.core.config import AppConfig
 from wuwa_dx12_launcher.core.errors import AppError
 from wuwa_dx12_launcher.core.mode_assets import ModeAssetStore
+from wuwa_dx12_launcher.core.overtone_import import jasm_mods_dir
 from wuwa_dx12_launcher.core.overtone_mode import (
     OVERTONE_FILES,
     OvertoneLauncher,
@@ -246,6 +248,29 @@ class FadeKeyTests(unittest.TestCase):
             self.assertEqual(path.read_bytes(), before)
 
 
+class JasmModsTests(unittest.TestCase):
+    def test_reads_mods_folder_from_jasm_settings(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            local = Path(tmp) / "local"
+            mods = Path(tmp) / "XXMI" / "WWMI" / "Mods"
+            mods.mkdir(parents=True)
+            settings = local / "JASM" / "ApplicationData_WuWa" / "LocalSettings.json"
+            settings.parent.mkdir(parents=True)
+            settings.write_text(
+                json.dumps(
+                    {"ModManagerOptions": json.dumps({"ModsFolderPath": str(mods)})}
+                ),
+                encoding="utf-8",
+            )
+            with mock.patch.dict(os.environ, {"LOCALAPPDATA": str(local)}):
+                self.assertEqual(jasm_mods_dir(), mods)
+
+    def test_missing_jasm_returns_none(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.dict(os.environ, {"LOCALAPPDATA": tmp}):
+                self.assertIsNone(jasm_mods_dir())
+
+
 class EnsureOvertoneLibraryTests(unittest.TestCase):
     def _mod(self, mods: Path, name: str, described: bool) -> None:
         path = mods / name
@@ -325,6 +350,42 @@ class EnsureOvertoneLibraryTests(unittest.TestCase):
                 info = ensure_overtone_library(mods, Path(tmp) / "Game")
             self.assertIn("serial = 9", profile.read_text(encoding="utf-8"))
             self.assertFalse(info["created_profile"])
+
+    def test_managed_library_is_switched_to_jasm(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            appdata = Path(tmp) / "appdata"
+            managed = Path(tmp) / "portable" / "Mods"
+            jasm = Path(tmp) / "jasm" / "Mods"
+            managed.mkdir(parents=True)
+            self._mod(jasm, "Alpha", described=True)
+            ini = appdata / "Overtone" / "settings.ini"
+            ini.parent.mkdir(parents=True)
+            nl = chr(13) + chr(10)
+            ini.write_text(
+                nl.join(
+                    [
+                        "[Overtone]",
+                        "Settings=2",
+                        "",
+                        "[Game.wuwa]",
+                        f"Library={managed}",
+                        r"Install=C:\Game",
+                        "Organize=1",
+                        "",
+                    ]
+                ),
+                encoding="utf-8",
+                newline="",
+            )
+            with mock.patch.dict(os.environ, {"APPDATA": str(appdata)}):
+                info = ensure_overtone_library(
+                    jasm, Path(tmp) / "Game", managed_mods=managed
+                )
+            text = ini.read_text(encoding="utf-8")
+            self.assertIn(f"Library={jasm}", text)
+            self.assertEqual(info["library"], str(jasm))
+            self.assertTrue((jasm / "overtone.profile.toml").is_file())
+            self.assertEqual((info["total"], info["described"]), (1, 1))
 
     def test_zero_described_is_reported(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

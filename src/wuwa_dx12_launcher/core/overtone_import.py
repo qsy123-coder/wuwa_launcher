@@ -20,6 +20,7 @@ counts can never be equal.
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import time
@@ -63,6 +64,51 @@ def find_timbre(explicit: Path | str | None = None) -> Path | None:
         except OSError:
             continue
     return None
+
+
+def jasm_settings_file() -> Path | None:
+    local = os.environ.get("LOCALAPPDATA")
+    if not local:
+        return None
+    for relative in (
+        ("JASM", "ApplicationData_WuWa", "LocalSettings.json"),
+        ("JASM", "ApplicationData", "LocalSettings.json"),
+    ):
+        candidate = Path(local).joinpath(*relative)
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def jasm_mods_dir() -> Path | None:
+    """JASM's configured WWMI Mods folder, if JASM is installed here.
+
+    JASM stores its mod-manager options as a JSON string inside
+    ``LocalSettings.json``; ``ModsFolderPath`` is the folder its floating
+    window installs into.  On a machine where the portable launcher uses its
+    own ``data\XXMI`` copy, this is a different tree, so new JASM installs
+    never reached Overtone's library.
+    """
+    path = jasm_settings_file()
+    if path is None:
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError, UnicodeDecodeError):
+        return None
+    raw = data.get("ModManagerOptions")
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            return None
+    if not isinstance(raw, dict):
+        return None
+    value = raw.get("ModsFolderPath") or raw.get("ModsFolder") or ""
+    if not value:
+        return None
+    folder = Path(os.path.expandvars(str(value)))
+    return folder if folder.is_dir() else None
 
 
 def timbre_processes() -> list[psutil.Process]:
