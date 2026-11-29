@@ -446,6 +446,11 @@ class KeyMenuWindow(ctk.CTkToplevel):
         )
 
     def _restart_admin(self) -> None:
+        import json
+        import time
+
+        from ..core import startup_log
+
         # Release the single-instance mutex before the elevated child starts;
         # otherwise the child sees this window still alive and exits.
         mutex = getattr(self.app, "app_mutex", None)
@@ -454,6 +459,12 @@ class KeyMenuWindow(ctk.CTkToplevel):
                 mutex.close()
             except Exception:
                 pass
+        marker = None
+        try:
+            directory = startup_log.log_dir()
+            marker = directory / "last-run.json" if directory else None
+        except Exception:
+            marker = None
         result = relaunch_self_as_admin(["--gui"])
         if result <= 32:
             show_error(
@@ -465,6 +476,36 @@ class KeyMenuWindow(ctk.CTkToplevel):
                     detail=f"ShellExecuteW={result}",
                 ),
             )
+            return
+
+        # Do not destroy this window until the elevated child actually wrote a
+        # startup marker; an ignored UAC prompt must not leave the user with no
+        # launcher at all.
+        started = False
+        if marker is not None:
+            deadline = time.time() + 10.0
+            while time.time() < deadline:
+                try:
+                    data = json.loads(marker.read_text(encoding="utf-8"))
+                    if data.get("session") != startup_log.SESSION:
+                        started = True
+                        break
+                except (OSError, ValueError):
+                    pass
+                time.sleep(0.4)
+        if not started:
+            self.status.configure(
+                text="UAC 未确认：提升权限的启动器没有启动；本窗口继续以标准权限运行。",
+                text_color="#fbbf24",
+            )
+            # The mutex was released; reacquire it so a late child cannot start
+            # a second instance beside this one.
+            try:
+                from ..core.win32 import SingleInstance
+
+                self.app.app_mutex = SingleInstance("WuWaDX12Launcher.SingleInstance")
+            except Exception:
+                pass
             return
         try:
             self.stop_hotkey()
