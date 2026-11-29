@@ -217,7 +217,8 @@ class MainWindow(ctk.CTk):
         actions = ctk.CTkFrame(self, fg_color="transparent")
         actions.grid(row=3, column=0, padx=18, pady=(4, 2), sticky="ew")
         quick = [
-            ("打开 Mods", self.on_mods),
+            ("Mod 管理", self.on_mods_manager),
+            ("Overtone 菜单", self.on_overtone_menu),
             ("本地 zip 部署", self.on_deploy_local),
             ("打开日志", self.on_logs),
             ("备份 / 恢复", self.on_backup),
@@ -610,6 +611,10 @@ class MainWindow(ctk.CTk):
         self.status_label.configure(
             text=f"{target} 已启动（PID {pid}）" if pid else f"{target} 已启动"
         )
+        if mode_key == "overtone":
+            self.after(150, self.app.enable_key_menu_if_overtone)
+        else:
+            self.app.disable_key_menu()
         self.refresh()
 
     def on_restore_baseline(self) -> None:
@@ -702,6 +707,24 @@ class MainWindow(ctk.CTk):
             show_warning(self, "未检测到 WWMI 目录")
             return
         self.app.launcher.open_path(self.report.wwmi.path / "Mods")
+
+    def on_mods_manager(self) -> None:
+        from .mods_window import ModsWindow
+
+        ModsWindow(self, self.app)
+
+    def on_overtone_menu(self) -> None:
+        """Point at Overtone's own in-engine overlay (Home)."""
+        if not self.app.overtone_deployed():
+            show_warning(self, "Overtone 菜单只在 DX12 Overtone 模式下可用")
+            return
+        show_info(
+            self,
+            "游戏内按 Home 打开 Overtone 原生覆盖层：\n\n"
+            "Wardrobe（Ctrl+1）→ Q/E 切角色 → 选中 Mod → 按 → 展开 "
+            "Show its controls。\n\n"
+            "F7 是 Overtone 的近距虚化（Close-up fade）。",
+        )
 
     def on_logs(self) -> None:
         self.app.launcher.open_path(self.app.paths.logs)

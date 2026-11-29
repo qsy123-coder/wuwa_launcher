@@ -81,6 +81,11 @@ class Application:
         self.bootstrap = (
             BootstrapService(self.portable, self.config) if self.portable else None
         )
+        self.gui_window = None
+        self.key_menu = None
+        # Set by cli._run_gui; released before an in-app admin relaunch so the
+        # elevated child does not see a second instance and exit.
+        self.app_mutex = None
         startup_log.mark_phase("app-ready")
 
     def save_config(self) -> None:
@@ -319,6 +324,63 @@ class Application:
         except Exception as exc:
             startup_log.log(f"app: 启动前冲突清理失败: {exc}", "WARNING")
 
+    def _deployed_win64(self) -> Path | None:
+        if not self.config.game_root:
+            return None
+        try:
+            root = normalize_game_path(self.config.game_root)
+            if root is None:
+                return None
+            return Path(build_game_paths(root).win64)
+        except Exception:
+            return None
+
+    def overtone_deployed(self) -> bool:
+        """True when Win64's dxgi.dll is the pinned Overtone host."""
+        win64 = self._deployed_win64()
+        if win64 is None:
+            return False
+        try:
+            from .core.overtone_mode import is_overtone_dxgi
+
+            return is_overtone_dxgi(win64 / "dxgi.dll")
+        except Exception:
+            return False
+
+    def enable_key_menu(self) -> None:
+        """Start the F7 menu hotkey (only meaningful in Overtone mode)."""
+        if self.gui_window is None:
+            return
+        if self.key_menu is None:
+            try:
+                from .gui.key_menu import KeyMenuWindow
+
+                self.key_menu = KeyMenuWindow(self.gui_window, self)
+            except Exception as exc:
+                startup_log.log(f"app: F7 菜单创建失败: {exc}", "WARNING")
+                return
+        try:
+            self.key_menu.start_hotkey()
+            startup_log.log("app: F7 按键菜单已启用")
+        except Exception as exc:
+            startup_log.log(f"app: F7 菜单热键启动失败: {exc}", "WARNING")
+
+    def enable_key_menu_if_overtone(self) -> None:
+        # Default off: the native Home overlay owns the menu, F7 stays the
+        # Close-up fade.  The external F7 window remains opt-in.
+        if bool(getattr(self.config, "overtone_key_menu", False)) and self.overtone_deployed():
+            self.enable_key_menu()
+        else:
+            self.disable_key_menu()
+
+    def disable_key_menu(self) -> None:
+        if self.key_menu is not None:
+            try:
+                self.key_menu.stop_hotkey()
+            except Exception:
+                pass
+            startup_log.log("app: F7 按键菜单已停用")
+
     def run_gui(self) -> None:
         startup_log.mark_phase("gui-select")
         if self.portable is not None and not self.config.advanced_ui:
@@ -332,6 +394,40 @@ class Application:
 
             window = MainWindow(self)
         install_tk_hooks(window)
+        self.gui_window = window
         startup_log.mark_phase("gui-created", window=type(window).__name__)
-        window.mainloop()
+        # F7 menu only when Win64 is actually running Overtone.  Checking the
+        # deployed dxgi.dll hash keeps F7 free for JASM's own 3DMigoto menu in
+        # DX11 mode.
+        window.after(600, self.enable_key_menu_if_overtone)
+
+        # JASM's desktop overlay only renames mod folders; Overtone reloads its
+        # profile on F10.  Watch the library while the launcher window is open
+        # so a tick in JASM lands in Overtone within a couple of seconds.
+        watcher = None
+        if bool(getattr(self.config, "overtone_sync_mods", True)):
+            try:
+                from .core.overtone_mods import OvertoneModLibrary, OvertoneModWatcher
+
+                watcher = OvertoneModWatcher(
+                    lambda: OvertoneModLibrary.discover(
+                        self.config,
+                        wwmi_dir=self.config.wwmi_dir or None,
+                    )
+                ).start()
+                startup_log.log("app: Overtone Mod 文件夹监视已启动")
+            except Exception as exc:
+                startup_log.log(
+                    f"app: Overtone Mod 文件夹监视启动失败: {exc}", "WARNING"
+                )
+        try:
+            window.mainloop()
+        finally:
+            if watcher is not None:
+                try:
+                    watcher.stop()
+                except Exception:
+                    pass
+                startup_log.log("app: Overtone Mod 文件夹监视已停止")
+            self.disable_key_menu()
         startup_log.mark_phase("gui-exit")

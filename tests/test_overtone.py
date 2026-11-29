@@ -12,6 +12,7 @@ from wuwa_dx12_launcher.core.overtone_mode import (
     OvertoneLauncher,
     build_overtone_args,
     detect_installed_tier,
+    ensure_fade_key_free,
     find_payload_dir,
     parse_run_line,
     verify_payload,
@@ -135,6 +136,111 @@ class OvertonePayloadTests(unittest.TestCase):
             launcher = OvertoneLauncher(AppConfig(), game)
             problems = launcher.verify()
             self.assertEqual(len(problems), 4)
+
+
+NL = chr(13) + chr(10)
+
+
+def _ini(*runtime_lines: str) -> str:
+    return NL.join(
+        [
+            "[Overtone]",
+            "Settings=2",
+            "Defaults=2",
+            "",
+            "[Game.wuwa]",
+            r"Library=F:\XXMI\WWMI\Mods",
+            "",
+            "[Runtime.wuwa]",
+            *runtime_lines,
+            "",
+        ]
+    )
+
+
+class FadeKeyTests(unittest.TestCase):
+    def _write(self, tmp: Path, text: str) -> Path:
+        path = tmp / "settings.ini"
+        path.write_text(text, encoding="utf-8", newline="")
+        return path
+
+    def _lines(self, path: Path) -> list[str]:
+        return path.read_text(encoding="utf-8").splitlines()
+
+    def test_stock_f7_is_moved_and_other_lines_survive(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self._write(Path(tmp), _ini("NoProximityFade=1", "FadeKey=F7"))
+            old, new = ensure_fade_key_free(path)
+            self.assertEqual((old, new), ("F7", "Shift+F7"))
+            lines = self._lines(path)
+            index = lines.index("[Runtime.wuwa]")
+            self.assertIn("NoProximityFade=1", lines[index + 1 :])
+            self.assertIn("FadeKey=Shift+F7", lines[index + 1 :])
+            self.assertIn("[Game.wuwa]", lines)
+            self.assertIn(r"Library=F:\XXMI\WWMI\Mods", lines)
+            self.assertIn(bytes([13, 10]), path.read_bytes())
+
+    def test_missing_line_is_added_inside_runtime(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self._write(Path(tmp), _ini("NoProximityFade=1"))
+            old, new = ensure_fade_key_free(path)
+            self.assertEqual((old, new), ("F7", "Shift+F7"))
+            lines = self._lines(path)
+            index = lines.index("[Runtime.wuwa]")
+            self.assertIn("FadeKey=Shift+F7", lines[index + 1 :])
+            self.assertNotIn("FadeKey", lines[:index])
+
+    def test_custom_key_is_kept(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self._write(Path(tmp), _ini("NoProximityFade=1", "FadeKey=F8"))
+            before = path.read_bytes()
+            old, new = ensure_fade_key_free(path)
+            self.assertEqual((old, new), ("F8", "F8"))
+            self.assertEqual(path.read_bytes(), before)
+
+    def test_missing_section_is_appended(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self._write(
+                Path(tmp),
+                NL.join(["[Overtone]", "Settings=2", "", "[Game.wuwa]", "Library=X", ""]),
+            )
+            ensure_fade_key_free(path)
+            lines = self._lines(path)
+            self.assertIn("[Runtime.wuwa]", lines)
+            self.assertIn("FadeKey=Shift+F7", lines)
+
+    def test_fadekey_in_another_section_is_ignored(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self._write(
+                Path(tmp),
+                NL.join(
+                    [
+                        "[Overtone]",
+                        "FadeKey=F7",
+                        "",
+                        "[Runtime.wuwa]",
+                        "NoProximityFade=1",
+                        "",
+                    ]
+                ),
+            )
+            ensure_fade_key_free(path)
+            lines = self._lines(path)
+            overtone_index = lines.index("[Overtone]")
+            self.assertEqual(lines[overtone_index + 1], "FadeKey=F7")
+            runtime_index = lines.index("[Runtime.wuwa]")
+            self.assertIn("FadeKey=Shift+F7", lines[runtime_index + 1 :])
+
+    def test_missing_file_is_a_noop(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(ensure_fade_key_free(Path(tmp) / "nope.ini"), ("", ""))
+
+    def test_idempotent(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self._write(Path(tmp), _ini("FadeKey=Shift+F7"))
+            before = path.read_bytes()
+            self.assertEqual(ensure_fade_key_free(path), ("Shift+F7", "Shift+F7"))
+            self.assertEqual(path.read_bytes(), before)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,1203 @@
+"""Bridge between the WWMI mod folder and Overtone's own mod profile.
+
+3DMigoto skips a mod folder whose name starts with ``DISABLED`` because the
+WWMI ``d3dx.ini`` carries ``exclude_recursive = DISABLED*``.  Overtone does not
+use 3DMigoto's include walk at all: it draws whatever its own
+``overtone.profile.toml`` lists under ``[drawn] selected``, matched by the
+``id`` stored in each converted mod's ``overtone.mod.toml``.
+
+That is why renaming a folder (JASM, XXMI or by hand) changes DX11 but has no
+effect on Overtone, and why a ``DISABLED_`` mod can still be drawn.  This
+module makes the folder prefix the single source of truth:
+
+* ``sync_from_prefix()`` rewrites ``[drawn] selected`` to match the folder
+  prefixes (used before every Overtone launch and by the "从文件夹同步" button);
+* ``set_enabled()`` / ``apply()`` rename the folder *and* update the profile,
+  so one click keeps DX11/JASM and Overtone in agreement.
+
+The profile is a small TOML document Overtone re-reads when it changes, so the
+edit also applies while the game is running.  The writer keeps comments and
+unrelated sections (``[preset.*]``) byte-for-byte and only replaces the
+``selected`` array body plus the ``serial`` counter.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import os
+import re
+import tempfile
+import threading
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .errors import AppError, ErrorCode
+
+PROFILE_NAME = "overtone.profile.toml"
+STATE_DIR = ".overtone"
+BACKUP_DIR = "backups"
+MOD_TOML = "overtone.mod.toml"
+JASM_CONFIG = ".JASM_ModConfig.json"
+DISABLED_PREFIX = "DISABLED_"
+BACKUP_KEEP = 30
+
+
+# --------------------------------------------------------------------------- names
+def split_disabled(folder: str) -> tuple[str, bool]:
+    """Return ``(name, disabled)`` for a mod folder name.
+
+    3DMigoto's exclude pattern is ``DISABLED*``; JASM and XXMI write
+    ``DISABLED_``.  Accept both, and keep whatever follows the prefix.
+    """
+    upper = folder.upper()
+    if upper.startswith(DISABLED_PREFIX):
+        return folder[len(DISABLED_PREFIX) :], True
+    if upper.startswith("DISABLED") and len(folder) > len("DISABLED"):
+        rest = folder[len("DISABLED") :].lstrip(" _-")
+        if rest:
+            return rest, True
+    return folder, False
+
+
+def enabled_folder_name(folder: str) -> str:
+    return split_disabled(folder)[0]
+
+
+def disabled_folder_name(folder: str) -> str:
+    name, disabled = split_disabled(folder)
+    return folder if disabled else DISABLED_PREFIX + name
+
+
+def _toml_string(value: str) -> str:
+    # JSON string escapes are a subset of TOML basic-string escapes for the
+    # characters that can appear in a Windows path.
+    return json.dumps(value, ensure_ascii=False)
+
+
+# --------------------------------------------------------------------------- settings
+def _ini_library(text: str, section: str = "Game.wuwa") -> str:
+    current = ""
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith((";", "#")):
+            continue
+        if stripped.startswith("[") and stripped.endswith("]"):
+            current = stripped[1:-1].strip()
+            continue
+        if current == section and "=" in stripped:
+            key, _, value = stripped.partition("=")
+            if key.strip().lower() == "library":
+                return value.strip().strip("\"'")
+    return ""
+
+
+def overtone_settings_file() -> Path | None:
+    appdata = os.environ.get("APPDATA")
+    if not appdata:
+        return None
+    return Path(appdata) / "Overtone" / "settings.ini"
+
+
+def configured_library() -> Path | None:
+    """The ``[Game.wuwa] Library=`` folder Overtone imports/draws from."""
+    ini = overtone_settings_file()
+    if ini is None or not ini.is_file():
+        return None
+    try:
+        text = ini.read_text(encoding="utf-8-sig", errors="replace")
+    except OSError:
+        return None
+    value = _ini_library(text)
+    if not value:
+        return None
+    return Path(os.path.expandvars(value))
+
+
+# --------------------------------------------------------------------------- scan
+def _looks_like_mod(path: Path) -> bool:
+    return (
+        (path / JASM_CONFIG).is_file()
+        or (path / MOD_TOML).is_file()
+        or (path / "mod.ini").is_file()
+    )
+
+
+def iter_mod_roots(root: Path) -> list[Path]:
+    """Every mod folder under *root*, stopping at each mod root."""
+    found: list[Path] = []
+    stack = [Path(root)]
+    while stack:
+        current = stack.pop()
+        try:
+            children = sorted(
+                current.iterdir(), key=lambda item: item.name.lower()
+            )
+        except OSError:
+            continue
+        for item in children:
+            try:
+                if not item.is_dir() or item.name.startswith("."):
+                    continue
+            except OSError:
+                continue
+            if _looks_like_mod(item):
+                found.append(item)
+            else:
+                stack.append(item)
+    return sorted(found, key=lambda path: str(path).lower())
+
+
+_META_RE = re.compile(
+    r"(?m)^\s*(id|name|author|object)\s*=\s*"
+    r"(\"(?:[^\"\\]|\\.)*\"|'[^'\r\n]*')"
+)
+
+
+def read_mod_meta(path: Path) -> dict[str, str]:
+    """Read the identity fields from ``overtone.mod.toml`` without tomllib."""
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return {}
+    meta: dict[str, str] = {}
+    for match in _META_RE.finditer(text[:16384]):
+        key = match.group(1)
+        if key in meta:
+            continue
+        raw = match.group(2)
+        if raw.startswith("'"):
+            meta[key] = raw[1:-1]
+        else:
+            try:
+                meta[key] = json.loads(raw)
+            except ValueError:
+                meta[key] = raw.strip('"')
+    return meta
+
+
+@dataclass
+class OvertoneMod:
+    path: Path
+    relative: str
+    folder: str
+    name: str
+    enabled: bool
+    converted: bool
+    mod_id: str = ""
+    object: str = ""
+    author: str = ""
+    in_profile: bool = False
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "path": str(self.path),
+            "relative": self.relative,
+            "folder": self.folder,
+            "name": self.name,
+            "enabled": self.enabled,
+            "converted": self.converted,
+            "id": self.mod_id,
+            "object": self.object,
+            "author": self.author,
+            "in_profile": self.in_profile,
+        }
+
+
+# --------------------------------------------------------------------------- profile
+@dataclass
+class ProfileEntry:
+    order: list[str] = field(default_factory=list)
+    values: dict[str, str] = field(default_factory=dict)
+
+    def get_str(self, key: str) -> str:
+        raw = self.values.get(key)
+        if raw is None:
+            return ""
+        if raw.startswith('"'):
+            try:
+                return json.loads(raw)
+            except ValueError:
+                return raw.strip('"')
+        return raw.strip()
+
+    def set_str(self, key: str, value: str) -> None:
+        if key not in self.values:
+            self.order.append(key)
+        self.values[key] = _toml_string(value)
+
+    def render(self) -> str:
+        parts = [f"{key} = {self.values[key]}" for key in self.order]
+        return "{ " + ", ".join(parts) + " }"
+
+
+@dataclass
+class ProfileDoc:
+    path: Path
+    text: str
+    serial: int
+    entries: list[ProfileEntry]
+    array_start: int  # index just after the opening '['
+    array_end: int  # index of the closing ']'
+
+
+_ENTRY_RE = re.compile(r"\{([^{}]*)\}")
+_KV_RE = re.compile(
+    r'([A-Za-z0-9_.-]+)\s*=\s*("(?:[^"\\]|\\.)*"|[^,}\n]+)'
+)
+
+
+def _parse_entry(body: str) -> ProfileEntry:
+    entry = ProfileEntry()
+    for match in _KV_RE.finditer(body):
+        key = match.group(1)
+        if key in entry.values:
+            continue
+        entry.order.append(key)
+        entry.values[key] = match.group(2).strip()
+    return entry
+
+
+def _extract_array(section: str) -> tuple[int, int] | None:
+    match = re.search(r"(?m)^\s*selected\s*=\s*\[", section)
+    if not match:
+        return None
+    open_index = section.index("[", match.start())
+    depth = 1
+    index = open_index + 1
+    in_string = False
+    escape = False
+    while index < len(section):
+        char = section[index]
+        if in_string:
+            if escape:
+                escape = False
+            elif char == "\\":
+                escape = True
+            elif char == '"':
+                in_string = False
+        elif char == '"':
+            in_string = True
+        elif char == "[":
+            depth += 1
+        elif char == "]":
+            depth -= 1
+            if depth == 0:
+                return open_index + 1, index
+        index += 1
+    return None
+
+
+def parse_profile_text(path: Path, text: str) -> ProfileDoc:
+    match = re.search(r"(?m)^\s*\[drawn\]\s*$", text)
+    if not match:
+        raise AppError(
+            ErrorCode.OVERTONE_MOD_PROFILE,
+            "Overtone profile 里没有 [drawn] 段",
+            hint="让 Overtone 自己重写一次 profile，或删除它从 .overtone/backups 恢复",
+            context={"profile": str(path)},
+        )
+    section_start = match.end()
+    next_header = re.search(r"(?m)^\s*\[", text[section_start:])
+    section_end = (
+        section_start + next_header.start() if next_header else len(text)
+    )
+    section = text[section_start:section_end]
+    span = _extract_array(section)
+    if span is None:
+        raise AppError(
+            ErrorCode.OVERTONE_MOD_PROFILE,
+            "Overtone profile 的 [drawn] 段缺少 selected 数组",
+            hint="检查 overtone.profile.toml 是否被手工改坏",
+            context={"profile": str(path)},
+        )
+    array_text = section[span[0] : span[1]]
+    entries = [_parse_entry(item.group(1)) for item in _ENTRY_RE.finditer(array_text)]
+    serial_match = re.search(r"(?m)^\s*serial\s*=\s*(\d+)", text)
+    serial = int(serial_match.group(1)) if serial_match else 0
+    return ProfileDoc(
+        path=path,
+        text=text,
+        serial=serial,
+        entries=entries,
+        array_start=section_start + span[0],
+        array_end=section_start + span[1],
+    )
+
+
+def render_array_body(entries: list[ProfileEntry], newline: str = "\n") -> str:
+    if not entries:
+        return ""
+    lines = [""]
+    for entry in entries:
+        lines.append("  " + entry.render() + ",")
+    lines.append("")
+    return newline.join(lines)
+
+
+def with_serial(text: str, serial: int) -> str:
+    match = re.search(r"(?m)^([ \t]*serial[ \t]*=[ \t]*)\d+[ \t\r]*$", text)
+    if match:
+        return text[: match.start()] + match.group(1) + str(serial) + text[match.end() :]
+    version = re.search(r"(?m)^[ \t]*version[ \t]*=[^\r\n]*", text)
+    if version:
+        return text[: version.end()] + f"\nserial = {serial}" + text[version.end() :]
+    return f"serial = {serial}\n" + text
+
+
+def _atomic_write(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle = tempfile.NamedTemporaryFile(
+        "w",
+        encoding="utf-8",
+        newline="",
+        dir=str(path.parent),
+        prefix=f".{path.name}-",
+        suffix=".tmp",
+        delete=False,
+    )
+    temp_path = Path(handle.name)
+    try:
+        with handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp_path, path)
+    finally:
+        if temp_path.exists():
+            try:
+                temp_path.unlink()
+            except OSError:
+                pass
+
+
+# --------------------------------------------------------------------------- reports
+@dataclass
+class ModSyncReport:
+    library: str = ""
+    profile: str = ""
+    written: bool = False
+    skipped: str = ""
+    serial_before: int = 0
+    serial_after: int = 0
+    total: int = 0
+    enabled: int = 0
+    disabled: int = 0
+    converted: int = 0
+    active: int = 0
+    added: list[str] = field(default_factory=list)
+    removed: list[str] = field(default_factory=list)
+    refreshed: list[str] = field(default_factory=list)
+    unmatched: list[str] = field(default_factory=list)
+    unconverted: list[str] = field(default_factory=list)
+    inconsistent: list[str] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
+
+    def summary(self) -> str:
+        if self.skipped:
+            return f"Mod 同步跳过：{self.skipped}"
+        if self.errors:
+            return "Mod 同步：" + "；".join(self.errors[:3])
+        if not self.written:
+            return f"Mod 同步：已一致（Overtone 激活 {self.active} 个）"
+        return (
+            f"Mod 同步：+{len(self.added)} -{len(self.removed)} "
+            f"≈{len(self.refreshed)}，Overtone 现在激活 {self.active} 个"
+        )
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "library": self.library,
+            "profile": self.profile,
+            "written": self.written,
+            "skipped": self.skipped,
+            "serial_before": self.serial_before,
+            "serial_after": self.serial_after,
+            "total": self.total,
+            "enabled": self.enabled,
+            "disabled": self.disabled,
+            "converted": self.converted,
+            "active": self.active,
+            "added": self.added,
+            "removed": self.removed,
+            "refreshed": self.refreshed,
+            "unmatched": self.unmatched,
+            "unconverted": self.unconverted,
+            "inconsistent": self.inconsistent,
+            "errors": self.errors,
+        }
+
+
+@dataclass
+class ModChange:
+    name: str
+    relative: str
+    enabled: bool
+    renamed: bool = False
+    profile_written: bool = False
+    skipped: str = ""
+    error: str = ""
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "name": self.name,
+            "relative": self.relative,
+            "enabled": self.enabled,
+            "renamed": self.renamed,
+            "profile_written": self.profile_written,
+            "skipped": self.skipped,
+            "error": self.error,
+        }
+
+
+@dataclass
+class ApplyReport:
+    written: bool = False
+    changes: list[ModChange] = field(default_factory=list)
+    serial_before: int = 0
+    serial_after: int = 0
+
+    def summary(self) -> str:
+        done = [c for c in self.changes if not c.error]
+        failed = [c for c in self.changes if c.error]
+        if failed:
+            return f"已处理 {len(done)} 个，失败 {len(failed)} 个"
+        return f"已处理 {len(done)} 个 Mod"
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "written": self.written,
+            "serial_before": self.serial_before,
+            "serial_after": self.serial_after,
+            "changes": [change.to_dict() for change in self.changes],
+        }
+
+
+# --------------------------------------------------------------------------- library
+class OvertoneModLibrary:
+    """A folder holding converted Overtone mods and ``overtone.profile.toml``."""
+
+    def __init__(self, root: Path | str, profile: Path | str | None = None) -> None:
+        self.root = Path(root)
+        self.profile = Path(profile) if profile else self.root / PROFILE_NAME
+
+    # ------------------------------------------------------------ discovery
+    @classmethod
+    def discover(
+        cls,
+        config=None,
+        wwmi_dir: Path | str | None = None,
+        explicit: Path | str | None = None,
+    ) -> "OvertoneModLibrary | None":
+        """Find the Overtone library root.
+
+        An explicit path (CLI ``--overtone-library``) or the configured
+        ``overtone_library`` is authoritative: when it does not exist the
+        answer is "no library", never a silent fallback to another folder.
+        Only the automatic candidates (Overtone's settings.ini, then
+        ``<WWMI>\\Mods``) are probed in order.
+        """
+        if explicit is not None:
+            path = Path(explicit)
+            return cls(path) if path.is_dir() else None
+        if config is not None:
+            configured = getattr(config, "overtone_library", "") or ""
+            if configured:
+                path = Path(configured)
+                return cls(path) if path.is_dir() else None
+        candidates: list[Path] = []
+        from_settings = configured_library()
+        if from_settings is not None:
+            candidates.append(from_settings)
+        if wwmi_dir:
+            candidates.append(Path(wwmi_dir) / "Mods")
+        for candidate in candidates:
+            try:
+                if not candidate.is_dir():
+                    continue
+            except OSError:
+                continue
+            if (
+                (candidate / PROFILE_NAME).is_file()
+                or (candidate / STATE_DIR).is_dir()
+                or _looks_like_mod(candidate)
+                or any(child.is_dir() for child in candidate.iterdir())
+            ):
+                return cls(candidate)
+        return None
+
+    # ------------------------------------------------------------ state
+    def has_profile(self) -> bool:
+        return self.profile.is_file()
+
+    def read_profile(self) -> ProfileDoc:
+        if not self.profile.is_file():
+            raise AppError(
+                ErrorCode.OVERTONE_MOD_PROFILE,
+                "没有找到 Overtone 的 overtone.profile.toml",
+                hint=(
+                    "先用 Overtone 模式启动一次游戏，让 Overtone 建立 profile；"
+                    "或在设置里指定 Overtone 库目录"
+                ),
+                context={"profile": str(self.profile), "library": str(self.root)},
+            )
+        try:
+            text = self.profile.read_text(encoding="utf-8", errors="replace")
+        except OSError as exc:
+            raise AppError(
+                ErrorCode.OVERTONE_MOD_PROFILE,
+                "Overtone profile 读取失败",
+                hint="检查文件权限，或关闭游戏后重试",
+                detail=str(exc),
+                context={"profile": str(self.profile)},
+            ) from exc
+        return parse_profile_text(self.profile, text)
+
+    def scan(self, entries: list[ProfileEntry] | None = None) -> list[OvertoneMod]:
+        if entries is None:
+            if self.has_profile():
+                try:
+                    entries = self.read_profile().entries
+                except AppError:
+                    entries = []
+            else:
+                entries = []
+        ids = {entry.get_str("id") for entry in entries if entry.get_str("id")}
+        mods: list[OvertoneMod] = []
+        for path in iter_mod_roots(self.root):
+            folder = path.name
+            name, disabled = split_disabled(folder)
+            toml_path = path / MOD_TOML
+            converted = toml_path.is_file()
+            meta = read_mod_meta(toml_path) if converted else {}
+            relative = path.relative_to(self.root).as_posix()
+            mod_id = meta.get("id", "")
+            mods.append(
+                OvertoneMod(
+                    path=path,
+                    relative=relative,
+                    folder=folder,
+                    name=meta.get("name") or name,
+                    enabled=not disabled,
+                    converted=converted,
+                    mod_id=mod_id,
+                    object=meta.get("object", ""),
+                    author=meta.get("author", ""),
+                    in_profile=bool(mod_id and mod_id in ids),
+                )
+            )
+        return mods
+
+    def status(self) -> dict[str, object]:
+        profile_exists = self.has_profile()
+        entries: list[ProfileEntry] = []
+        if profile_exists:
+            try:
+                entries = self.read_profile().entries
+            except AppError as exc:
+                return {
+                    "library": str(self.root),
+                    "profile": str(self.profile),
+                    "profile_exists": True,
+                    "error": str(exc),
+                    "mods": [],
+                }
+        mods = self.scan(entries)
+        active = [m for m in mods if m.enabled and m.converted and m.in_profile]
+        inconsistent = [
+            m
+            for m in mods
+            if m.converted
+            and ((m.enabled and not m.in_profile) or (not m.enabled and m.in_profile))
+        ]
+        return {
+            "library": str(self.root),
+            "profile": str(self.profile),
+            "profile_exists": profile_exists,
+            "total": len(mods),
+            "enabled": sum(1 for m in mods if m.enabled),
+            "disabled": sum(1 for m in mods if not m.enabled),
+            "converted": sum(1 for m in mods if m.converted),
+            "active": len(active),
+            "inconsistent": [m.name for m in inconsistent],
+            "mods": [m.to_dict() for m in mods],
+        }
+
+    # ------------------------------------------------------------ profile write
+    def _backup_profile(self, text: str) -> Path | None:
+        directory = self.root / STATE_DIR / BACKUP_DIR
+        try:
+            directory.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            return None
+        stamp = int(time.time())
+        target = directory / f"{PROFILE_NAME}.{stamp}"
+        counter = 1
+        while target.exists():
+            target = directory / f"{PROFILE_NAME}.{stamp}-{counter}"
+            counter += 1
+        try:
+            _atomic_write(target, text)
+        except OSError:
+            return None
+        self._prune_backups(directory)
+        return target
+
+    @staticmethod
+    def _prune_backups(directory: Path) -> None:
+        try:
+            backups = sorted(
+                (
+                    item
+                    for item in directory.iterdir()
+                    if item.is_file() and item.name.startswith(PROFILE_NAME + ".")
+                ),
+                key=lambda item: item.stat().st_mtime,
+                reverse=True,
+            )
+        except OSError:
+            return
+        for stale in backups[BACKUP_KEEP:]:
+            try:
+                stale.unlink()
+            except OSError:
+                pass
+
+    def _write_entries(
+        self, doc: ProfileDoc, entries: list[ProfileEntry]
+    ) -> tuple[int, int]:
+        newline = "\r\n" if "\r\n" in doc.text else "\n"
+        body = render_array_body(entries, newline=newline)
+        text = doc.text[: doc.array_start] + body + doc.text[doc.array_end :]
+        new_serial = doc.serial + 1
+        text = with_serial(text, new_serial)
+        self._backup_profile(doc.text)
+        try:
+            _atomic_write(self.profile, text)
+        except OSError as exc:
+            raise AppError(
+                ErrorCode.OVERTONE_MOD_PROFILE,
+                "写入 overtone.profile.toml 失败",
+                hint="检查文件是否只读或被游戏占用，关闭游戏后重试",
+                detail=str(exc),
+                context={"profile": str(self.profile)},
+            ) from exc
+        return doc.serial, new_serial
+
+    def _commit(
+        self, transform
+    ) -> tuple[bool, int, int, list[str], list[str], list[str]]:
+        """Read-modify-write ``[drawn]`` with a retry when Overtone writes too.
+
+        *transform* takes a deep copy of the entries and mutates it, returning
+        ``(changed, added, removed, refreshed)``.  The profile is re-read when
+        its mtime changed between read and write so an in-game toggle is not
+        silently overwritten.
+        """
+        added: list[str] = []
+        removed: list[str] = []
+        refreshed: list[str] = []
+        for _ in range(3):
+            doc = self.read_profile()
+            before = self._profile_stamp()
+            entries = copy.deepcopy(doc.entries)
+            changed, local_added, local_removed, local_refreshed = transform(entries)
+            added, removed, refreshed = local_added, local_removed, local_refreshed
+            if not changed:
+                return False, 0, doc.serial, added, removed, refreshed
+            if self._profile_stamp() != before:
+                continue
+            serial_before, serial_after = self._write_entries(doc, entries)
+            return True, serial_before, serial_after, added, removed, refreshed
+        raise AppError(
+            ErrorCode.OVERTONE_MOD_PROFILE,
+            "Overtone 正在写 profile，稍后再试",
+            hint="关闭游戏或等 Overtone 保存完再点一次",
+            context={"profile": str(self.profile)},
+        )
+
+    def _profile_stamp(self) -> tuple[int, int] | None:
+        try:
+            stat = self.profile.stat()
+        except OSError:
+            return None
+        return stat.st_mtime_ns, stat.st_size
+
+    # ------------------------------------------------------------ sync
+    def sync_from_prefix(self) -> ModSyncReport:
+        """Make ``[drawn] selected`` match the ``DISABLED_`` folder prefixes."""
+        report = ModSyncReport(
+            library=str(self.root), profile=str(self.profile)
+        )
+        if not self.has_profile():
+            report.skipped = "库目录里没有 overtone.profile.toml"
+            return report
+        doc = self.read_profile()
+        report.serial_before = doc.serial
+        report.serial_after = doc.serial
+        mods = self.scan(doc.entries)
+        report.total = len(mods)
+        report.enabled = sum(1 for mod in mods if mod.enabled)
+        report.disabled = sum(1 for mod in mods if not mod.enabled)
+        report.converted = sum(1 for mod in mods if mod.converted)
+        report.unconverted = [mod.name for mod in mods if not mod.converted]
+
+        by_id = {mod.mod_id: mod for mod in mods if mod.converted and mod.mod_id}
+        final_state: list[set[str]] = []
+
+        def transform(entries: list[ProfileEntry]):
+            added: list[str] = []
+            removed: list[str] = []
+            refreshed: list[str] = []
+            kept: list[ProfileEntry] = []
+            seen: set[str] = set()
+            for entry in entries:
+                mod_id = entry.get_str("id")
+                mod = by_id.get(mod_id)
+                if mod is None:
+                    kept.append(entry)
+                    if mod_id:
+                        report.unmatched.append(entry.get_str("was") or mod_id)
+                    continue
+                if not mod.enabled:
+                    removed.append(mod.name)
+                    continue
+                if mod_id in seen:
+                    continue
+                seen.add(mod_id)
+                if entry.get_str("was") != mod.relative:
+                    entry.set_str("was", mod.relative)
+                    refreshed.append(mod.name)
+                kept.append(entry)
+            for mod in mods:
+                if not (mod.converted and mod.enabled and mod.mod_id):
+                    continue
+                if mod.mod_id in seen:
+                    continue
+                entry = ProfileEntry()
+                entry.set_str("id", mod.mod_id)
+                entry.set_str("was", mod.relative)
+                kept.append(entry)
+                seen.add(mod.mod_id)
+                added.append(mod.name)
+            entries[:] = kept
+            final_state.clear()
+            final_state.append(
+                {entry.get_str("id") for entry in kept if entry.get_str("id")}
+            )
+            return bool(added or removed or refreshed), added, removed, refreshed
+
+        written, serial_before, serial_after, added, removed, refreshed = self._commit(
+            transform
+        )
+        report.written = written
+        report.serial_before = serial_before
+        report.serial_after = serial_after
+        report.added = sorted(added)
+        report.removed = sorted(removed)
+        report.refreshed = sorted(refreshed)
+        report.unmatched = sorted(set(report.unmatched))
+        report.active = len(
+            [mod for mod in mods if mod.enabled and mod.converted and mod.mod_id]
+        )
+        # Report the state the profile is in *after* the write, so a
+        # successful sync does not claim the mods it just fixed are still
+        # inconsistent.  The transform leaves the final id set behind.
+        final_ids = (
+            final_state[-1]
+            if final_state
+            else {entry.get_str("id") for entry in doc.entries}
+        )
+        report.inconsistent = sorted(
+            mod.name
+            for mod in mods
+            if mod.converted
+            and (
+                (mod.enabled and mod.mod_id not in final_ids)
+                or (not mod.enabled and mod.mod_id in final_ids)
+            )
+        )
+        return report
+
+    # ------------------------------------------------------------ toggles
+    @staticmethod
+    def resolve(mods: list[OvertoneMod], selector: str) -> OvertoneMod:
+        raw = (selector or "").strip().strip('"')
+        if not raw:
+            raise AppError(
+                ErrorCode.OVERTONE_MOD_NOT_FOUND,
+                "没有指定 Mod 名称",
+                hint="用 --mods 查看名称，或直接写文件夹名",
+            )
+        variants = {raw, raw.replace("\\", "/"), raw.strip("/").strip("\\")}
+        for mod in mods:
+            if mod.relative in variants or mod.folder == raw or mod.name == raw:
+                return mod
+        low = raw.lower()
+        exact = [
+            mod
+            for mod in mods
+            if mod.relative.lower() == low
+            or mod.folder.lower() == low
+            or mod.name.lower() == low
+        ]
+        matches = exact or [
+            mod
+            for mod in mods
+            if low in mod.relative.lower() or low in mod.name.lower()
+        ]
+        if len(matches) == 1:
+            return matches[0]
+        if not matches:
+            raise AppError(
+                ErrorCode.OVERTONE_MOD_NOT_FOUND,
+                f"没有找到 Mod：{selector}",
+                hint="用 --mods 或界面里的列表确认名称",
+                context={"library": str(mods[0].path.parent) if mods else ""},
+            )
+        raise AppError(
+            ErrorCode.OVERTONE_MOD_NOT_FOUND,
+            f"名称不唯一：{selector}",
+            hint="写完整的相对路径（例如 character/hsin/xxx）",
+            context={"matches": [mod.relative for mod in matches[:12]]},
+        )
+
+    def _rename(self, path: Path, folder: str) -> Path:
+        target = path.parent / folder
+        if target == path:
+            return path
+        if target.exists():
+            raise AppError(
+                ErrorCode.OVERTONE_MOD_RENAME,
+                f"目标文件夹已存在：{target.name}",
+                hint="先处理重复的 Mod 文件夹（合并或改名），再切换",
+                context={"source": str(path), "target": str(target)},
+            )
+        try:
+            path.rename(target)
+        except OSError as exc:
+            raise AppError(
+                ErrorCode.OVERTONE_MOD_RENAME,
+                f"重命名失败：{path.name} → {folder}",
+                hint="关闭游戏后重试（Overtone/3DMigoto 可能正占用该 Mod）",
+                detail=str(exc),
+                context={"path": str(path)},
+            ) from exc
+        return target
+
+    def apply(
+        self,
+        changes: list[tuple[OvertoneMod, bool]],
+        raise_on_error: bool = False,
+    ) -> ApplyReport:
+        """Apply enabled/disabled to a batch: rename first, one profile write.
+
+        A batch keeps going when one folder cannot be renamed and records the
+        error per mod; ``set_enabled`` passes ``raise_on_error=True`` so a
+        single toggle surfaces the reason to the caller/UI.
+        """
+        report = ApplyReport()
+        if not changes:
+            return report
+        converted = [mod for mod, _ in changes if mod.converted]
+        if converted and not self.has_profile():
+            raise AppError(
+                ErrorCode.OVERTONE_MOD_PROFILE,
+                "没有找到 Overtone 的 overtone.profile.toml",
+                hint="先用 Overtone 模式启动一次游戏，让 Overtone 建立 profile",
+                context={"profile": str(self.profile)},
+            )
+
+        pending: list[tuple[OvertoneMod, bool, str, ModChange]] = []
+        for mod, enabled in changes:
+            change = ModChange(
+                name=mod.name, relative=mod.relative, enabled=enabled
+            )
+            folder = (
+                enabled_folder_name(mod.folder)
+                if enabled
+                else disabled_folder_name(mod.folder)
+            )
+            try:
+                new_path = self._rename(mod.path, folder)
+            except AppError as exc:
+                if raise_on_error:
+                    raise
+                change.error = str(exc)
+                report.changes.append(change)
+                continue
+            change.renamed = new_path != mod.path
+            new_relative = new_path.relative_to(self.root).as_posix()
+            change.relative = new_relative
+            pending.append((mod, enabled, new_relative, change))
+
+        if not pending:
+            return report
+        by_id = {
+            mod.mod_id: (mod, enabled, relative)
+            for mod, enabled, relative, _ in pending
+            if mod.converted and mod.mod_id
+        }
+
+        def transform(entries: list[ProfileEntry]):
+            added: list[str] = []
+            removed: list[str] = []
+            kept: list[ProfileEntry] = []
+            seen: set[str] = set()
+            for entry in entries:
+                mod_id = entry.get_str("id")
+                target = by_id.get(mod_id)
+                if target is None:
+                    kept.append(entry)
+                    continue
+                mod, enabled, relative = target
+                if not enabled:
+                    removed.append(mod.name)
+                    continue
+                if mod_id in seen:
+                    continue
+                seen.add(mod_id)
+                if entry.get_str("was") != relative:
+                    entry.set_str("was", relative)
+                kept.append(entry)
+            for mod_id, (mod, enabled, relative) in by_id.items():
+                if not enabled or mod_id in seen:
+                    continue
+                entry = ProfileEntry()
+                entry.set_str("id", mod_id)
+                entry.set_str("was", relative)
+                kept.append(entry)
+                seen.add(mod_id)
+                added.append(mod.name)
+            entries[:] = kept
+            return bool(added or removed), added, removed, []
+
+        try:
+            written, serial_before, serial_after, _, _, _ = self._commit(transform)
+        except Exception:
+            # Folder prefixes were already changed.  Put them back so a failed
+            # profile write leaves the library exactly as it was.
+            for mod, _enabled, relative, change in reversed(pending):
+                if not change.renamed:
+                    continue
+                try:
+                    moved = self.root / relative
+                    original = moved.parent / mod.folder
+                    if moved.exists() and not original.exists():
+                        moved.rename(original)
+                except OSError:
+                    pass
+            raise
+        report.written = written
+        report.serial_before = serial_before
+        report.serial_after = serial_after
+        for mod, enabled, relative, change in pending:
+            change.profile_written = written and mod.converted
+            if not mod.converted:
+                change.skipped = "没有 overtone.mod.toml（Overtone 尚未入库）"
+            report.changes.append(change)
+        return report
+
+    def set_enabled(self, selector: str, enabled: bool) -> ApplyReport:
+        mods = self.scan()
+        mod = self.resolve(mods, selector)
+        return self.apply([(mod, enabled)], raise_on_error=True)
+
+
+class OvertoneModWatcher:
+    """Keep the Overtone profile in step while the folder tree changes.
+
+    JASM's desktop overlay (Ctrl+Alt+J) toggles a mod by renaming its folder
+    and then sending F10 to the foreground game.  Under Overtone, F10 reloads
+    the *profile* — the rename alone changes nothing, so the tick looked like
+    it did not work until the next launch.  This watcher polls the mod-root
+    list once a second and rewrites ``[drawn] selected`` after a rename (or a
+    new/deleted mod folder) settles.  Overtone watches the profile, so the
+    change lands live without touching JASM.
+
+    Polling rather than ``ReadDirectoryChangesW`` keeps the launcher free of
+    native handles/third-party packages; a library scan is a few hundred
+    directory reads.
+    """
+
+    def __init__(
+        self,
+        provider,
+        interval: float = 1.0,
+        settle: float = 0.8,
+        on_report=None,
+        on_error=None,
+    ) -> None:
+        self._provider = provider
+        self.interval = max(0.2, float(interval))
+        self.settle = max(0.0, float(settle))
+        self.on_report = on_report
+        self.on_error = on_error
+        self._snapshot: tuple[tuple[str, str], ...] | None = None
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._log = None
+
+    # ------------------------------------------------------------ snapshots
+    @staticmethod
+    def _snapshot_of(library: OvertoneModLibrary) -> tuple[tuple[str, str], ...] | None:
+        try:
+            if not library.root.is_dir():
+                return None
+            roots = iter_mod_roots(library.root)
+        except OSError:
+            return None
+        return tuple(sorted((str(path).lower(), path.name) for path in roots))
+
+    def check(self, settle: bool = False) -> ModSyncReport | None:
+        """Poll once.  Returns the sync report when a change was applied.
+
+        A library that vanishes (drive unmounted, folder deleted mid-operation)
+        yields ``None`` and never an empty-mod sync: wiping the profile because
+        a scan came back empty would silently disable every mod.
+        """
+        try:
+            library = self._provider()
+        except Exception as exc:
+            self._error(exc)
+            return None
+        if library is None or not library.has_profile():
+            self._snapshot = None
+            return None
+        snapshot = self._snapshot_of(library)
+        if snapshot is None:
+            return None
+        if self._snapshot is None:
+            self._snapshot = snapshot
+            return None
+        if snapshot == self._snapshot:
+            return None
+        self._snapshot = snapshot
+
+        if settle and self.settle:
+            # JASM's single-select mode disables the old mod and enables the
+            # new one in two renames; wait until the tree stops moving so one
+            # sync sees the final state instead of a half-applied one.
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                if self._stop.wait(self.settle):
+                    return None
+                current = self._snapshot_of(library)
+                if current is None:
+                    return None
+                if current == snapshot:
+                    break
+                snapshot = current
+                self._snapshot = current
+
+        try:
+            report = library.sync_from_prefix()
+        except Exception as exc:
+            self._error(exc)
+            return None
+        if report.written:
+            self._report(report)
+        return report
+
+    # ------------------------------------------------------------ lifecycle
+    def start(self) -> "OvertoneModWatcher":
+        if self._thread is not None and self._thread.is_alive():
+            return self
+        self._stop.clear()
+        self._thread = threading.Thread(
+            target=self._run, name="overtone-mod-watch", daemon=True
+        )
+        self._thread.start()
+        return self
+
+    def stop(self) -> None:
+        self._stop.set()
+        thread = self._thread
+        if thread is not None:
+            thread.join(timeout=max(2.0, self.interval + self.settle + 1.0))
+        self._thread = None
+
+    @property
+    def running(self) -> bool:
+        return self._thread is not None and self._thread.is_alive()
+
+    def _run(self) -> None:
+        while not self._stop.wait(self.interval):
+            try:
+                self.check(settle=True)
+            except Exception as exc:  # never let the watcher thread die
+                self._error(exc)
+
+    # ------------------------------------------------------------ logging
+    def _logger(self):
+        if self._log is None:
+            try:
+                from .diagnostics import get_logger
+
+                self._log = get_logger()
+            except Exception:
+                self._log = False
+        return self._log or None
+
+    def _report(self, report: ModSyncReport) -> None:
+        logger = self._logger()
+        if logger is not None:
+            try:
+                logger.info("Overtone Mod 监视：%s", report.summary())
+            except Exception:
+                pass
+        if self.on_report is not None:
+            try:
+                self.on_report(report)
+            except Exception:
+                pass
+
+    def _error(self, exc: Exception) -> None:
+        logger = self._logger()
+        if logger is not None:
+            try:
+                logger.warning("Overtone Mod 监视失败: %s", exc)
+            except Exception:
+                pass
+        if self.on_error is not None:
+            try:
+                self.on_error(exc)
+            except Exception:
+                pass
+
+
+def start_overtone_mod_watcher(
+    config=None,
+    wwmi_dir: Path | str | None = None,
+) -> OvertoneModWatcher:
+    return OvertoneModWatcher(
+        lambda: OvertoneModLibrary.discover(config, wwmi_dir=wwmi_dir)
+    ).start()
+
+
+def sync_overtone_mods(
+    config=None,
+    wwmi_dir: Path | str | None = None,
+    explicit: Path | str | None = None,
+) -> ModSyncReport:
+    """Pre-launch sync that never raises: a missing library only skips."""
+    library = OvertoneModLibrary.discover(
+        config, wwmi_dir=wwmi_dir, explicit=explicit
+    )
+    if library is None:
+        return ModSyncReport(skipped="未找到 Overtone 库目录")
+    if not library.has_profile():
+        return ModSyncReport(
+            library=str(library.root),
+            profile=str(library.profile),
+            skipped="库目录里还没有 overtone.profile.toml",
+        )
+    try:
+        return library.sync_from_prefix()
+    except AppError as exc:
+        return ModSyncReport(
+            library=str(library.root),
+            profile=str(library.profile),
+            errors=[str(exc)],
+        )

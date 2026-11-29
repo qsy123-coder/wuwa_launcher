@@ -105,6 +105,18 @@ class AppConfig:
     overtone_payload: str = ""
     overtone_allow_drift: bool = False
     overtone_start_client_directly: bool = False
+    # Overtone 的 Mod 库（含 overtone.profile.toml 的目录）。留空时按
+    # %APPDATA%\Overtone\settings.ini 的 [Game.wuwa] Library= 自动发现。
+    # Overtone 不读 3DMigoto 的 DISABLED_ 前缀，只认 profile 的 [drawn]
+    # selected；启动前按文件夹前缀同步 profile，JASM/XXMI 的开关才生效。
+    overtone_library: str = ""
+    overtone_sync_mods: bool = True
+    # 外部 F7 按键菜单默认关闭：Overtone 的 Home 覆盖层自带 switch/slider/look
+    # 控件面板，F7 留给 Overtone 的 Close-up fade。需要旧的外部菜单时再打开。
+    overtone_key_menu: bool = False
+    # Timbre 可执行文件；Overtone 的库描述（overtone.mod.toml）由 Timbre 的
+    # intake 生成，JASM/XXMI 只复制文件。留空时自动查找常见安装位置。
+    timbre_exe: str = ""
     # ReShade 滤镜：启动前把 shader/texture 搜索路径与预设写进对应模式的
     # ReShade.ini。Overtone 模式按 <base>.reshade.dll 约定把 ReShade 链在
     # 宿主后面（实验特性，默认开，关掉则 Overtone 不带滤镜）。
@@ -150,6 +162,8 @@ class AppConfig:
                 "use_bundled_xxmi",
                 "overtone_allow_drift",
                 "overtone_start_client_directly",
+                "overtone_sync_mods",
+                "overtone_key_menu",
                 "reshade_enabled",
                 "reshade_overtone_chain",
                 "reshade_light_for_overtone",

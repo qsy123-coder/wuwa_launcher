@@ -9,7 +9,7 @@ from . import APP_MUTEX, APP_NAME, __version__
 from .app import Application
 from .core import startup_log
 from .core.diagnostics import log_error
-from .core.errors import AppError
+from .core.errors import AppError, ErrorCode
 from .core.paths import check_environment
 
 
@@ -36,6 +36,53 @@ def build_parser() -> argparse.ArgumentParser:
         "--overtone-direct",
         action="store_true",
         help="Overtone 模式直接启动 Client-Win64-Shipping.exe（默认走 Wuthering Waves.exe）",
+    )
+    parser.add_argument(
+        "--overtone-library",
+        type=Path,
+        help="覆盖 Overtone Mod 库目录（含 overtone.profile.toml 的目录）",
+    )
+    parser.add_argument(
+        "--no-mod-sync",
+        action="store_true",
+        help="启动 Overtone 时不按文件夹 DISABLED_ 前缀自动同步 profile",
+    )
+    parser.add_argument(
+        "--mods",
+        action="store_true",
+        help="列出 Mod 以及 Overtone profile 的激活状态（JSON）",
+    )
+    parser.add_argument(
+        "--mods-sync",
+        action="store_true",
+        help="按文件夹 DISABLED_ 前缀同步 Overtone 的 [drawn] 列表",
+    )
+    parser.add_argument(
+        "--mod-enable",
+        action="append",
+        metavar="MOD",
+        help="启用 Mod：去掉 DISABLED_ 前缀并写入 profile（可重复）",
+    )
+    parser.add_argument(
+        "--mod-disable",
+        action="append",
+        metavar="MOD",
+        help="停用 Mod：加 DISABLED_ 前缀并移出 profile（可重复）",
+    )
+    parser.add_argument(
+        "--mods-import",
+        action="store_true",
+        help="启动/重启 Timbre，把新装 Mod 导入 Overtone 库并等待 intake 完成",
+    )
+    parser.add_argument(
+        "--timbre-exe",
+        type=Path,
+        help="Timbre 可执行文件路径（默认自动查找 F:\\Timbre\\timbre.exe 等）",
+    )
+    parser.add_argument(
+        "--restart-timbre",
+        action="store_true",
+        help="Timbre 已在运行时先关闭再重启（它只在启动时做 intake）",
     )
     parser.add_argument(
         "--reshade",
@@ -126,6 +173,12 @@ def _apply_overrides(app: Application, args: argparse.Namespace) -> None:
         app.config.overtone_payload = str(args.overtone_payload)
     if getattr(args, "overtone_direct", False):
         app.config.overtone_start_client_directly = True
+    if getattr(args, "overtone_library", None):
+        app.config.overtone_library = str(args.overtone_library)
+    if getattr(args, "no_mod_sync", False):
+        app.config.overtone_sync_mods = False
+    if getattr(args, "timbre_exe", None):
+        app.config.timbre_exe = str(args.timbre_exe)
     if getattr(args, "reshade", False):
         app.config.reshade_enabled = True
     if getattr(args, "no_reshade", False):
@@ -157,6 +210,11 @@ def _command_name(args: argparse.Namespace) -> str:
         "restore_baseline",
         "logs",
         "filters",
+        "mods",
+        "mods_sync",
+        "mods_import",
+        "mod_enable",
+        "mod_disable",
     ):
         if getattr(args, name, None):
             return name
@@ -164,7 +222,14 @@ def _command_name(args: argparse.Namespace) -> str:
 
 
 def _json_print(data: object) -> None:
-    print(json.dumps(data, ensure_ascii=False, indent=2))
+    text = json.dumps(data, ensure_ascii=False, indent=2)
+    try:
+        print(text)
+    except UnicodeEncodeError:
+        # A Chinese console is GBK and mod names may carry Korean kana or
+        # other code points it cannot encode.  Emit an equivalent ASCII JSON
+        # instead of failing the whole command.
+        print(json.dumps(data, ensure_ascii=True, indent=2))
 
 
 def log_locations(app: Application | None = None) -> dict[str, object]:
@@ -198,7 +263,7 @@ def log_locations(app: Application | None = None) -> dict[str, object]:
     }
 
 
-def _wait_for_elevated_child(timeout: float = 10.0) -> bool:
+def _wait_for_elevated_child(timeout: float = 10.0, show_fatal: bool = True) -> bool:
     """Wait for the elevated process to write a new startup marker.
 
     The parent process is invisible (windowed build), so if the child dies on
@@ -228,13 +293,14 @@ def _wait_for_elevated_child(timeout: float = 10.0) -> bool:
         except (OSError, ValueError):
             pass
         time.sleep(0.4)
-    startup_log.log("gui: 提权子进程 10 秒内没有写出启动日志", "ERROR")
-    startup_log.show_fatal_box(
-        "启动器没有继续运行",
-        "以管理员身份启动的进程没有写出任何日志，可能被安全软件拦截。\n\n"
-        f"日志目录：{directory}\n"
-        "请把 startup.log / last-run.json 发回。",
-    )
+    startup_log.log(f"gui: 提权子进程 {timeout:.0f} 秒内没有写出启动日志", "ERROR")
+    if show_fatal:
+        startup_log.show_fatal_box(
+            "启动器没有继续运行",
+            "以管理员身份启动的进程没有写出任何日志，可能被安全软件拦截。\n\n"
+            f"日志目录：{directory}\n"
+            "请把 startup.log / last-run.json 发回。",
+        )
     return False
 
 
@@ -253,9 +319,18 @@ def _run_gui(app: Application, argv: list[str] | None = None) -> int:
             if result > 32:
                 startup_log.mark_phase("gui-elevated-child")
                 if os.environ.get("WUWA_NO_CHILD_WAIT") != "1":
-                    _wait_for_elevated_child()
-                return 0
-            startup_log.log("gui: 提权未成功，继续以当前权限运行", "WARNING")
+                    if _wait_for_elevated_child(timeout=20.0, show_fatal=False):
+                        return 0
+                    # UAC was ignored/dismissed.  Leaving no window at all made
+                    # the double-click look broken; keep running unelevated and
+                    # let the F7 menu's "以管理员重启" release the mutex and retry.
+                    startup_log.log(
+                        "gui: UAC 未确认，继续以当前权限运行", "WARNING"
+                    )
+                else:
+                    return 0
+            else:
+                startup_log.log("gui: 提权未成功，继续以当前权限运行", "WARNING")
         instance = SingleInstance(APP_MUTEX)
         startup_log.log(f"gui: 单实例 already_running={instance.already_running}")
         if instance.already_running:
@@ -271,6 +346,7 @@ def _run_gui(app: Application, argv: list[str] | None = None) -> int:
         startup_log.log_exception(exc, "GUI 启动前置检查失败")
         raise
 
+    app.app_mutex = instance
     try:
         app.run_gui()
         return 0
@@ -355,6 +431,67 @@ def _dispatch(
         if app.config.wwmi_dir:
             report["mods"] = count_mods(Path(app.config.wwmi_dir) / "Mods").to_dict()
         _json_print(report)
+        return 0
+
+    if (
+        args.mods
+        or args.mods_sync
+        or args.mods_import
+        or args.mod_enable
+        or args.mod_disable
+    ):
+        from .core.overtone_mods import OvertoneModLibrary
+
+        wwmi_dir = app.config.wwmi_dir
+        if not wwmi_dir:
+            report = check_environment(app.config)
+            wwmi_dir = str(report.wwmi.path) if report.wwmi.path else ""
+        library = OvertoneModLibrary.discover(
+            app.config,
+            wwmi_dir=wwmi_dir or None,
+        )
+        if library is None:
+            raise AppError(
+                ErrorCode.OVERTONE_MOD_PROFILE,
+                "未找到 Overtone Mod 库",
+                hint=(
+                    "先以 Overtone 模式启动一次游戏，让 Overtone 生成 "
+                    "overtone.profile.toml；或用 --overtone-library 指定目录"
+                ),
+            )
+        output: dict[str, object] = {
+            "library": str(library.root),
+            "profile": str(library.profile),
+        }
+        selectors = [
+            (name, True) for name in (args.mod_enable or [])
+        ] + [(name, False) for name in (args.mod_disable or [])]
+        if selectors:
+            changes: list[dict[str, object]] = []
+            for name, enabled in selectors:
+                try:
+                    changes.append(
+                        library.set_enabled(name, enabled).to_dict()
+                    )
+                except AppError as exc:
+                    changes.append(
+                        {"selector": name, "error": str(exc), "code": exc.code}
+                    )
+            output["changes"] = changes
+        if args.mods_sync:
+            try:
+                output["sync"] = library.sync_from_prefix().to_dict()
+            except AppError as exc:
+                output["sync"] = {"error": str(exc), "code": exc.code}
+        if args.mods_import:
+            from .core.overtone_import import run_intake
+
+            output["intake"] = run_intake(
+                app.config, restart=bool(args.restart_timbre)
+            ).to_dict()
+        if args.mods:
+            output["status"] = library.status()
+        _json_print(output)
         return 0
 
     if args.prepare:

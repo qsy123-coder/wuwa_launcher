@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import os
 import re
+import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -65,6 +66,111 @@ OVERTONE_FILES: dict[str, tuple[str, str]] = {
 OVERTONE_DEPLOYED = {src: dst for src, (dst, _) in OVERTONE_FILES.items()}
 OVERTONE_PINS = {src: digest for src, (_, digest) in OVERTONE_FILES.items()}
 OVERTONE_VERSION = "26.1114.0"
+
+# Overtone persists the Settings page in %APPDATA%\Overtone\settings.ini under
+# [Runtime.<game>] (NoProximityFade lands there when its hotkey is used).  The
+# overtone.settings.json next to dxgi.dll is only the schema/defaults table and
+# is not what the runtime reads.  FadeKey defaults to F7, the key the
+# launcher's own F7 mod menu needs; Overtone registers it globally, blocking
+# RegisterHotKey.
+FADE_KEY = "FadeKey"
+FADE_KEY_REPLACEMENT = "Shift+F7"
+RUNTIME_SECTION = "Runtime.wuwa"
+
+
+def overtone_settings_ini() -> Path | None:
+    appdata = os.environ.get("APPDATA")
+    if not appdata:
+        return None
+    return Path(appdata) / "Overtone" / "settings.ini"
+
+
+def _write_ini(target: Path, lines: list[str], newline: str) -> None:
+    payload = newline.join(lines) + newline
+    handle = tempfile.NamedTemporaryFile(
+        "w",
+        encoding="utf-8",
+        newline="",
+        dir=str(target.parent),
+        prefix=f".{target.name}-",
+        suffix=".tmp",
+        delete=False,
+    )
+    temp_path = Path(handle.name)
+    try:
+        with handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp_path, target)
+    finally:
+        if temp_path.exists():
+            try:
+                temp_path.unlink()
+            except OSError:
+                pass
+
+
+def ensure_fade_key_free(
+    path: Path | str | None = None,
+    replacement: str = FADE_KEY_REPLACEMENT,
+) -> tuple[str, str]:
+    """Move Overtone's Close-up fade off F7 in its runtime settings.
+
+    Overtone reads ``[Runtime.wuwa]`` from ``%APPDATA%\\Overtone\\settings.ini``
+    at startup.  Only a stock ``F7``/``VK_F7`` is rewritten; a user-chosen key
+    is left alone.  Other lines, sections and the file's CRLF style survive.
+    Returns ``(old, new)``.
+    """
+    target = Path(path) if path else overtone_settings_ini()
+    if target is None or not target.is_file():
+        return ("", "")
+    try:
+        # newline="" keeps the file's CRLF so the rewrite does not turn the
+        # whole settings.ini into LF.
+        with target.open("r", encoding="utf-8-sig", newline="") as handle:
+            text = handle.read()
+    except (OSError, UnicodeDecodeError):
+        return ("", "")
+    newline = "\r\n" if "\r\n" in text else "\n"
+    lines = text.splitlines()
+    section = ""
+    for index, line in enumerate(lines):
+        stripped = line.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            section = stripped[1:-1].strip()
+            continue
+        if section.lower() != RUNTIME_SECTION.lower():
+            continue
+        key, sep, value = stripped.partition("=")
+        if not sep or key.strip().lower() != FADE_KEY.lower():
+            continue
+        current = value.strip().strip("\"'")
+        if current and current.lower() not in {"f7", "vk_f7"}:
+            return (current, current)
+        indent = line[: len(line) - len(line.lstrip())]
+        lines[index] = f"{indent}{FADE_KEY}={replacement}"
+        _write_ini(target, lines, newline)
+        return (current or "F7", replacement)
+
+    # No FadeKey line: add it just inside [Runtime.wuwa], or add the section.
+    out: list[str] = []
+    inserted = False
+    for line in lines:
+        out.append(line)
+        if (
+            not inserted
+            and line.strip().lower() == f"[{RUNTIME_SECTION.lower()}]"
+        ):
+            out.append(f"{FADE_KEY}={replacement}")
+            inserted = True
+    if not inserted:
+        if out and out[-1].strip():
+            out.append("")
+        out.append(f"[{RUNTIME_SECTION}]")
+        out.append(f"{FADE_KEY}={replacement}")
+    _write_ini(target, out, newline)
+    return ("F7", replacement)
 
 # Files Overtone owns inside Win64; they must not be treated as a DX11 proxy.
 OVERTONE_WIN64_FILES = tuple(OVERTONE_DEPLOYED.values())
@@ -364,6 +470,27 @@ class OvertoneLauncher:
                 context={"problems": problems[:8]},
             )
 
+        # Overtone draws whatever overtone.profile.toml lists, not the
+        # DISABLED_ folder prefix 3DMigoto honours.  Reconcile the profile
+        # from the folder prefixes first so JASM / XXMI / manual renames take
+        # effect in Overtone too.  A broken profile must not block the launch.
+        mod_sync: dict[str, object] | None = None
+        if bool(getattr(self.config, "overtone_sync_mods", True)):
+            try:
+                from .overtone_mods import sync_overtone_mods
+
+                report = sync_overtone_mods(
+                    self.config,
+                    wwmi_dir=getattr(self.config, "wwmi_dir", "") or None,
+                )
+                mod_sync = report.to_dict()
+                if on_status:
+                    on_status(report.summary())
+            except Exception as exc:
+                mod_sync = {"error": str(exc)}
+                if on_status:
+                    on_status(f"Mod 状态同步失败（不影响启动）：{exc}")
+
         from .reshade_filters import ReshadeFilters
 
         filters = ReshadeFilters(self.config, self.game)
@@ -502,5 +629,6 @@ class OvertoneLauncher:
             "overtone_version": run["version"] if run else "",
             "overtone_log": str(self.log_path) if self.log_path else "",
             "log_line": run["line"] if run else "",
+            "mods": mod_sync,
         }
         return payload

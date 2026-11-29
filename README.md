@@ -35,6 +35,7 @@ dist\WuWaLauncher-portable-0.2.14-20261125.zip   # 解压即用（约 780 MB，�
 - DLSS5 神经渲染运行时按显卡自动选择：RTX 20/30、40、50 各用专用版；启动失败会先切内置 XXMI 再试，仍失败才落通用版；识别不到显卡时用通用版。
 - `[RenoDX.DLSS5]` 新装默认 `NRPasses=1`、`NRResolutionScale=0.6`、`NRLookMode=0`、`NRLookStabilize=0`；每次 DX11 启动前强制 `NRPasses<=1`、`NRResolutionScale<=0.6`、`NRLookStabilize=0`，避免多层/全分辨率触发 D3D11 bridge lost，以及 NR 时域稳定化引起的画面闪烁。
 - Mod 放在 `data\XXMI\WWMI\Mods`；旧 XXMI（含 `%APPDATA%\XXMI Launcher\WWMI\Mods`）里的 Mod 会在首次准备/一键修复时自动复制过来，原目录不动。
+- 「Mod 管理」窗口：一个开关同时改文件夹 `DISABLED_` 前缀和 Overtone 的 `overtone.profile.toml`；JASM / XXMI 改完文件夹后点「从文件夹同步」即可让 Overtone 生效。
 - 手动选择只含 WWMI 的 XXMI（缺 `WWMI\reshade\d3d12.dll`、`d3d11.dll` 或 `XXMI Launcher.exe`）时，纯英文路径会从内置 XXMI 自动补齐缺失文件，不覆盖已有文件；路径含中文或补不齐时自动改用内置 XXMI（3DMigoto 在非 ASCII 路径下会在游戏首帧退出）。
 - 不完整的已有 XXMI（缺 `WWMI\reshade\d3d12.dll` 或 `Core\WWMI`）在自动扫描时会被跳过，自动改用内置 XXMI。
 - 切回 DX11 时自动清理游戏目录里残留的 DX12 ReShade `dxgi.dll`，避免 `E032` 注入冲突。
@@ -97,6 +98,76 @@ wuwa-dx12-launcher --switch overtone --overtone-payload "D:\Overtone\payload"
 
 切回 DX11/DX12 时会自动移除 Overtone 的四个文件；切走前的文件都在
 `%APPDATA%\WuWaDX12Launcher\backups` 里，`--restore-baseline` 可回到 DX11 基线。
+
+### Overtone 的 Mod 开关（与 WWMI / JASM 同步）
+
+3DMigoto 在 `WWMI\d3dx.ini` 里用 `exclude_recursive = DISABLED*` 跳过被停用的
+Mod，所以 JASM / XXMI 给文件夹加 `DISABLED_` 前缀对 DX11 有效。Overtone 不走
+3DMigoto 的 include 扫描，它只画 `overtone.profile.toml` 里 `[drawn] selected`
+列出的 Mod（按每个 Mod 的 `overtone.mod.toml` 里的 `id`）。因此只改文件夹名，
+Overtone 完全看不到——这就是“JASM 开关对 Overtone 无效”的原因。
+
+启动器现在做双向桥接：
+
+- 启动 Overtone 前，自动按文件夹前缀重写 `[drawn] selected`；
+- 启动器窗口打开期间，每秒检查 Mod 文件夹（不只是启动前）：JASM 桌面浮窗
+  （Ctrl+Alt+J）勾选后约 1–2 秒自动写入 profile，Overtone 热重载，游戏内立即生效；
+  启动器关闭时，改动会在下次用启动器进 Overtone 时同步；
+- 「Mod 管理」窗口里拨动开关，会同时改文件夹名和 profile；
+- JASM / XXMI 自己改完文件夹后，也可点「从文件夹同步」按文件夹状态覆盖 profile；
+- JASM / XXMI 新装的 Mod 只是源文件；Overtone 的库需要 **Timbre 的 intake** 生成
+  `overtone.mod.toml` 描述。点「Timbre 导入」（Timbre 在运行时先确认重启）会启动
+  Timbre、等待 `intake ... took` 完成并重新统计；之后在 Overtone Home 点
+  **Read the library again**，或重进游戏。RabbitFX / 隐藏 UID 这类没有可描述网格的
+  前置会被标 `nothing describes it`，Overtone 永远不列，两边 Mod 数量不会相等；
+- 写 profile 前会备份到 `<库>\.overtone\backups`，并递增 `serial`；Overtone
+  检测到文件变化会热重载（游戏内无需重启）。
+
+JASM 的 **F7 游戏内菜单**（`JASM_Menu.ini` + `JASM_Menu/`）是 3DMigoto 产物，靠
+`[Key*]`、`[Present]` 和自定义 shader 绘制；Overtone 不加载 3DMigoto，所以这套
+菜单在 Overtone 模式下不会出现。桌面浮窗（Ctrl+Alt+J）是独立的外部窗口，能显示，
+勾选动作就是改文件夹前缀，上面那条监视会把它同步进 Overtone。JASM 自带启动命令
+`Start Wuthering Waves (XXMI)` 启动的是 DX11/XXMI；要在 Overtone 下玩请用本启动器。
+
+库目录默认读 `%APPDATA%\Overtone\settings.ini` 的 `[Game.wuwa] Library=`，找不到
+时用 `WWMI\Mods`；也可以用 `--overtone-library` 或配置项 `overtone_library` 指定。
+没有 `overtone.mod.toml` 的 Mod（Overtone 还没转换，例如 RabbitFX 这类前置）会显示
+“未入库”，开关只对 DX11/JASM 生效。
+
+```powershell
+wuwa-dx12-launcher --mods                 # 列出 Mod / 文件夹状态 / Overtone 激活状态
+wuwa-dx12-launcher --mods-sync            # 按文件夹前缀同步 profile（JASM 改完后用）
+wuwa-dx12-launcher --mods-import          # 启动 Timbre，导入新 Mod 的描述并等待完成
+wuwa-dx12-launcher --mods-import --restart-timbre  # Timbre 已在运行时先关再开
+wuwa-dx12-launcher --mod-disable "名字"    # 加 DISABLED_ 前缀并移出 profile
+wuwa-dx12-launcher --mod-enable "名字"     # 去前缀并写回 profile
+wuwa-dx12-launcher --no-mod-sync          # 本次启动不自动同步
+```
+
+“以文件夹为准”是唯一状态来源：在 Overtone 覆盖层里临时开关 Mod，下次通过启动器
+启动时会按文件夹前缀恢复。
+
+### 按键菜单：直接用 Overtone 原生 Home 覆盖层
+
+Overtone 的 Home 覆盖层自带每个 Mod 的 controls 面板，游戏内 D3D12 绘制，
+点击到生效约 1 帧（60fps ≈ 17ms）：
+
+1. 游戏内按 **Home** 打开 Overtone 覆盖层；
+2. 进 **Wardrobe**（Ctrl+1），Q/E 切角色或搜索 Mod；
+3. 选中/穿上 Mod，按 **→**（或点 **Show its controls**）；
+4. 面板列出 `switch` / `slider` / `look` 行，点击、Enter、←/→ 直接改；
+   `Next key` / `Back key` 改绑定，`Key:` 显示当前键；
+5. 不在场的角色/部件显示 `not on screen` / `only with …` 并禁用。
+
+**F7 保持为 Overtone 的 Close-up fade（近距虚化）**：启动器不再占用 F7，也不再改
+`%APPDATA%\Overtone\settings.ini` 的 `FadeKey`。主界面的「Overtone 菜单」按钮只弹
+出上面的操作提示，不发送按键、不需要管理员。
+
+旧的外部 F7 置顶窗口保留为可选：配置项 `overtone_key_menu` 设为 `true` 才启用
+（默认 `false`）。启用时它会用轮询兜底，并可能与 JASM 浮窗/Overtone 抢 F7，
+日常使用直接用 Home 面板即可。
+
+JASM 的 F7 菜单仍是 3DMigoto 产物，只在 DX11 下可用；Overtone 下用 Home。
 
 ### ReShade 滤镜（三种模式通用）
 
