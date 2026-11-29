@@ -27,8 +27,8 @@ dist\WuWaLauncher-portable-0.2.14-20261125.zip   # 解压即用（约 780 MB，�
 
 便携版特性：
 
-- 不需要安装 Python / XXMI；`payload` 内置核心。**ReShade 不再随包分发**：
-  DX11 / DX12 使用你自己安装的 ReShade，DX12 Overtone 不需要 ReShade。
+- 不需要安装 Python / XXMI / ReShade；`payload` 内置核心和 ReShade。
+  **Overtone 模式不加载 ReShade**；DX11 / DX12 的 ReShade 保持原样。
 - 已有 `F:\XXMI` 的用户自动复用现有 XXMI；没有的用户从 `payload` 释放到 `data\XXMI`。
 - 首次在 `data\XXMI\Resources\Security` 生成 ECDSA P-384 密钥，签名 `extra_libraries`，不把私钥打进 payload。
 - 默认 DX11；RenoDX 1114 自动结束进程重试一次。
@@ -179,44 +179,27 @@ Overtone 的 Home 覆盖层自带每个 Mod 的 controls 面板，游戏内 D3D1
 
 JASM 的 F7 菜单仍是 3DMigoto 产物，只在 DX11 下可用；Overtone 下用 Home。
 
-### ReShade 滤镜（三种模式通用）
+### ReShade 滤镜（DX11 / DX12）
 
-启动前把 shader/texture 搜索路径与选中的预设写进当前模式的 `ReShade.ini`：
+ReShade 仍随 payload 内置，只用于 DX11 / DX12；**Overtone 模式不加载 ReShade**。
 
-| 模式 | ReShade 位置 | 配置 |
-|---|---|---|
-| DX11 | XXMI 的 `WWMI\reshade\d3d12.dll` | `WWMI\reshade\ReShade.ini` |
-| DX12 | `Win64\dxgi.dll` | `Win64\ReShade.ini` |
-| DX12 Overtone | `Win64\dxgi.reshade.dll`（链在 Overtone 之后） | `Win64\ReShade.ini` |
+| 模式 | ReShade |
+|---|---|
+| DX11 | XXMI 的 `WWMI\reshade\d3d12.dll`，配置 `WWMI\reshade\ReShade.ini` |
+| DX12 | `Win64\dxgi.dll`，配置 `Win64\ReShade.ini` |
+| DX12 Overtone | **不使用**：切换时移除 `Win64\dxgi.reshade.dll`，启动不写滤镜 |
 
-- 已存在的 `EffectSearchPaths` / `TextureSearchPaths` 条目保留，只补缺失目录；
-  预设留空时不动文件里已有的 `PresetPath`。
-- 默认扫描 `WWMI\reshade\reshade-shaders\Shaders`、`WWMI\reshade\presets`、
-  `Win64\presets`，以及当前 `PresetPath` 所在目录（预设包通常放同一文件夹）。
-- 设置页「滤镜」标签：启用开关、预设下拉框、额外 Shaders/预设目录。
-- Overtone 的链式加载按 Overtone 的 `<base>.reshade.dll` 约定部署，属实验特性；
-  不想用就在设置里关掉「Overtone 模式链式加载 ReShade」。
-
-#### Overtone 链式为什么要用轻量预设
-
-链在 Overtone 后面的 ReShade 只能看到游戏自身的 depth buffer：Overtone 替换的
-mod 角色不写入深度，MXAO、SuperDepth3D、DOF 这类深度效果会把上一帧的深度套在
-当前画面上——人物移动时脸上/身边会挂着一层跟不上的人影，同时多出 2-3 个全屏
-pass（实测 120+ 掉到 70 左右）。
-
-所以 Overtone 模式默认换成启动器生成的
-`%APPDATA%\WuWaDX12Launcher\presets\WuWa Overtone Light.ini`，只保留
-`Clarity / Vibrance / LumaSharpen / Levels` 四个颜色与锐化效果，并写入
-`PerformanceMode=1`、`SkipLoadingDisabledEffects=1`。你的原预设仍用于 DX11 和
-普通 DX12；想在 Overtone 下强行用重预设，取消「Overtone 链式时使用轻量预设」
-或加 `--no-reshade-light`。
+- 设置页「滤镜」的启用开关、预设、额外 Shaders/预设目录只作用于 DX11/DX12；
+  Overtone 的两个链式选项已经灰掉。
+- 之前 Overtone 链式 ReShade 的轻量预设逻辑保留在代码里但不再启用；
+  `--no-reshade-chain` / `--no-reshade-light` 现在只是兼容旧脚本的空操作。
+- `--reshade` / `--preset` / `--filters` / `--no-reshade` 仍按原样作用于 DX11/DX12。
 
 ```powershell
 wuwa-dx12-launcher --reshade --preset "3 best柔和版"     # 按名字找预设
 wuwa-dx12-launcher --preset "F:\...\预设\HDR+.ini"       # 按路径
-wuwa-dx12-launcher --filters                             # 看当前预设列表与链状态
-wuwa-dx12-launcher --no-reshade                          # 启动时不动滤镜配置
-wuwa-dx12-launcher --no-reshade-chain                    # Overtone 不链 ReShade
+wuwa-dx12-launcher --filters                             # 看当前预设列表
+wuwa-dx12-launcher --no-reshade                          # DX11/DX12 启动时不动滤镜配置
 ```
 
 ## 前置条件
@@ -246,7 +229,7 @@ wuwa-dx12-launcher --no-reshade-chain                    # Overtone 不链 ReSha
 - DX11 入口：`XXMI Launcher.exe -x WWMI -n`，自动同步 `resource_tier`，不改 `extra_libraries`/签名/`d3dx.ini`。
 - 三模式切换：一次点击结束游戏/XXMI → 备份 → 安装 → 哈希校验 → 启动；失败自动回滚并清理新文件。
 - DX12 Overtone：从 Timbre 的 payload 部署 `dxgi.dll`/`d3d12.dll`/`dxcompiler.dll`/`overtone.settings.json`，按 `-dx12 -d3d12 -krqlv=<档位>` 启动，并用 `overtone.log` 的 run 记录确认注入。
-- ReShade 滤镜：启动前沿用/合并 `EffectSearchPaths`、`TextureSearchPaths`，写入选中预设；DX11/DX12/Overtone 三模式都接，Overtone 用 `dxgi.reshade.dll` 链式加载。
+- ReShade 滤镜：DX11/DX12 共用；Overtone 不加载 ReShade。
 - RenoDX 1114：自动结束进程并重试一次。
 - 日志与错误码。
 

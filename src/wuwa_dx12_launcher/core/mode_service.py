@@ -80,9 +80,10 @@ class DualModeService:
                 else None
             ),
             overtone_allow_drift=bool(self.config.overtone_allow_drift),
-            reshade_chain=bool(
-                self.config.reshade_enabled and self.config.reshade_overtone_chain
-            ),
+            # Overtone never chains ReShade: the DX11/DX12 payload keeps its
+            # ReShade, but the Overtone plan removes dxgi.reshade.dll and does
+            # not apply filter settings.
+            reshade_chain=False,
             reshade_chain_source=self.paths.modes / "dx12" / "dxgi.dll",
         )
         guard = ProcessGuard()

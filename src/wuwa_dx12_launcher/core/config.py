@@ -124,7 +124,9 @@ class AppConfig:
     reshade_preset: str = ""
     reshade_shader_dirs: str = ""
     reshade_preset_dirs: str = ""
-    reshade_overtone_chain: bool = True
+    # Overtone 模式不加载 ReShade：不部署 dxgi.reshade.dll，也不应用滤镜。
+    # DX11 / DX12 不受影响，仍使用 payload 里的 ReShade。
+    reshade_overtone_chain: bool = False
     # Chained ReShade sees Overtone's mod draws but the game's depth buffer,
     # so depth-based effects (MXAO, SuperDepth3D, DOF) smear a ghost layer
     # behind characters.  The light preset keeps colour/sharpen only.

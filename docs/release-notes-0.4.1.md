@@ -2,23 +2,17 @@
 
 发布日期：2026-11-29
 
-## 打包：不再内置 ReShade
+## Overtone 不加载 ReShade（DX11 / DX12 不变）
 
-发布包不再包含 ReShade 的两个代理 DLL：
+只改 Overtone 模式：
 
-- `payload\XXMI\WWMI\reshade\d3d12.dll`
-- `payload\dx12\dxgi.dll`
-
-`payload\XXMI\WWMI\reshade\renodx-dlss5.addon64`、`ReShade.ini` 和 DLSS5 运行时仍保留；
-DX11 / DX12 模式需要用户自己安装 ReShade（Overtone 模式不需要 ReShade）。
-
-需要旧的内置方式时：
-
-```powershell
-python tools\build_payload.py --xxmi-root F:\XXMI --win64 "...\Win64" --output .build\payload --with-reshade
-```
-
-`build_release.ps1` 默认不再带这两个文件。
+- payload **仍按原样内置 ReShade**（`WWMI\reshade\d3d12.dll`、`dx12\dxgi.dll`），
+  DX11 / DX12 的行为、滤镜和检测都不变；
+- Overtone 模式强制不链式加载：切换 Overtone 时移除 `Win64\dxgi.reshade.dll`，
+  `OvertoneLauncher` 不再写 `ReShade.ini`、不再应用滤镜；
+- 设置页的两个 Overtone 链式选项已灰掉；`reshade_overtone_chain` 默认 `false`；
+  旧配置里的 `true` 也不会让 Overtone 再加载 ReShade；
+- `--no-reshade-chain` / `--no-reshade-light` 现在只是兼容旧脚本的空操作。
 
 ## Overtone：干净机器自动建立库
 
@@ -50,9 +44,10 @@ Overtone 只在 `%APPDATA%\Overtone\settings.ini` 的 `[Game.wuwa] Library=` 指
 
 诊断结论：
 
-- Overtone 运行时**确实注入了**：`Win64\ReShade.log` 明确写着 ReShade 从
+- Overtone 运行时**确实注入了**：0.4.0 的 `Win64\ReShade.log` 明确写着 ReShade 从
   `dxgi.reshade.dll` 加载进 `Client-Win64-Shipping.exe`，这条链只有 Overtone
-  宿主会加载；`mode_status.overtone_deployed=true`。
+  宿主会加载；`mode_status.overtone_deployed=true`。0.4.1 起 Overtone 不再链
+  ReShade，这条日志不会再出现。
 - 没有效果是因为库为空：`data\XXMI\WWMI\Mods` 只有
   `DISABLED_穗穗-月夜v3.6.2（0）by nom` 和 `0` 两个目录，没有任何
   `overtone.mod.toml`；那台机器没有 Timbre，也没有 Overtone 的 settings.ini。
@@ -67,6 +62,6 @@ Home → Wardrobe（Ctrl+1）→ 选中 Mod → → `Show its controls`；外部
 
 ## 验证
 
-- 全量测试 213 项通过。
+- 全量测试 212 项通过。
 - 0.4.1 包不再含 `payload\XXMI\WWMI\reshade\d3d12.dll`、`payload\dx12\dxgi.dll`。
 - 包里仍有 `payload\overtone\` 四个运行时文件。

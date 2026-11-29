@@ -61,12 +61,10 @@ class SettingsWindow(ctk.CTkToplevel):
         self.reshade_preset_var = ctk.StringVar(value=config.reshade_preset)
         self.reshade_shader_dirs_var = ctk.StringVar(value=config.reshade_shader_dirs)
         self.reshade_preset_dirs_var = ctk.StringVar(value=config.reshade_preset_dirs)
-        self.reshade_chain_var = ctk.BooleanVar(
-            value=bool(config.reshade_overtone_chain)
-        )
-        self.reshade_light_var = ctk.BooleanVar(
-            value=bool(config.reshade_light_for_overtone)
-        )
+        # Overtone no longer loads ReShade; both options stay off and
+        # disabled so a stale config cannot imply otherwise.
+        self.reshade_chain_var = ctk.BooleanVar(value=False)
+        self.reshade_light_var = ctk.BooleanVar(value=False)
         self.status_var = ctk.StringVar(value="")
 
         self.grid_columnconfigure(0, weight=1)
@@ -251,7 +249,7 @@ class SettingsWindow(ctk.CTkToplevel):
             box,
             text="启动前把 Shader 搜索路径与预设写进对应模式的 ReShade.ini。\n"
                  "DX11 用 WWMI\\reshade\\ReShade.ini；DX12 用 Win64\\ReShade.ini；"
-                 "Overtone 模式按 dxgi.reshade.dll 约定链式加载 ReShade。",
+                 "Overtone 模式不加载 ReShade；DX11/DX12 各自使用自己的 ReShade。",
             justify="left",
             anchor="w",
             wraplength=620,
@@ -324,23 +322,25 @@ class SettingsWindow(ctk.CTkToplevel):
 
         ctk.CTkCheckBox(
             box,
-            text="Overtone 模式链式加载 ReShade（dxgi.reshade.dll，实验）",
+            text="Overtone 模式加载 ReShade（已停用：Overtone 不再链式加载）",
             variable=self.reshade_chain_var,
             onvalue=True,
             offvalue=False,
+            state="disabled",
         ).grid(row=5, column=0, columnspan=3, sticky="w", pady=(10, 4))
 
         ctk.CTkCheckBox(
             box,
-            text="Overtone 链式时使用轻量预设（关闭 MXAO/SuperDepth3D 等深度效果）",
+            text="Overtone 链式时使用轻量预设（已停用）",
             variable=self.reshade_light_var,
             onvalue=True,
             offvalue=False,
+            state="disabled",
         ).grid(row=6, column=0, columnspan=3, sticky="w", pady=(2, 4))
         ctk.CTkLabel(
             box,
-            text="链在 Overtone 后面的 ReShade 看不到 mod 角色的深度，深度类效果会"
-                 "在人物边缘留下跟不上的残影，也会明显掉帧；轻量预设只做颜色与锐化。",
+            text="Overtone 模式不加载 ReShade：不部署 dxgi.reshade.dll，也不写滤镜。"
+                 "DX11 / DX12 的 ReShade 与滤镜保持原样。",
             justify="left",
             anchor="w",
             wraplength=620,

@@ -143,7 +143,6 @@ def build_payload(
     output: Path,
     with_shaders: bool,
     overtone_payload: Path | None = None,
-    with_reshade: bool = False,
 ) -> Path:
     if output.exists():
         shutil.rmtree(output)
@@ -195,10 +194,6 @@ def build_payload(
             name = item.name
             if name.lower() in {"reshade-shaders", "cache"} and not with_shaders:
                 continue
-            # ReShade is a user-supplied component; do not redistribute its
-            # proxy DLLs unless a build explicitly asks for the old bundle.
-            if not with_reshade and name.lower() in {"d3d12.dll", "dxgi.dll"}:
-                continue
             if name.lower().endswith((".log", ".png")) or is_stray_name(name):
                 continue
             lowered = name.lower()
@@ -238,14 +233,8 @@ def build_payload(
     dx12 = output / "dx12"
     dx12.mkdir(parents=True)
     reshade_dll = wwmi_src / "reshade" / "d3d12.dll"
-    if with_reshade and reshade_dll.is_file():
+    if reshade_dll.is_file():
         shutil.copy2(reshade_dll, dx12 / "dxgi.dll")
-    elif not with_reshade:
-        print(
-            "reshade: excluded from payload (pass --with-reshade to bundle "
-            "ReShade proxy DLLs; DX11/DX12 then use the user's own ReShade)",
-            file=sys.stderr,
-        )
     dx12_source = find_dx12_source(win64)
     if dx12_source is not None:
         addon = dx12_source / "wwmi_dx12.addon64"
@@ -327,11 +316,6 @@ def main() -> int:
     parser.add_argument("--output", type=Path, default=ROOT / ".build" / "payload")
     parser.add_argument("--with-shaders", action="store_true")
     parser.add_argument(
-        "--with-reshade",
-        action="store_true",
-        help="bundle ReShade proxy DLLs (default: user supplies ReShade)",
-    )
-    parser.add_argument(
         "--overtone-payload",
         type=Path,
         default=None,
@@ -346,7 +330,6 @@ def main() -> int:
         args.output.resolve(),
         args.with_shaders,
         args.overtone_payload,
-        args.with_reshade,
     )
     manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
     print(f"payload: {out}")
