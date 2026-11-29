@@ -172,6 +172,168 @@ def ensure_fade_key_free(
     _write_ini(target, out, newline)
     return ("F7", replacement)
 
+def _ini_section(lines: list[str], section: str) -> tuple[int, int] | None:
+    """(header index, exclusive end) for *section*, or None."""
+    header = None
+    for index, line in enumerate(lines):
+        stripped = line.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            if header is not None:
+                return header, index
+            if stripped[1:-1].strip().lower() == section.lower():
+                header = index
+    if header is not None:
+        return header, len(lines)
+    return None
+
+
+def _ini_get(lines: list[str], section: str, key: str) -> str:
+    span = _ini_section(lines, section)
+    if span is None:
+        return ""
+    for line in lines[span[0] + 1 : span[1]]:
+        name, sep, value = line.strip().partition("=")
+        if sep and name.strip().lower() == key.lower():
+            return value.strip().strip("\"'")
+    return ""
+
+
+def _ini_set(lines: list[str], section: str, key: str, value: str) -> bool:
+    span = _ini_section(lines, section)
+    if span is None:
+        if lines and lines[-1].strip():
+            lines.append("")
+        lines.append(f"[{section}]")
+        lines.append(f"{key}={value}")
+        return True
+    for index in range(span[0] + 1, span[1]):
+        name, sep, _old = lines[index].strip().partition("=")
+        if sep and name.strip().lower() == key.lower():
+            replacement = f"{key}={value}"
+            if lines[index].strip() == replacement:
+                return False
+            lines[index] = replacement
+            return True
+    lines.insert(span[0] + 1, f"{key}={value}")
+    return True
+
+
+def ensure_overtone_library(
+    mods_dir: Path | str,
+    install_dir: Path | str,
+) -> dict[str, object]:
+    """Point the Overtone runtime at the launcher's Mods folder.
+
+    Timbre normally writes ``%APPDATA%\\Overtone\\settings.ini`` and the
+    library profile.  A clean PC that only has this launcher has neither, so
+    Overtone starts with no library and draws nothing; this creates them
+    without overwriting a Timbre-managed library.  It cannot describe mods —
+    that is Timbre's intake — so ``described == 0`` is reported explicitly.
+    """
+    from .overtone_mods import iter_mod_roots, MOD_TOML
+
+    mods = Path(mods_dir)
+    mods.mkdir(parents=True, exist_ok=True)
+    info: dict[str, object] = {
+        "settings": "",
+        "library": str(mods),
+        "created_settings": False,
+        "created_profile": False,
+        "total": 0,
+        "described": 0,
+        "note": "",
+    }
+    ini = overtone_settings_ini()
+    if ini is None:
+        info["note"] = "APPDATA 不可用，无法写 Overtone settings.ini"
+        return info
+    info["settings"] = str(ini)
+
+    if not ini.is_file():
+        text = (
+            "[Overtone]\r\nSettings=2\r\nDefaults=2\r\n\r\n"
+            "[Game.wuwa]\r\n"
+            f"Library={mods}\r\n"
+            f"Install={Path(install_dir)}\r\n"
+            "Organize=1\r\n\r\n"
+            "[Runtime.wuwa]\r\n"
+        )
+        try:
+            ini.parent.mkdir(parents=True, exist_ok=True)
+            ini.write_text(text, encoding="utf-8", newline="")
+            info["created_settings"] = True
+        except OSError as exc:
+            info["note"] = f"写 settings.ini 失败：{exc}"
+            return info
+    else:
+        try:
+            with ini.open("r", encoding="utf-8-sig", newline="") as handle:
+                text = handle.read()
+        except (OSError, UnicodeDecodeError) as exc:
+            info["note"] = f"读 settings.ini 失败：{exc}"
+            return info
+        newline = "\r\n" if "\r\n" in text else "\n"
+        lines = text.splitlines()
+        changed = False
+        if _ini_section(lines, "Overtone") is None:
+            lines[0:0] = ["[Overtone]", "Settings=2", "Defaults=2", ""]
+            changed = True
+        current = _ini_get(lines, "Game.wuwa", "Library")
+        current_path = Path(os.path.expandvars(current)) if current else None
+        if current_path is None or not current_path.is_dir():
+            changed |= _ini_set(lines, "Game.wuwa", "Library", str(mods))
+        if not _ini_get(lines, "Game.wuwa", "Install"):
+            changed |= _ini_set(
+                lines, "Game.wuwa", "Install", str(Path(install_dir))
+            )
+        if not _ini_get(lines, "Game.wuwa", "Organize"):
+            changed |= _ini_set(lines, "Game.wuwa", "Organize", "1")
+        if changed:
+            try:
+                _write_ini(ini, lines, newline)
+            except OSError as exc:
+                info["note"] = f"写 settings.ini 失败：{exc}"
+                return info
+
+    profile = mods / "overtone.profile.toml"
+    if not profile.is_file():
+        try:
+            profile.write_text(
+                "# Which mods Overtone draws, and the presets kept for this "
+                "library. Safe to edit.\n"
+                "# Deleted, it comes back from its newest copy in "
+                ".overtone/backups/, or draws nothing.\n"
+                "version = 2\n"
+                "serial  = 0\n\n"
+                "[drawn]\n"
+                "selected = []\n",
+                encoding="utf-8",
+            )
+            info["created_profile"] = True
+        except OSError as exc:
+            info["note"] = f"写 overtone.profile.toml 失败：{exc}"
+            return info
+
+    roots = iter_mod_roots(mods)
+    described = sum(1 for path in roots if (path / MOD_TOML).is_file())
+    info["total"] = len(roots)
+    info["described"] = described
+    if not roots:
+        info["note"] = "Overtone 库里没有 Mod：把 Mod 放进 WWMI\\Mods 后再试"
+    elif described == 0:
+        info["note"] = (
+            f"Overtone 库有 {len(roots)} 个 Mod，但没有一个已描述；"
+            "需要 Timbre 导入（Mod 管理 → Timbre 导入），"
+            "否则 Overtone 不会画任何 Mod"
+        )
+    elif described < len(roots):
+        info["note"] = (
+            f"{len(roots)} 个 Mod 中 {described} 个已描述；"
+            "其余是前置/未入库，Overtone 不会列出"
+        )
+    return info
+
+
 # Files Overtone owns inside Win64; they must not be treated as a DX11 proxy.
 OVERTONE_WIN64_FILES = tuple(OVERTONE_DEPLOYED.values())
 
@@ -461,6 +623,30 @@ class OvertoneLauncher:
                 hint="关闭游戏后再启动",
             )
 
+        # A clean PC has no %APPDATA%\Overtone\settings.ini (Timbre writes it),
+        # so Overtone would start with no library and draw nothing.  Point it
+        # at this launcher's Mods folder and create an empty profile; never
+        # overwrite a valid Timbre-managed library.
+        library_info: dict[str, object] | None = None
+        wwmi_dir = getattr(self.config, "wwmi_dir", "") or ""
+        if wwmi_dir:
+            try:
+                library_info = ensure_overtone_library(
+                    Path(wwmi_dir) / "Mods", Path(self.game.root)
+                )
+                if on_status:
+                    on_status(
+                        f"Overtone 库：{library_info.get('total', 0)} 个 Mod，"
+                        f"{library_info.get('described', 0)} 个已描述"
+                    )
+                    note = str(library_info.get("note") or "")
+                    if note:
+                        on_status(note)
+            except Exception as exc:
+                library_info = {"error": str(exc)}
+        else:
+            library_info = {"note": "未配置 WWMI 目录，无法定位 Overtone 库"}
+
         problems = self.verify()
         if problems:
             raise AppError(
@@ -630,5 +816,6 @@ class OvertoneLauncher:
             "overtone_log": str(self.log_path) if self.log_path else "",
             "log_line": run["line"] if run else "",
             "mods": mod_sync,
+            "library": library_info,
         }
         return payload

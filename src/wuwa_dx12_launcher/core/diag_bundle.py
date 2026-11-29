@@ -134,7 +134,7 @@ def _output_dir(app: Any | None, override: Path | None) -> Path:
 
 
 _TAIL_LIMIT = 2 * 1024 * 1024
-_TAIL_NAMES = {"d3d11_log.txt"}
+_TAIL_NAMES = {"d3d11_log.txt", "overtone.log"}
 
 
 def _tail_limit(name: str) -> int | None:
@@ -228,6 +228,13 @@ def _log_sources(app: Any | None) -> list[tuple[Path, str]]:
             add(win64 / name, "game")
     if xxmi:
         add(Path(xxmi).parent.parent.parent / "XXMI Launcher Log.txt", "xxmi")
+    local = os.environ.get("LOCALAPPDATA")
+    if local:
+        # Overtone's own run log says whether the host injected and how many
+        # mods the profile chose; Timbre's log says whether intake described
+        # the new mods.  Neither is under the launcher's data folder.
+        add(Path(local) / "Overtone" / "wuwa" / "overtone.log", "overtone")
+        add(Path(local) / "Overtone" / "timbre.log", "timbre")
     return found
 
 
@@ -858,6 +865,20 @@ def build_diagnostics(
                 Path(xxmi).parent.parent.parent / "XXMI Launcher Config.json",
                 "XXMI Launcher Config.json",
             )
+        )
+    appdata = os.environ.get("APPDATA")
+    if appdata:
+        config_entries.append(
+            (Path(appdata) / "Overtone" / "settings.ini", "Overtone-settings.ini")
+        )
+    wwmi_dir = _attr(_attr(app, "config", None), "wwmi_dir", "") or ""
+    if wwmi_dir:
+        mods = Path(wwmi_dir) / "Mods"
+        config_entries.append(
+            (mods / "overtone.profile.toml", "Overtone-profile.toml")
+        )
+        config_entries.append(
+            (mods / ".overtone" / "library.toml", "Overtone-library.toml")
         )
     for source, name in config_entries:
         try:

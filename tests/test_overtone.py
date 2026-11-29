@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from wuwa_dx12_launcher.core.config import AppConfig
 from wuwa_dx12_launcher.core.errors import AppError
@@ -13,6 +15,7 @@ from wuwa_dx12_launcher.core.overtone_mode import (
     build_overtone_args,
     detect_installed_tier,
     ensure_fade_key_free,
+    ensure_overtone_library,
     find_payload_dir,
     parse_run_line,
     verify_payload,
@@ -243,5 +246,97 @@ class FadeKeyTests(unittest.TestCase):
             self.assertEqual(path.read_bytes(), before)
 
 
+class EnsureOvertoneLibraryTests(unittest.TestCase):
+    def _mod(self, mods: Path, name: str, described: bool) -> None:
+        path = mods / name
+        path.mkdir(parents=True, exist_ok=True)
+        (path / ".JASM_ModConfig.json").write_text("{}", encoding="utf-8")
+        if described:
+            (path / "overtone.mod.toml").write_text(
+                chr(10).join(['id = "x"', 'name = "x"', ""]), encoding="utf-8"
+            )
+
+    def test_creates_settings_and_profile(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            appdata = Path(tmp) / "appdata"
+            mods = Path(tmp) / "Mods"
+            install = Path(tmp) / "Game"
+            install.mkdir()
+            self._mod(mods, "Alpha", described=True)
+            self._mod(mods, "Beta", described=False)
+            with mock.patch.dict(os.environ, {"APPDATA": str(appdata)}):
+                info = ensure_overtone_library(mods, install)
+            ini = appdata / "Overtone" / "settings.ini"
+            text = ini.read_text(encoding="utf-8")
+            self.assertIn(f"Library={mods}", text)
+            self.assertIn(f"Install={install}", text)
+            self.assertIn("Organize=1", text)
+            profile = mods / "overtone.profile.toml"
+            self.assertIn("[drawn]", profile.read_text(encoding="utf-8"))
+            self.assertTrue(info["created_settings"])
+            self.assertTrue(info["created_profile"])
+            self.assertEqual(info["total"], 2)
+            self.assertEqual(info["described"], 1)
+
+    def test_existing_valid_library_is_kept(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            appdata = Path(tmp) / "appdata"
+            other = Path(tmp) / "OtherLib"
+            other.mkdir()
+            ini = appdata / "Overtone" / "settings.ini"
+            ini.parent.mkdir(parents=True)
+            nl = chr(13) + chr(10)
+            ini.write_text(
+                nl.join(
+                    [
+                        "[Overtone]",
+                        "Settings=2",
+                        "",
+                        "[Game.wuwa]",
+                        f"Library={other}",
+                        r"Install=C:\Game",
+                        "Organize=1",
+                        "",
+                    ]
+                ),
+                encoding="utf-8",
+                newline="",
+            )
+            mods = Path(tmp) / "Mods"
+            install = Path(tmp) / "Game"
+            install.mkdir()
+            with mock.patch.dict(os.environ, {"APPDATA": str(appdata)}):
+                info = ensure_overtone_library(mods, install)
+            self.assertIn(f"Library={other}", ini.read_text(encoding="utf-8"))
+            self.assertFalse(info["created_settings"])
+
+    def test_existing_profile_is_untouched(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            appdata = Path(tmp) / "appdata"
+            mods = Path(tmp) / "Mods"
+            mods.mkdir()
+            nl = chr(10)
+            profile = mods / "overtone.profile.toml"
+            profile.write_text(
+                nl.join(["version = 2", "serial = 9", "[drawn]", "selected = []", ""]),
+                encoding="utf-8",
+            )
+            with mock.patch.dict(os.environ, {"APPDATA": str(appdata)}):
+                info = ensure_overtone_library(mods, Path(tmp) / "Game")
+            self.assertIn("serial = 9", profile.read_text(encoding="utf-8"))
+            self.assertFalse(info["created_profile"])
+
+    def test_zero_described_is_reported(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            appdata = Path(tmp) / "appdata"
+            mods = Path(tmp) / "Mods"
+            self._mod(mods, "Beta", described=False)
+            with mock.patch.dict(os.environ, {"APPDATA": str(appdata)}):
+                info = ensure_overtone_library(mods, Path(tmp) / "Game")
+            self.assertEqual((info["total"], info["described"]), (1, 0))
+            self.assertIn("需要 Timbre 导入", info["note"])
+
+
 if __name__ == "__main__":
+
     unittest.main()

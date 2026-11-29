@@ -27,7 +27,8 @@ dist\WuWaLauncher-portable-0.2.14-20261125.zip   # 解压即用（约 780 MB，�
 
 便携版特性：
 
-- 不需要安装 Python / XXMI / ReShade；`payload` 内置核心。
+- 不需要安装 Python / XXMI；`payload` 内置核心。**ReShade 不再随包分发**：
+  DX11 / DX12 使用你自己安装的 ReShade，DX12 Overtone 不需要 ReShade。
 - 已有 `F:\XXMI` 的用户自动复用现有 XXMI；没有的用户从 `payload` 释放到 `data\XXMI`。
 - 首次在 `data\XXMI\Resources\Security` 生成 ECDSA P-384 密钥，签名 `extra_libraries`，不把私钥打进 payload。
 - 默认 DX11；RenoDX 1114 自动结束进程重试一次。
@@ -36,6 +37,9 @@ dist\WuWaLauncher-portable-0.2.14-20261125.zip   # 解压即用（约 780 MB，�
 - `[RenoDX.DLSS5]` 新装默认 `NRPasses=1`、`NRResolutionScale=0.6`、`NRLookMode=0`、`NRLookStabilize=0`；每次 DX11 启动前强制 `NRPasses<=1`、`NRResolutionScale<=0.6`、`NRLookStabilize=0`，避免多层/全分辨率触发 D3D11 bridge lost，以及 NR 时域稳定化引起的画面闪烁。
 - Mod 放在 `data\XXMI\WWMI\Mods`；旧 XXMI（含 `%APPDATA%\XXMI Launcher\WWMI\Mods`）里的 Mod 会在首次准备/一键修复时自动复制过来，原目录不动。
 - 「Mod 管理」窗口：一个开关同时改文件夹 `DISABLED_` 前缀和 Overtone 的 `overtone.profile.toml`；JASM / XXMI 改完文件夹后点「从文件夹同步」即可让 Overtone 生效。
+- 第一次切到 Overtone 会自动建立 `%APPDATA%\Overtone\settings.ini` 和库里的
+  `overtone.profile.toml`，把 Overtone 指到本启动器的 `data\XXMI\WWMI\Mods`；
+  启动状态会显示“库 N 个 Mod / M 个已描述”。`M=0` 时用「Timbre 导入」。
 - 手动选择只含 WWMI 的 XXMI（缺 `WWMI\reshade\d3d12.dll`、`d3d11.dll` 或 `XXMI Launcher.exe`）时，纯英文路径会从内置 XXMI 自动补齐缺失文件，不覆盖已有文件；路径含中文或补不齐时自动改用内置 XXMI（3DMigoto 在非 ASCII 路径下会在游戏首帧退出）。
 - 不完整的已有 XXMI（缺 `WWMI\reshade\d3d12.dll` 或 `Core\WWMI`）在自动扫描时会被跳过，自动改用内置 XXMI。
 - 切回 DX11 时自动清理游戏目录里残留的 DX12 ReShade `dxgi.dll`，避免 `E032` 注入冲突。
@@ -84,6 +88,12 @@ DX11 不自行调用 `3dmloader.Inject`：XXMI 已经处理注入时机和 `extr
 payload 来源按顺序：设置里的 `overtone_payload` → 便携包 `payload\overtone` →
 `%APPDATA%\Overtone\payload`（Timbre 自己缓存的目录）。四个文件按 SHA-256 固定，
 版本更新时在 `core/overtone_mode.py` 里改 pin，或打开 `overtone_allow_drift`。
+
+干净机器第一次切到 Overtone 时，启动器会自动写 `%APPDATA%\Overtone\settings.ini`
+（`[Game.wuwa] Library=<本启动器 Mods>`、`Install=<游戏目录>`、`Organize=1`）并在库里
+建空 profile；不会覆盖 Timbre 已经配置好的有效库。Overtone 只画 Timbre **描述过**的
+Mod；如果启动状态显示“0 个已描述”，用「Mod 管理 → Timbre 导入」，或把有 Timbre
+的机器上的整个 `Mods`（含 `overtone.mod.toml` 和 `.overtone`）复制过去。
 
 ```powershell
 # 只切换文件（不启动）
