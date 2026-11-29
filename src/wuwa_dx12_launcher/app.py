@@ -370,10 +370,15 @@ class Application:
             preferred = candidate or wwmi_mods
             if preferred is None:
                 return
+            managed = [wwmi_mods] if wwmi_mods is not None else []
+            if self.portable is not None:
+                managed.append(
+                    Path(self.portable.data) / "XXMI" / "WWMI" / "Mods"
+                )
             info = ensure_overtone_library(
                 preferred,
                 Path(self.config.game_root),
-                managed_mods=wwmi_mods,
+                managed_mods=managed,
             )
             startup_log.log(
                 f"app: Overtone 库={info.get('library')} "

@@ -43,8 +43,11 @@ Overtone 只在 `%APPDATA%\Overtone\settings.ini` 的 `[Game.wuwa] Library=` 指
 
 - 从 `%LOCALAPPDATA%\JASM\ApplicationData_WuWa\LocalSettings.json` 读取
   `ModManagerOptions.ModsFolderPath`（兼容嵌套 JSON 字符串）；
-- 启动器打开时、以及启动 Overtone 前，如果当前 Overtone `Library` 正好是启动器的
-  一次性副本，就改成 JASM 的 Mods 目录；Timbre 已配置的其它有效库不覆盖；
+- 启动器打开时、以及启动 Overtone 前，如果当前 Overtone `Library` 是启动器的
+  一次性副本（当前 WWMI 的 `Mods` 或便携 `data\XXMI\WWMI\Mods` 都算），就改成
+  JASM 的 Mods 目录；Timbre 已配置的其它有效库不覆盖；
+- 只改启动器高级设置里的 WWMI 路径**不会**改写 Overtone 的 `Library`；需要启动
+  0.4.1 新包让上面的同步执行。游戏已经开着时，必须重进游戏 Overtone 才会读新库；
 - profile 同步与文件夹监视都改用 JASM 的目录，JASM 新装/启停立即进入 Overtone 库；
 - **描述仍由 Timbre 的 intake 生成**：新 Mod 若没有 `overtone.mod.toml`，
   Overtone Home 仍不会列出；启动状态会显示 `N 个 Mod / M 个已描述`，

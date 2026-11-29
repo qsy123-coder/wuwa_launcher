@@ -230,7 +230,7 @@ def _same_path(left: Path, right: Path) -> bool:
 def ensure_overtone_library(
     mods_dir: Path | str,
     install_dir: Path | str,
-    managed_mods: Path | str | None = None,
+    managed_mods: Path | str | list[Path | str] | tuple[Path | str, ...] | None = None,
 ) -> dict[str, object]:
     """Point the Overtone runtime at the user's real Mods folder.
 
@@ -295,12 +295,17 @@ def ensure_overtone_library(
             changed = True
         current = _ini_get(lines, "Game.wuwa", "Library")
         current_path = Path(os.path.expandvars(current)) if current else None
-        managed = Path(managed_mods) if managed_mods else None
+        if isinstance(managed_mods, (list, tuple, set)):
+            managed_paths = [Path(item) for item in managed_mods if item]
+        elif managed_mods:
+            managed_paths = [Path(managed_mods)]
+        else:
+            managed_paths = []
         if current_path is None or not current_path.is_dir():
             changed |= _ini_set(lines, "Game.wuwa", "Library", str(mods))
         elif (
-            managed is not None
-            and _same_path(current_path, managed)
+            managed_paths
+            and any(_same_path(current_path, item) for item in managed_paths)
             and not _same_path(current_path, mods)
         ):
             # The library is the launcher's one-time bootstrap copy; JASM's
@@ -598,10 +603,17 @@ class OvertoneStatus:
 class OvertoneLauncher:
     """Deploy check + start for the Overtone DX12 mode."""
 
-    def __init__(self, config, game, asset_dir: Path | None = None) -> None:
+    def __init__(
+        self,
+        config,
+        game,
+        asset_dir: Path | None = None,
+        managed_mods: list[Path | str] | None = None,
+    ) -> None:
         self.config = config
         self.game = game
         self.asset_dir = Path(asset_dir) if asset_dir else None
+        self.managed_mods = [Path(item) for item in (managed_mods or [])]
         self.log_path = overtone_log_path()
 
     # ------------------------------------------------------------------ checks
@@ -685,10 +697,13 @@ class OvertoneLauncher:
         preferred = jasm_mods or wwmi_mods
         if preferred is not None:
             try:
+                managed = list(self.managed_mods)
+                if wwmi_mods is not None:
+                    managed.append(wwmi_mods)
                 library_info = ensure_overtone_library(
                     preferred,
                     Path(self.game.root),
-                    managed_mods=wwmi_mods,
+                    managed_mods=managed,
                 )
                 if on_status:
                     on_status(

@@ -98,7 +98,9 @@ profile；不会覆盖 Timbre 已经配置好的有效库。
 `ModManagerOptions.ModsFolderPath`（通常 `C:\XXMI\WWMI\Mods`），而不是启动器
 高级设置里默认的便携 `data\XXMI\WWMI\Mods`。bootstrap 只把旧目录一次性复制进
 便携库；JASM 之后的新装/启停都在它自己的目录里，所以 Overtone 必须直接看那里。
-启动器和启动 Overtone 前都会做这个切换。
+启动器和启动 Overtone 前都会做这个切换。只改高级设置里的 WWMI 路径不会重写
+Overtone 的 `Library`；需要这一版启动器执行同步。库切换后要**重进游戏**（Overtone
+只在启动时读 `settings.ini`），或在 Home 点 Read the library again。
 
 Overtone 只画 Timbre **描述过**的 Mod（`overtone.mod.toml`）。启动状态会显示
 “N 个 Mod / M 个已描述”；M 小于 N 时用「Mod 管理 → Timbre 导入」，或在有 Timbre

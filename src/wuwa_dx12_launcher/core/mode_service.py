@@ -106,7 +106,14 @@ class DualModeService:
             game,
             LaunchService(self.config, self.deployer),
         )
-        overtone = OvertoneLauncher(self.config, game)
+        overtone = OvertoneLauncher(
+            self.config,
+            game,
+            managed_mods=[
+                wwmi / "Mods",
+                Path(self.paths.base) / "XXMI" / "WWMI" / "Mods",
+            ],
+        )
         switcher = ModeSwitcher(
             self.config,
             self.paths,
