@@ -354,13 +354,12 @@ class Application:
         next launch, so a user who rebinds it in Overtone's overlay and saves
         still gets a clean F7 on the following game start.
         """
-        win64 = self._deployed_win64()
-        if win64 is None:
+        if self._deployed_win64() is None:
             return
         try:
-            from .core.overtone_mode import SETTINGS_FILE, ensure_fade_key_free
+            from .core.overtone_mode import ensure_fade_key_free
 
-            old, new = ensure_fade_key_free(win64 / SETTINGS_FILE)
+            old, new = ensure_fade_key_free()
             if old != new:
                 startup_log.log(
                     f"app: Overtone FadeKey {old or 'F7'} → {new}（F7 留给按键菜单）"

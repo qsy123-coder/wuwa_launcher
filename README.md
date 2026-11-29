@@ -159,15 +159,19 @@ JASM 的 F7 菜单是 3DMigoto 的 `JASM_Menu.ini` + shader，Overtone 不加载
 UAC 点“是”即可。
 
 Overtone 默认把 F7 绑给「Close-up fade」（近距虚化），并且它已经全局注册 F7，
-会挡住启动器的 F7 热键。启动器看到 `Win64\dxgi.dll` 是 Overtone 时，会把部署的
-`overtone.settings.json` 里 `FadeKey` 从 `F7` 改成 `Shift+F7`（只改仍是 F7 的项，
-你自定义的键保留），并在每次切换/启动 Overtone 时重新确认。游戏下次启动后
-F7 只开按键菜单，近距虚化改用 Shift+F7。
+会挡住启动器的 F7 热键。Overtone 的运行时设置存在
+`%APPDATA%\Overtone\settings.ini` 的 `[Runtime.wuwa]` 段（`NoProximityFade=1`
+就是它自己写进去的）；`Win64\overtone.settings.json` 只是 schema/默认值表，运行时
+不读它。
+
+启动器看到 `Win64\dxgi.dll` 是 Overtone 时，会把 `[Runtime.wuwa]` 里的 `FadeKey`
+从 `F7`/`VK_F7` 改成 **Shift+F7**（只改仍是 F7 的项，你自定义的键保留，其他键、
+段和 CRLF 原样保留），并在每次启动 Overtone 前重新确认。游戏下次启动后 F7 只开
+按键菜单，近距虚化改用 Shift+F7。
 
 改动发生在启动器启动/启动游戏时；当前已经在跑的这局仍持有旧的 F7 注册，所以：
 重进游戏即可，或先在 Overtone 覆盖层（Home）→ Settings → Keys 把 Close-up fade
-手动改成 Shift+F7。启动器不再用哈希覆盖 `overtone.settings.json`，你在 Overtone
-设置页保存的值不会被切换模式重置。
+手动改成 Shift+F7。
 
 ### ReShade 滤镜（三种模式通用）
 

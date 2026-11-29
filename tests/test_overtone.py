@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -10,14 +9,12 @@ from wuwa_dx12_launcher.core.errors import AppError
 from wuwa_dx12_launcher.core.mode_assets import ModeAssetStore
 from wuwa_dx12_launcher.core.overtone_mode import (
     OVERTONE_FILES,
-    SETTINGS_FILE,
     OvertoneLauncher,
     build_overtone_args,
     detect_installed_tier,
     ensure_fade_key_free,
     find_payload_dir,
     parse_run_line,
-    settings_valid,
     verify_payload,
 )
 from wuwa_dx12_launcher.core.paths import build_game_paths
@@ -141,97 +138,109 @@ class OvertonePayloadTests(unittest.TestCase):
             self.assertEqual(len(problems), 4)
 
 
-def write_settings(path: Path, fade: str = "F7", with_value: bool = False) -> None:
-    entry = {"key": "FadeKey", "kind": "key", "default": fade}
-    if with_value:
-        entry["value"] = fade
-    path.write_text(
-        json.dumps(
-            {
-                "version": 2,
-                "groups": [{"name": "Keys", "developer": False}],
-                "settings": [
-                    {"key": "OverlayKey", "kind": "key", "default": "Home"},
-                    entry,
-                    {"key": "ReloadKey", "kind": "key", "default": "F10"},
-                ],
-            },
-            ensure_ascii=False,
-            indent=2,
-        ),
-        encoding="utf-8",
+NL = chr(13) + chr(10)
+
+
+def _ini(*runtime_lines: str) -> str:
+    return NL.join(
+        [
+            "[Overtone]",
+            "Settings=2",
+            "Defaults=2",
+            "",
+            "[Game.wuwa]",
+            r"Library=F:\XXMI\WWMI\Mods",
+            "",
+            "[Runtime.wuwa]",
+            *runtime_lines,
+            "",
+        ]
     )
 
 
 class FadeKeyTests(unittest.TestCase):
-    def test_stock_f7_is_moved(self) -> None:
+    def _write(self, tmp: Path, text: str) -> Path:
+        path = tmp / "settings.ini"
+        path.write_text(text, encoding="utf-8", newline="")
+        return path
+
+    def _lines(self, path: Path) -> list[str]:
+        return path.read_text(encoding="utf-8").splitlines()
+
+    def test_stock_f7_is_moved_and_other_lines_survive(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "overtone.settings.json"
-            write_settings(path, "F7")
+            path = self._write(Path(tmp), _ini("NoProximityFade=1", "FadeKey=F7"))
             old, new = ensure_fade_key_free(path)
             self.assertEqual((old, new), ("F7", "Shift+F7"))
-            data = json.loads(path.read_text(encoding="utf-8"))
-            fade = [item for item in data["settings"] if item["key"] == "FadeKey"][0]
-            self.assertEqual(fade["default"], "Shift+F7")
-            self.assertTrue(settings_valid(path))
-            # A saved user value moves too, but a custom key is left alone.
-            write_settings(path, "F7", with_value=True)
-            ensure_fade_key_free(path)
-            data = json.loads(path.read_text(encoding="utf-8"))
-            fade = [item for item in data["settings"] if item["key"] == "FadeKey"][0]
-            self.assertEqual(fade["value"], "Shift+F7")
+            lines = self._lines(path)
+            index = lines.index("[Runtime.wuwa]")
+            self.assertIn("NoProximityFade=1", lines[index + 1 :])
+            self.assertIn("FadeKey=Shift+F7", lines[index + 1 :])
+            self.assertIn("[Game.wuwa]", lines)
+            self.assertIn(r"Library=F:\XXMI\WWMI\Mods", lines)
+            self.assertIn(bytes([13, 10]), path.read_bytes())
+
+    def test_missing_line_is_added_inside_runtime(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self._write(Path(tmp), _ini("NoProximityFade=1"))
+            old, new = ensure_fade_key_free(path)
+            self.assertEqual((old, new), ("F7", "Shift+F7"))
+            lines = self._lines(path)
+            index = lines.index("[Runtime.wuwa]")
+            self.assertIn("FadeKey=Shift+F7", lines[index + 1 :])
+            self.assertNotIn("FadeKey", lines[:index])
 
     def test_custom_key_is_kept(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "overtone.settings.json"
-            write_settings(path, "F8")
-            before = path.read_text(encoding="utf-8")
+            path = self._write(Path(tmp), _ini("NoProximityFade=1", "FadeKey=F8"))
+            before = path.read_bytes()
             old, new = ensure_fade_key_free(path)
             self.assertEqual((old, new), ("F8", "F8"))
-            self.assertEqual(path.read_text(encoding="utf-8"), before)
+            self.assertEqual(path.read_bytes(), before)
 
-    def test_garbage_is_not_valid(self) -> None:
+    def test_missing_section_is_appended(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "overtone.settings.json"
-            path.write_text("not json", encoding="utf-8")
-            self.assertFalse(settings_valid(path))
-            self.assertEqual(ensure_fade_key_free(path), ("", ""))
+            path = self._write(
+                Path(tmp),
+                NL.join(["[Overtone]", "Settings=2", "", "[Game.wuwa]", "Library=X", ""]),
+            )
+            ensure_fade_key_free(path)
+            lines = self._lines(path)
+            self.assertIn("[Runtime.wuwa]", lines)
+            self.assertIn("FadeKey=Shift+F7", lines)
 
-    def test_plan_keeps_saved_settings_and_allows_drift(self) -> None:
+    def test_fadekey_in_another_section_is_ignored(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            base = Path(tmp)
-            root = make_game(base)
-            payload = make_payload(base)
-            game = build_game_paths(root)
-            store = ModeAssetStore(
-                base / "appdata",
-                game,
-                base / "wwmi",
-                require_legacy_proxy=False,
-                overtone_payload=payload,
-                overtone_allow_drift=True,
+            path = self._write(
+                Path(tmp),
+                NL.join(
+                    [
+                        "[Overtone]",
+                        "FadeKey=F7",
+                        "",
+                        "[Runtime.wuwa]",
+                        "NoProximityFade=1",
+                        "",
+                    ]
+                ),
             )
-            store.ensure_overtone()
-            store.install_plan(store.overtone_plan())
+            ensure_fade_key_free(path)
+            lines = self._lines(path)
+            overtone_index = lines.index("[Overtone]")
+            self.assertEqual(lines[overtone_index + 1], "FadeKey=F7")
+            runtime_index = lines.index("[Runtime.wuwa]")
+            self.assertIn("FadeKey=Shift+F7", lines[runtime_index + 1 :])
 
-            settings = game.win64 / "overtone.settings.json"
-            write_settings(settings, "F7")
-            self.assertEqual(ensure_fade_key_free(settings)[1], "Shift+F7")
-            saved = settings.read_text(encoding="utf-8")
+    def test_missing_file_is_a_noop(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(ensure_fade_key_free(Path(tmp) / "nope.ini"), ("", ""))
 
-            # A later switch must not reset the saved settings file...
-            store.install_plan(store.overtone_plan())
-            self.assertEqual(settings.read_text(encoding="utf-8"), saved)
-            # ...and its drift must not fail the plan or the deployed check.
-            self.assertEqual(store.verify_plan(store.overtone_plan()), [])
-            # The dummy payload DLLs cannot match the real pins, but the
-            # settings file must not be reported as a problem.
-            self.assertFalse(
-                any(
-                    SETTINGS_FILE in problem
-                    for problem in store.overtone_deployed_problems()
-                )
-            )
+    def test_idempotent(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self._write(Path(tmp), _ini("FadeKey=Shift+F7"))
+            before = path.read_bytes()
+            self.assertEqual(ensure_fade_key_free(path), ("Shift+F7", "Shift+F7"))
+            self.assertEqual(path.read_bytes(), before)
 
 
 if __name__ == "__main__":

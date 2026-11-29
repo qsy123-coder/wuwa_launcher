@@ -62,16 +62,16 @@ JASM 的 F7 菜单靠 3DMigoto 的 `JASM_Menu.ini` + 自定义 shader 绘制，O
 ### F7 与 Overtone 的 Close-up fade 冲突
 
 Overtone 默认把 `FadeKey` 绑到 F7，并在启动时全局注册，启动器的 `RegisterHotKey`
-会拿到 1409（已注册）。处理：
+会拿到 1409（已注册）。运行时的设置在
+`%APPDATA%\Overtone\settings.ini` 的 `[Runtime.wuwa]` 段（`NoProximityFade=1`
+就是运行时自己写进去的）；`Win64\overtone.settings.json` 只是 schema/默认值表，
+运行时并不读它（实机日志 `settings: every one default` 证实）。
 
-- `overtone_mode.ensure_fade_key_free()` 读取部署的 `overtone.settings.json`，
-  只把仍是 `F7`/`VK_F7` 的 `FadeKey` 改为 **Shift+F7**；用户自定义的键不动，
-  支持旧的 `value` 字段与 schema 的 `default`；
+- `overtone_mode.ensure_fade_key_free()` 直接改 `settings.ini`：只把
+  `[Runtime.wuwa]` 里仍是 `F7`/`VK_F7` 的 `FadeKey` 改为 **Shift+F7**；
+  用户自定义的键不动，其他键、段和文件 CRLF 原样保留；
 - 启动器一看到 `Win64\dxgi.dll` 是 Overtone 就执行（不等启动游戏），Overtone
   每次启动前再确认一次；
-- `mode_assets` 不再用 payload 哈希覆盖 `overtone.settings.json`，已有且合法的
-  文件会保留；该文件在计划校验里改为 volatile，Overtone 设置页保存后的哈希漂移
-  不再触发“资产版本不一致”；
 - 已在运行的这局仍持有旧注册，重进游戏或在 Overtone 覆盖层 Settings → Keys
   手动改一次即可；之后 F7 只开菜单。
 
@@ -121,9 +121,9 @@ GBK 控制台遇到韩文/特殊字符时自动退回 ASCII JSON，不再因编�
 
 ## 验证
 
-- 全量测试 198 项通过（新增 `tests/test_overtone_mods.py` 22 项：profile 解析、
+- 全量测试 201 项通过（新增 `tests/test_overtone_mods.py` 22 项：profile 解析、
   前缀同步、CJK/引号往返、批量开关、重命名冲突、写失败回滚、库发现、文件夹监视；
   `tests/test_overtone_options.py` 14 项：按键映射、option 解析、激活 Mod 筛选、
-  发送事件批次与权限/窗口错误；`tests/test_overtone.py` 新增 4 项：FadeKey 迁移、
-  自定义键保留、设置文件校验与切换保留）。
+  发送事件批次与权限/窗口错误；`tests/test_overtone.py` 新增 3 项：settings.ini
+  FadeKey 迁移、自定义键保留、CRLF/其他段保留）。
 - 真机只读检查：`--mods` 正确列出 15 个 Mod，并指出 3 个“前缀与 profile 不一致”。

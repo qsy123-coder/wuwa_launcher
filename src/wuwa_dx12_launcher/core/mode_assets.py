@@ -17,11 +17,9 @@ from .overtone_mode import (
     OVERTONE_VERSION,
     OVERTONE_WIN64_FILES,
     RESHADE_CHAIN_FILES,
-    SETTINGS_FILE,
     find_payload_dir,
     is_overtone_dxgi,
     is_overtone_file,
-    settings_valid,
     verify_payload,
 )
 from .reshade_config import sanitize_reshade_ini
@@ -160,10 +158,6 @@ class ModeFile:
     # after the first launch, so verifying it made every start believe the
     # mode was broken and reinstall the whole plan (a backup per launch).
     volatile: bool = False
-    # Overtone saves its Settings page into overtone.settings.json.  Keep a
-    # valid deployed copy instead of overwriting it with the payload default
-    # on every switch (which also reverted the FadeKey move).
-    keep_existing: bool = False
 
 
 @dataclass
@@ -324,11 +318,6 @@ class ModeAssetStore:
             path = self.game.win64 / dst
             if not path.is_file():
                 problems.append(f"缺失：{path}")
-                continue
-            if dst == SETTINGS_FILE:
-                # Overtone rewrites this file from its Settings page.
-                if not settings_valid(path):
-                    problems.append(f"设置文件不是有效的 Overtone JSON：{path}")
                 continue
             if sha256_file(path).lower() != pin.lower():
                 problems.append(f"哈希不一致：{path}")
@@ -645,7 +634,6 @@ class ModeAssetStore:
         files: list[ModeFile] = []
         for src, (dst, _pin) in OVERTONE_FILES.items():
             source = self.overtone / dst
-            settings = dst == SETTINGS_FILE
             files.append(
                 ModeFile(
                     action="install",
@@ -653,8 +641,6 @@ class ModeAssetStore:
                     source=source,
                     sha256=sha256_file(source),
                     size=source.stat().st_size,
-                    volatile=settings,
-                    keep_existing=settings,
                 )
             )
         for name in RESHADE_CHAIN_FILES:
@@ -757,14 +743,6 @@ class ModeAssetStore:
                     ignore=shutil.ignore_patterns("cache"),
                 )
             else:
-                if (
-                    item.keep_existing
-                    and item.target.is_file()
-                    and settings_valid(item.target)
-                ):
-                    # Keep the user's saved Overtone settings (FadeKey move,
-                    # every Settings page value) instead of resetting them.
-                    continue
                 copy_file_atomic(item.source, item.target)
                 if item.target.name == "Engine.ini":
                     set_readonly(item.target, False)
