@@ -173,6 +173,22 @@ Overtone 默认把 F7 绑给「Close-up fade」（近距虚化），并且它已
 重进游戏即可，或先在 Overtone 覆盖层（Home）→ Settings → Keys 把 Close-up fade
 手动改成 Shift+F7。
 
+#### 更快的选择：用 Overtone 自带的原生控件面板
+
+Overtone 的 Home 覆盖层本身就有每个 Mod 的控件面板，它是游戏内 D3D12 绘制的，
+点击到生效约 1 帧（60fps ≈ 17ms），比启动器的外部 F7 窗口快得多：
+
+1. 游戏内按 **Home** 打开 Overtone 覆盖层；
+2. 进 **Wardrobe**（Ctrl+1），Q/E 切角色或搜索 Mod；
+3. 选中/穿上 Mod，按 **→**（或点 **Show its controls**）；
+4. 面板列出该 Mod 的 `switch` / `slider` / `look` 行，点击、Enter、←/→ 直接改；
+   `Next key` / `Back key` 可以改绑定，`Key:` 显示当前键；
+5. 不在场的角色/部件会显示 `not on screen` / `only with …` 并禁用。
+
+启动器 F7 菜单顶部新加了绿色按钮「打开 Overtone 原生覆盖层」：点击后发送 `Home`
+并自动收起外部菜单，直接把原生面板叫出来（需要管理员权限，和发送按键一样）。
+F7 外部菜单保留为备用；原生面板才是延迟最低的路径。
+
 ### ReShade 滤镜（三种模式通用）
 
 启动前把 shader/texture 搜索路径与选中的预设写进当前模式的 `ReShade.ini`：

@@ -70,7 +70,7 @@ class KeyMenuWindow(ctk.CTkToplevel):
         self.attributes("-topmost", True)
         self.configure(fg_color="#0b1118")
         self.grid_columnconfigure(0, weight=1)
-        self.grid_rowconfigure(2, weight=1)
+        self.grid_rowconfigure(3, weight=1)
         self._build()
         self.bind("<Escape>", lambda _event: self.hide())
 
@@ -116,14 +116,26 @@ class KeyMenuWindow(ctk.CTkToplevel):
         )
         self.status.grid(row=1, column=0, padx=14, pady=(4, 2), sticky="ew")
 
+        self.native_button = ctk.CTkButton(
+            self,
+            text="打开 Overtone 原生覆盖层（Home → Wardrobe → Show its controls）",
+            height=30,
+            fg_color="#1f3b2f",
+            hover_color="#2a5140",
+            command=self._open_native_overlay,
+        )
+        self.native_button.grid(
+            row=2, column=0, padx=12, pady=(2, 4), sticky="ew"
+        )
+
         self.list_frame = ctk.CTkScrollableFrame(
             self, fg_color="#0e1620", corner_radius=8
         )
-        self.list_frame.grid(row=2, column=0, padx=8, pady=(2, 4), sticky="nsew")
+        self.list_frame.grid(row=3, column=0, padx=8, pady=(2, 4), sticky="nsew")
         self.list_frame.grid_columnconfigure(0, weight=1)
 
         footer = ctk.CTkFrame(self, fg_color="transparent")
-        footer.grid(row=3, column=0, padx=10, pady=(0, 6), sticky="ew")
+        footer.grid(row=4, column=0, padx=10, pady=(0, 6), sticky="ew")
         footer.grid_columnconfigure(0, weight=1)
         self.hotkey_hint = ctk.CTkLabel(
             footer,
@@ -444,6 +456,34 @@ class KeyMenuWindow(ctk.CTkToplevel):
         self.status.configure(
             text=f"已发送 {result.get('key')}；Overtone 下一帧应用。"
         )
+
+    def _open_native_overlay(self) -> None:
+        """Send Overtone's Home key so its in-engine overlay opens natively."""
+        if not is_admin():
+            if messagebox.askyesno(
+                "需要管理员权限",
+                "发送 Home 打开 Overtone 覆盖层需要管理员权限。\n\n"
+                "是否以管理员重启启动器？",
+                parent=self,
+            ):
+                self._restart_admin()
+            return
+        chord = parse_key("Home")
+        self._busy = True
+        self.status.configure(text="发送 Home，打开 Overtone 原生覆盖层 ...")
+        self._thread(
+            lambda: send_key_chord(chord),
+            self._native_sent,
+            self._failed,
+        )
+
+    def _native_sent(self, result) -> None:
+        self._busy = False
+        self.status.configure(
+            text="已打开 Overtone 覆盖层：Wardrobe（Ctrl+1）选中 Mod，按 → 展开 Show its controls。"
+        )
+        # Get out of the way of the native overlay and its mouse input.
+        self.after(400, self.hide)
 
     def _restart_admin(self) -> None:
         import json

@@ -82,6 +82,16 @@ Overtone 默认把 `FadeKey` 绑到 F7，并在启动时全局注册，启动器
 - 按 F7 可能同时切换 Overtone 的近距虚化，到 Overtone 覆盖层 Settings → Keys
   改掉 Close-up fade 即可。
 
+## 原生控件面板入口
+
+Overtone 的 Home 覆盖层自带每个 Mod 的 controls 面板（`dxgi.dll` 字符串：
+`Show its controls (Right)`、`switch/slider/look`、`Next key/Back key`、`Key: …`），
+游戏内 D3D12 绘制，点击约 1 帧生效。启动器 F7 菜单新增绿色按钮
+「打开 Overtone 原生覆盖层」：发送 `Home` 后自动收起外部菜单，进入
+Wardrobe（Ctrl+1）→ 选中 Mod → → 展开 `Show its controls`。
+
+外部 F7 菜单保留为备用；原生面板是延迟最低的路径，不需要自建覆盖层 DLL。
+
 ## 关于 JASM 的两套“浮窗”
 
 按 `F:\Projects\JASM` 源码确认：
