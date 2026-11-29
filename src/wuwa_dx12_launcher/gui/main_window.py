@@ -217,7 +217,7 @@ class MainWindow(ctk.CTk):
         actions = ctk.CTkFrame(self, fg_color="transparent")
         actions.grid(row=3, column=0, padx=18, pady=(4, 2), sticky="ew")
         quick = [
-            ("打开 Mods", self.on_mods),
+            ("Mod 管理", self.on_mods_manager),
             ("本地 zip 部署", self.on_deploy_local),
             ("打开日志", self.on_logs),
             ("备份 / 恢复", self.on_backup),
@@ -702,6 +702,11 @@ class MainWindow(ctk.CTk):
             show_warning(self, "未检测到 WWMI 目录")
             return
         self.app.launcher.open_path(self.report.wwmi.path / "Mods")
+
+    def on_mods_manager(self) -> None:
+        from .mods_window import ModsWindow
+
+        ModsWindow(self, self.app)
 
     def on_logs(self) -> None:
         self.app.launcher.open_path(self.app.paths.logs)

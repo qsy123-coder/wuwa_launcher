@@ -35,6 +35,7 @@ dist\WuWaLauncher-portable-0.2.14-20261125.zip   # 解压即用（约 780 MB，�
 - DLSS5 神经渲染运行时按显卡自动选择：RTX 20/30、40、50 各用专用版；启动失败会先切内置 XXMI 再试，仍失败才落通用版；识别不到显卡时用通用版。
 - `[RenoDX.DLSS5]` 新装默认 `NRPasses=1`、`NRResolutionScale=0.6`、`NRLookMode=0`、`NRLookStabilize=0`；每次 DX11 启动前强制 `NRPasses<=1`、`NRResolutionScale<=0.6`、`NRLookStabilize=0`，避免多层/全分辨率触发 D3D11 bridge lost，以及 NR 时域稳定化引起的画面闪烁。
 - Mod 放在 `data\XXMI\WWMI\Mods`；旧 XXMI（含 `%APPDATA%\XXMI Launcher\WWMI\Mods`）里的 Mod 会在首次准备/一键修复时自动复制过来，原目录不动。
+- 「Mod 管理」窗口：一个开关同时改文件夹 `DISABLED_` 前缀和 Overtone 的 `overtone.profile.toml`；JASM / XXMI 改完文件夹后点「从文件夹同步」即可让 Overtone 生效。
 - 手动选择只含 WWMI 的 XXMI（缺 `WWMI\reshade\d3d12.dll`、`d3d11.dll` 或 `XXMI Launcher.exe`）时，纯英文路径会从内置 XXMI 自动补齐缺失文件，不覆盖已有文件；路径含中文或补不齐时自动改用内置 XXMI（3DMigoto 在非 ASCII 路径下会在游戏首帧退出）。
 - 不完整的已有 XXMI（缺 `WWMI\reshade\d3d12.dll` 或 `Core\WWMI`）在自动扫描时会被跳过，自动改用内置 XXMI。
 - 切回 DX11 时自动清理游戏目录里残留的 DX12 ReShade `dxgi.dll`，避免 `E032` 注入冲突。
@@ -97,6 +98,38 @@ wuwa-dx12-launcher --switch overtone --overtone-payload "D:\Overtone\payload"
 
 切回 DX11/DX12 时会自动移除 Overtone 的四个文件；切走前的文件都在
 `%APPDATA%\WuWaDX12Launcher\backups` 里，`--restore-baseline` 可回到 DX11 基线。
+
+### Overtone 的 Mod 开关（与 WWMI / JASM 同步）
+
+3DMigoto 在 `WWMI\d3dx.ini` 里用 `exclude_recursive = DISABLED*` 跳过被停用的
+Mod，所以 JASM / XXMI 给文件夹加 `DISABLED_` 前缀对 DX11 有效。Overtone 不走
+3DMigoto 的 include 扫描，它只画 `overtone.profile.toml` 里 `[drawn] selected`
+列出的 Mod（按每个 Mod 的 `overtone.mod.toml` 里的 `id`）。因此只改文件夹名，
+Overtone 完全看不到——这就是“JASM 开关对 Overtone 无效”的原因。
+
+启动器现在做双向桥接：
+
+- 启动 Overtone 前，自动按文件夹前缀重写 `[drawn] selected`；
+- 「Mod 管理」窗口里拨动开关，会同时改文件夹名和 profile；
+- JASM / XXMI 自己改完文件夹后，点「从文件夹同步」按文件夹状态覆盖 profile；
+- 写 profile 前会备份到 `<库>\.overtone\backups`，并递增 `serial`；Overtone
+  检测到文件变化会热重载（游戏内无需重启）。
+
+库目录默认读 `%APPDATA%\Overtone\settings.ini` 的 `[Game.wuwa] Library=`，找不到
+时用 `WWMI\Mods`；也可以用 `--overtone-library` 或配置项 `overtone_library` 指定。
+没有 `overtone.mod.toml` 的 Mod（Overtone 还没转换，例如 RabbitFX 这类前置）会显示
+“未入库”，开关只对 DX11/JASM 生效。
+
+```powershell
+wuwa-dx12-launcher --mods                 # 列出 Mod / 文件夹状态 / Overtone 激活状态
+wuwa-dx12-launcher --mods-sync            # 按文件夹前缀同步 profile（JASM 改完后用）
+wuwa-dx12-launcher --mod-disable "名字"    # 加 DISABLED_ 前缀并移出 profile
+wuwa-dx12-launcher --mod-enable "名字"     # 去前缀并写回 profile
+wuwa-dx12-launcher --no-mod-sync          # 本次启动不自动同步
+```
+
+“以文件夹为准”是唯一状态来源：在 Overtone 覆盖层里临时开关 Mod，下次通过启动器
+启动时会按文件夹前缀恢复。
 
 ### ReShade 滤镜（三种模式通用）
 

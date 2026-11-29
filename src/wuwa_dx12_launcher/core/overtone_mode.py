@@ -364,6 +364,27 @@ class OvertoneLauncher:
                 context={"problems": problems[:8]},
             )
 
+        # Overtone draws whatever overtone.profile.toml lists, not the
+        # DISABLED_ folder prefix 3DMigoto honours.  Reconcile the profile
+        # from the folder prefixes first so JASM / XXMI / manual renames take
+        # effect in Overtone too.  A broken profile must not block the launch.
+        mod_sync: dict[str, object] | None = None
+        if bool(getattr(self.config, "overtone_sync_mods", True)):
+            try:
+                from .overtone_mods import sync_overtone_mods
+
+                report = sync_overtone_mods(
+                    self.config,
+                    wwmi_dir=getattr(self.config, "wwmi_dir", "") or None,
+                )
+                mod_sync = report.to_dict()
+                if on_status:
+                    on_status(report.summary())
+            except Exception as exc:
+                mod_sync = {"error": str(exc)}
+                if on_status:
+                    on_status(f"Mod 状态同步失败（不影响启动）：{exc}")
+
         from .reshade_filters import ReshadeFilters
 
         filters = ReshadeFilters(self.config, self.game)
@@ -502,5 +523,6 @@ class OvertoneLauncher:
             "overtone_version": run["version"] if run else "",
             "overtone_log": str(self.log_path) if self.log_path else "",
             "log_line": run["line"] if run else "",
+            "mods": mod_sync,
         }
         return payload

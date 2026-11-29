@@ -1,0 +1,355 @@
+from __future__ import annotations
+
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from wuwa_dx12_launcher.core.config import AppConfig
+from wuwa_dx12_launcher.core.errors import AppError
+from wuwa_dx12_launcher.core.overtone_mods import (
+    DISABLED_PREFIX,
+    OvertoneModLibrary,
+    disabled_folder_name,
+    enabled_folder_name,
+    parse_profile_text,
+    split_disabled,
+    sync_overtone_mods,
+)
+
+PROFILE = """# Which mods Overtone draws, and the presets kept for this library. Safe to edit.
+# Deleted, it comes back from its newest copy in .overtone/backups/, or draws nothing.
+version = 2
+serial  = 8
+
+[drawn]
+selected = [
+  { id = "aaa", was = "character/lily/Alpha" },
+  { id = "bbb", was = "character/hsin/DISABLED_Beta" },
+]
+
+[preset.Default]
+slot     = 1
+selected = [
+  { id = "bbb", was = "character/hsin/DISABLED_Beta", look = "LinoGUIMouse" },
+]
+"""
+
+
+def write_profile(root: Path, text: str = PROFILE) -> Path:
+    path = root / "overtone.profile.toml"
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def add_mod(
+    root: Path,
+    relative: str,
+    mod_id: str = "",
+    disabled: bool = False,
+    converted: bool = True,
+    name: str = "",
+) -> Path:
+    """Create ``character/<char>/<folder>`` with the usual markers."""
+    parts = relative.split("/")
+    folder = parts[-1]
+    if disabled:
+        folder = DISABLED_PREFIX + folder
+    path = root.joinpath(*parts[:-1]) / folder
+    path.mkdir(parents=True)
+    (path / ".JASM_ModConfig.json").write_text("{}", encoding="utf-8")
+    if converted:
+        display = name or split_disabled(folder)[0]
+        (path / "overtone.mod.toml").write_text(
+            "format = 43\n"
+            f'id     = "{mod_id}"\n'
+            f'name   = "{display}"\n'
+            'object = "lily"\n',
+            encoding="utf-8",
+        )
+    return path
+
+
+def profile_ids(path: Path) -> list[str]:
+    doc = parse_profile_text(path, path.read_text(encoding="utf-8"))
+    return [entry.get_str("id") for entry in doc.entries]
+
+
+def profile_text(path: Path) -> str:
+    return path.read_text(encoding="utf-8")
+
+
+class FolderNameTests(unittest.TestCase):
+    def test_prefix_round_trip(self) -> None:
+        self.assertEqual(split_disabled("DISABLED_Foo"), ("Foo", True))
+        self.assertEqual(split_disabled("disabled_Foo"), ("Foo", True))
+        self.assertEqual(split_disabled("DISABLED-Foo"), ("Foo", True))
+        self.assertEqual(split_disabled("Foo"), ("Foo", False))
+        self.assertEqual(enabled_folder_name("DISABLED_Foo"), "Foo")
+        self.assertEqual(disabled_folder_name("Foo"), "DISABLED_Foo")
+        self.assertEqual(disabled_folder_name("DISABLED_Foo"), "DISABLED_Foo")
+
+
+class ProfileParseTests(unittest.TestCase):
+    def test_preset_is_separate_from_drawn(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = write_profile(root)
+            doc = parse_profile_text(path, path.read_text(encoding="utf-8"))
+            self.assertEqual(doc.serial, 8)
+            self.assertEqual([entry.get_str("id") for entry in doc.entries], ["aaa", "bbb"])
+            self.assertEqual(doc.entries[1].get_str("was"), "character/hsin/DISABLED_Beta")
+
+    def test_missing_drawn_is_an_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "overtone.profile.toml"
+            with self.assertRaises(AppError):
+                parse_profile_text(path, "version = 2\n")
+
+
+class SyncTests(unittest.TestCase):
+    def test_adds_enabled_removes_disabled_and_keeps_preset(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            profile = write_profile(root)
+            add_mod(root, "character/lily/Alpha", "aaa")
+            add_mod(root, "character/hsin/Beta", "bbb", disabled=True)
+            add_mod(root, "character/hsin/Gamma", "ccc")
+
+            report = OvertoneModLibrary(root).sync_from_prefix()
+
+            self.assertTrue(report.written)
+            self.assertIn("Gamma", report.added)
+            self.assertIn("Beta", report.removed)
+            self.assertEqual(report.inconsistent, [])
+            self.assertEqual(report.active, 2)
+            self.assertEqual(sorted(profile_ids(profile)), ["aaa", "ccc"])
+            text = profile_text(profile)
+            # The preset block must be untouched, including its look key.
+            self.assertIn('[preset.Default]', text)
+            self.assertIn('look = "LinoGUIMouse"', text)
+            self.assertIn('was = "character/hsin/DISABLED_Beta"', text.split("[preset.Default]")[1])
+            # Serial moved on and the old profile was backed up.
+            self.assertIn("serial  = 9", text)
+            backups = list((root / ".overtone" / "backups").glob("overtone.profile.toml.*"))
+            self.assertEqual(len(backups), 1)
+
+    def test_refreshes_stale_was_by_id(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            text = PROFILE.replace("character/lily/Alpha", "character/lily/OldName")
+            profile = write_profile(root, text)
+            add_mod(root, "character/lily/Alpha", "aaa")
+            add_mod(root, "character/hsin/Beta", "bbb", disabled=True)
+
+            report = OvertoneModLibrary(root).sync_from_prefix()
+
+            self.assertIn("Alpha", report.refreshed)
+            self.assertIn('was = "character/lily/Alpha"', profile_text(profile))
+
+    def test_second_sync_is_a_noop(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_profile(root)
+            add_mod(root, "character/lily/Alpha", "aaa")
+            add_mod(root, "character/hsin/Beta", "bbb", disabled=True)
+            library = OvertoneModLibrary(root)
+            library.sync_from_prefix()
+            before = profile_text(root / "overtone.profile.toml")
+            report = library.sync_from_prefix()
+            self.assertFalse(report.written)
+            self.assertEqual(before, profile_text(root / "overtone.profile.toml"))
+
+    def test_unmatched_entry_is_kept_and_reported(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            text = PROFILE.replace(
+                '{ id = "aaa", was = "character/lily/Alpha" },',
+                '{ id = "aaa", was = "character/lily/Alpha" },\n'
+                '  { id = "zzz", was = "character/ghost/Gone" },',
+            )
+            profile = write_profile(root, text)
+            add_mod(root, "character/lily/Alpha", "aaa")
+
+            report = OvertoneModLibrary(root).sync_from_prefix()
+
+            self.assertIn("character/ghost/Gone", report.unmatched)
+            self.assertIn("zzz", profile_ids(profile))
+
+    def test_unconverted_mod_is_reported_not_added(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            profile = write_profile(root)
+            add_mod(root, "character/others/FX", converted=False)
+
+            report = OvertoneModLibrary(root).sync_from_prefix()
+
+            self.assertIn("FX", report.unconverted)
+            self.assertNotIn("FX", report.added)
+            self.assertEqual(profile_ids(profile), ["aaa", "bbb"])
+
+    def test_missing_profile_skips_without_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            report = OvertoneModLibrary(Path(tmp)).sync_from_prefix()
+            self.assertTrue(report.skipped)
+            self.assertFalse(report.written)
+
+    def test_sync_helper_skips_missing_library(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            missing = Path(tmp) / "nope"
+            report = sync_overtone_mods(None, explicit=missing)
+            self.assertTrue(report.skipped)
+
+
+class ToggleTests(unittest.TestCase):
+    def test_disable_then_enable_renames_and_updates_profile(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            profile = write_profile(root)
+            add_mod(root, "character/lily/Alpha", "aaa")
+            add_mod(root, "character/hsin/Beta", "bbb", disabled=True)
+            library = OvertoneModLibrary(root)
+
+            result = library.set_enabled("Alpha", False)
+            self.assertTrue(result.written)
+            self.assertTrue((root / "character/lily/DISABLED_Alpha").is_dir())
+            self.assertNotIn("aaa", profile_ids(profile))
+
+            result = library.set_enabled("DISABLED_Alpha", True)
+            self.assertTrue(result.written)
+            self.assertTrue((root / "character/lily/Alpha").is_dir())
+            self.assertIn("aaa", profile_ids(profile))
+            self.assertIn('was = "character/lily/Alpha"', profile_text(profile))
+
+    def test_unconverted_mod_only_renames_folder(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            profile = write_profile(root)
+            add_mod(root, "character/others/FX", converted=False)
+            library = OvertoneModLibrary(root)
+
+            result = library.set_enabled("FX", False)
+
+            self.assertFalse(result.written)
+            self.assertTrue((root / "character/others/DISABLED_FX").is_dir())
+            self.assertIn("Overtone 尚未入库", result.changes[0].skipped)
+            self.assertEqual(profile_ids(profile), ["aaa", "bbb"])
+
+    def test_rename_conflict_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            profile = write_profile(root)
+            add_mod(root, "character/lily/Alpha", "aaa")
+            add_mod(root, "character/lily/Alpha", "dup", disabled=True)
+            library = OvertoneModLibrary(root)
+
+            with self.assertRaises(AppError) as ctx:
+                library.set_enabled("character/lily/Alpha", False)
+            self.assertEqual(ctx.exception.code, "E048")
+            self.assertIn("aaa", profile_ids(profile))
+
+    def test_apply_all_enables_every_converted_mod_in_one_write(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            profile = write_profile(root)
+            add_mod(root, "character/lily/Alpha", "aaa")
+            add_mod(root, "character/hsin/Beta", "bbb", disabled=True)
+            add_mod(root, "character/hsin/Gamma", "ccc", disabled=True)
+            library = OvertoneModLibrary(root)
+
+            mods = library.scan()
+            result = library.apply([(mod, True) for mod in mods])
+
+            self.assertTrue(result.written)
+            self.assertFalse((root / "character/hsin/DISABLED_Beta").exists())
+            self.assertFalse((root / "character/hsin/DISABLED_Gamma").exists())
+            self.assertEqual(sorted(profile_ids(profile)), ["aaa", "bbb", "ccc"])
+            self.assertIn("serial  = 9", profile_text(profile))
+
+    def test_profile_write_failure_rolls_back_rename(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            profile = write_profile(root)
+            add_mod(root, "character/lily/Alpha", "aaa")
+            library = OvertoneModLibrary(root)
+            original = profile_text(profile)
+
+            def boom(doc, entries):
+                raise AppError("E046", "磁盘写入失败")
+
+            library._write_entries = boom  # type: ignore[method-assign]
+            with self.assertRaises(AppError):
+                library.set_enabled("Alpha", False)
+
+            self.assertTrue((root / "character/lily/Alpha").is_dir())
+            self.assertFalse((root / "character/lily/DISABLED_Alpha").exists())
+            self.assertEqual(profile_text(profile), original)
+
+    def test_cjk_and_quoting_round_trip(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_profile(root)
+            name = "心-大招形态-悦月之月v3.8.1（0）by nom"
+            add_mod(root, f"character/hsin/{name}", "cjk")
+            add_mod(root, "character/hsin/Beta", "bbb", disabled=True)
+            library = OvertoneModLibrary(root)
+
+            library.sync_from_prefix()
+            text = profile_text(root / "overtone.profile.toml")
+            self.assertIn(name, text)
+            doc = parse_profile_text(root / "overtone.profile.toml", text)
+            self.assertIn("cjk", [entry.get_str("id") for entry in doc.entries])
+
+
+class DiscoveryTests(unittest.TestCase):
+    def test_reads_library_from_overtone_settings_ini(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            appdata = Path(tmp) / "appdata"
+            library_root = Path(tmp) / "WWMI" / "Mods"
+            library_root.mkdir(parents=True)
+            write_profile(library_root)
+            (appdata / "Overtone").mkdir(parents=True)
+            (appdata / "Overtone" / "settings.ini").write_text(
+                "[Overtone]\nSettings=2\n\n[Game.wuwa]\n"
+                f"Library={library_root}\nOrganize=1\n",
+                encoding="utf-8",
+            )
+            with mock.patch.dict(os.environ, {"APPDATA": str(appdata)}):
+                found = OvertoneModLibrary.discover()
+            self.assertIsNotNone(found)
+            assert found is not None
+            self.assertEqual(found.root, library_root)
+
+    def test_config_override_wins(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            appdata = Path(tmp) / "appdata"
+            appdata.mkdir()
+            chosen = Path(tmp) / "custom" / "Mods"
+            chosen.mkdir(parents=True)
+            write_profile(chosen)
+            config = AppConfig()
+            config.overtone_library = str(chosen)
+            with mock.patch.dict(os.environ, {"APPDATA": str(appdata)}):
+                found = OvertoneModLibrary.discover(config)
+            self.assertIsNotNone(found)
+            assert found is not None
+            self.assertEqual(found.root, chosen)
+
+    def test_wwmi_mods_fallback(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            appdata = Path(tmp) / "appdata"
+            appdata.mkdir()
+            wwmi = Path(tmp) / "WWMI"
+            mods = wwmi / "Mods"
+            mods.mkdir(parents=True)
+            write_profile(mods)
+            with mock.patch.dict(os.environ, {"APPDATA": str(appdata)}):
+                found = OvertoneModLibrary.discover(None, wwmi_dir=wwmi)
+            self.assertIsNotNone(found)
+            assert found is not None
+            self.assertEqual(found.root, mods)
+
+
+if __name__ == "__main__":
+    unittest.main()

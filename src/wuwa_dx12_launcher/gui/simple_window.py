@@ -127,7 +127,7 @@ class SimpleWindow(ctk.CTk):
             footer.grid_columnconfigure(index, weight=1)
         for index, (text, command) in enumerate(
             [
-                ("打开 Mods", self.open_mods),
+                ("Mod 管理", self.open_mods_manager),
                 ("一键修复", self.repair),
                 ("高级设置", self.open_settings),
                 ("导出诊断", self.export_diagnostics),
@@ -413,6 +413,14 @@ class SimpleWindow(ctk.CTk):
             self.app.launcher.open_path(mods)
         except Exception as exc:
             show_error(self, exc)
+
+    def open_mods_manager(self) -> None:
+        from .mods_window import ModsWindow
+
+        if not self.app.config.wwmi_dir:
+            show_info(self, "还没有准备好 WWMI 目录，先点“开始游戏”。")
+            return
+        ModsWindow(self, self.app)
 
     def repair(self) -> None:
         if self._busy:

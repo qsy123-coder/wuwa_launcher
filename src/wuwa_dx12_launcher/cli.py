@@ -9,7 +9,7 @@ from . import APP_MUTEX, APP_NAME, __version__
 from .app import Application
 from .core import startup_log
 from .core.diagnostics import log_error
-from .core.errors import AppError
+from .core.errors import AppError, ErrorCode
 from .core.paths import check_environment
 
 
@@ -36,6 +36,38 @@ def build_parser() -> argparse.ArgumentParser:
         "--overtone-direct",
         action="store_true",
         help="Overtone 模式直接启动 Client-Win64-Shipping.exe（默认走 Wuthering Waves.exe）",
+    )
+    parser.add_argument(
+        "--overtone-library",
+        type=Path,
+        help="覆盖 Overtone Mod 库目录（含 overtone.profile.toml 的目录）",
+    )
+    parser.add_argument(
+        "--no-mod-sync",
+        action="store_true",
+        help="启动 Overtone 时不按文件夹 DISABLED_ 前缀自动同步 profile",
+    )
+    parser.add_argument(
+        "--mods",
+        action="store_true",
+        help="列出 Mod 以及 Overtone profile 的激活状态（JSON）",
+    )
+    parser.add_argument(
+        "--mods-sync",
+        action="store_true",
+        help="按文件夹 DISABLED_ 前缀同步 Overtone 的 [drawn] 列表",
+    )
+    parser.add_argument(
+        "--mod-enable",
+        action="append",
+        metavar="MOD",
+        help="启用 Mod：去掉 DISABLED_ 前缀并写入 profile（可重复）",
+    )
+    parser.add_argument(
+        "--mod-disable",
+        action="append",
+        metavar="MOD",
+        help="停用 Mod：加 DISABLED_ 前缀并移出 profile（可重复）",
     )
     parser.add_argument(
         "--reshade",
@@ -126,6 +158,10 @@ def _apply_overrides(app: Application, args: argparse.Namespace) -> None:
         app.config.overtone_payload = str(args.overtone_payload)
     if getattr(args, "overtone_direct", False):
         app.config.overtone_start_client_directly = True
+    if getattr(args, "overtone_library", None):
+        app.config.overtone_library = str(args.overtone_library)
+    if getattr(args, "no_mod_sync", False):
+        app.config.overtone_sync_mods = False
     if getattr(args, "reshade", False):
         app.config.reshade_enabled = True
     if getattr(args, "no_reshade", False):
@@ -157,6 +193,10 @@ def _command_name(args: argparse.Namespace) -> str:
         "restore_baseline",
         "logs",
         "filters",
+        "mods",
+        "mods_sync",
+        "mod_enable",
+        "mod_disable",
     ):
         if getattr(args, name, None):
             return name
@@ -164,7 +204,14 @@ def _command_name(args: argparse.Namespace) -> str:
 
 
 def _json_print(data: object) -> None:
-    print(json.dumps(data, ensure_ascii=False, indent=2))
+    text = json.dumps(data, ensure_ascii=False, indent=2)
+    try:
+        print(text)
+    except UnicodeEncodeError:
+        # A Chinese console is GBK and mod names may carry Korean kana or
+        # other code points it cannot encode.  Emit an equivalent ASCII JSON
+        # instead of failing the whole command.
+        print(json.dumps(data, ensure_ascii=True, indent=2))
 
 
 def log_locations(app: Application | None = None) -> dict[str, object]:
@@ -355,6 +402,55 @@ def _dispatch(
         if app.config.wwmi_dir:
             report["mods"] = count_mods(Path(app.config.wwmi_dir) / "Mods").to_dict()
         _json_print(report)
+        return 0
+
+    if args.mods or args.mods_sync or args.mod_enable or args.mod_disable:
+        from .core.overtone_mods import OvertoneModLibrary
+
+        wwmi_dir = app.config.wwmi_dir
+        if not wwmi_dir:
+            report = check_environment(app.config)
+            wwmi_dir = str(report.wwmi.path) if report.wwmi.path else ""
+        library = OvertoneModLibrary.discover(
+            app.config,
+            wwmi_dir=wwmi_dir or None,
+        )
+        if library is None:
+            raise AppError(
+                ErrorCode.OVERTONE_MOD_PROFILE,
+                "未找到 Overtone Mod 库",
+                hint=(
+                    "先以 Overtone 模式启动一次游戏，让 Overtone 生成 "
+                    "overtone.profile.toml；或用 --overtone-library 指定目录"
+                ),
+            )
+        output: dict[str, object] = {
+            "library": str(library.root),
+            "profile": str(library.profile),
+        }
+        selectors = [
+            (name, True) for name in (args.mod_enable or [])
+        ] + [(name, False) for name in (args.mod_disable or [])]
+        if selectors:
+            changes: list[dict[str, object]] = []
+            for name, enabled in selectors:
+                try:
+                    changes.append(
+                        library.set_enabled(name, enabled).to_dict()
+                    )
+                except AppError as exc:
+                    changes.append(
+                        {"selector": name, "error": str(exc), "code": exc.code}
+                    )
+            output["changes"] = changes
+        if args.mods_sync:
+            try:
+                output["sync"] = library.sync_from_prefix().to_dict()
+            except AppError as exc:
+                output["sync"] = {"error": str(exc), "code": exc.code}
+        if args.mods:
+            output["status"] = library.status()
+        _json_print(output)
         return 0
 
     if args.prepare:
