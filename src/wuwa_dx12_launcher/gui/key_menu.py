@@ -12,9 +12,11 @@ from __future__ import annotations
 import ctypes
 import queue
 import threading
+from tkinter import messagebox
 from typing import TYPE_CHECKING, Callable
 
 import customtkinter as ctk
+import psutil
 
 from ..core.diagnostics import get_logger, log_error
 from ..core.errors import AppError
@@ -123,6 +125,16 @@ class KeyMenuWindow(ctk.CTkToplevel):
         footer = ctk.CTkFrame(self, fg_color="transparent")
         footer.grid(row=3, column=0, padx=10, pady=(0, 6), sticky="ew")
         footer.grid_columnconfigure(0, weight=1)
+        self.hotkey_hint = ctk.CTkLabel(
+            footer,
+            text="",
+            font=ctk.CTkFont(size=10),
+            text_color="#6b7f92",
+            anchor="w",
+            justify="left",
+            wraplength=420,
+        )
+        self.hotkey_hint.grid(row=0, column=0, sticky="ew", padx=2, pady=(0, 2))
         self.admin_button = ctk.CTkButton(
             footer,
             text="以管理员重启（才能发送按键）",
@@ -132,7 +144,7 @@ class KeyMenuWindow(ctk.CTkToplevel):
             command=self._restart_admin,
         )
         if not is_admin():
-            self.admin_button.grid(row=0, column=0, sticky="ew", padx=2, pady=2)
+            self.admin_button.grid(row=1, column=0, sticky="ew", padx=2, pady=2)
         ctk.CTkLabel(
             footer,
             text="按键由 Overtone 自己处理。启动器会把 Overtone 的 Close-up fade 改到 Shift+F7；当前这一局若仍占着 F7，到 Overtone 覆盖层 Settings → Keys 改一下或重进游戏。",
@@ -141,7 +153,7 @@ class KeyMenuWindow(ctk.CTkToplevel):
             anchor="w",
             justify="left",
             wraplength=420,
-        ).grid(row=1, column=0, sticky="ew", padx=2, pady=(2, 0))
+        ).grid(row=2, column=0, sticky="ew", padx=2, pady=(2, 0))
 
     # ------------------------------------------------------------------ hotkey
     def start_hotkey(self) -> None:
@@ -153,6 +165,23 @@ class KeyMenuWindow(ctk.CTkToplevel):
         hotkey.start()
         self._hotkey = hotkey
         self.after(80, self._poll_events)
+        self.after(300, self._update_hotkey_hint)
+
+    def _update_hotkey_hint(self) -> None:
+        hotkey = self._hotkey
+        if hotkey is None:
+            self.hotkey_hint.configure(text="")
+            return
+        if hotkey.error:
+            self.hotkey_hint.configure(
+                text=(
+                    "F7 已被其它程序占用（JASM 浮窗或 Overtone），改用轮询；"
+                    "关闭 JASM 浮窗（Ctrl+Alt+J）即可释放 F7。"
+                ),
+                text_color="#fbbf24",
+            )
+        else:
+            self.hotkey_hint.configure(text="F7 已注册", text_color="#4ade80")
 
     def stop_hotkey(self) -> None:
         if self._hotkey is not None:
@@ -193,7 +222,20 @@ class KeyMenuWindow(ctk.CTkToplevel):
                 ours.add(_top_hwnd(self.master))
             if foreground in ours:
                 return True
-            return foreground in set(find_game_windows())
+            if foreground in set(find_game_windows()):
+                return True
+            pid = ctypes.c_ulong()
+            user32.GetWindowThreadProcessId.argtypes = [
+                ctypes.c_void_p,
+                ctypes.POINTER(ctypes.c_ulong),
+            ]
+            user32.GetWindowThreadProcessId(
+                ctypes.c_void_p(foreground), ctypes.byref(pid)
+            )
+            name = psutil.Process(pid.value).name().lower()
+            # JASM's floating window owns F7 while shown; pressing it there
+            # should still open this menu (and hiding JASM frees the hotkey).
+            return name.startswith("jasm")
         except Exception:
             return True
 
@@ -372,6 +414,15 @@ class KeyMenuWindow(ctk.CTkToplevel):
     # ------------------------------------------------------------------ actions
     def _send(self, option: dict[str, object]) -> None:
         if self._busy:
+            return
+        if not is_admin():
+            if messagebox.askyesno(
+                "需要管理员权限",
+                "F7 菜单发送按键需要管理员权限（游戏以管理员启动）。\n\n"
+                "是否以管理员重启启动器？",
+                parent=self,
+            ):
+                self._restart_admin()
             return
         chord = parse_key(str(option.get("key") or ""))
         if not chord.ok:
