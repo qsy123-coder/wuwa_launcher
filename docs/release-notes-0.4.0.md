@@ -117,6 +117,17 @@ wuwa-dx12-launcher --no-mod-sync          # 本次启动不自动同步
 `--mod-*` 的名称支持完整相对路径、文件夹名或唯一的名称片段；不唯一时会列出候选。
 GBK 控制台遇到韩文/特殊字符时自动退回 ASCII JSON，不再因编码中断。
 
+## 打包修正：0.4.0 首次构建漏了 payload\overtone
+
+0.4.0 第一次打出的 zip 只有 695 MB，比 0.3.1 小约 26 MB：`tools/build_payload.py`
+没有把 Overtone 运行时放进 `payload\overtone`（0.3.1 那份是手工放进去的）。
+干净机器上没有 `%APPDATA%\Overtone\payload` 时会报 E044。
+
+现在 `build_payload.py` 会从 `%APPDATA%\Overtone\payload`（或 `--overtone-payload`）
+复制 `overtone-dxgi.dll`、`overtone-d3d12.dll`、`dxcompiler.dll`、
+`overtone.settings.json` 到 `payload\overtone`，并写进 `payload\manifest.json`。
+重新打出的 0.4.0 包恢复这部分大小。
+
 ## 注意
 
 - Overtone 覆盖层里的临时开关不写文件夹前缀，下次通过启动器启动时会被文件夹状态

@@ -137,7 +137,13 @@ def find_dx12_source(win64: Path | None) -> Path | None:
     return None
 
 
-def build_payload(xxmi_root: Path, win64: Path | None, output: Path, with_shaders: bool) -> Path:
+def build_payload(
+    xxmi_root: Path,
+    win64: Path | None,
+    output: Path,
+    with_shaders: bool,
+    overtone_payload: Path | None = None,
+) -> Path:
     if output.exists():
         shutil.rmtree(output)
     xxmi_out = output / "XXMI"
@@ -248,6 +254,41 @@ def build_payload(xxmi_root: Path, win64: Path | None, output: Path, with_shader
         encoding="utf-8",
     )
 
+    # Overtone runtime for the portable build.  The launcher looks for
+    # payload\overtone before %APPDATA%\Overtone\payload, so a clean machine
+    # can switch to DX12 Overtone without Timbre installed.  The 0.3.1 zip
+    # had this folder by hand; without it the app reports E044 on a new PC.
+    overtone_src = (
+        Path(overtone_payload)
+        if overtone_payload
+        else Path(os.environ.get("APPDATA", "")) / "Overtone" / "payload"
+    )
+    overtone_names = (
+        "overtone-dxgi.dll",
+        "overtone-d3d12.dll",
+        "dxcompiler.dll",
+        "overtone.settings.json",
+    )
+    if overtone_src.is_dir():
+        present = [name for name in overtone_names if (overtone_src / name).is_file()]
+        if present:
+            overtone_out = output / "overtone"
+            overtone_out.mkdir(parents=True, exist_ok=True)
+            for name in present:
+                shutil.copy2(overtone_src / name, overtone_out / name)
+            missing = [name for name in overtone_names if name not in present]
+            print(
+                f"overtone: {len(present)}/{len(overtone_names)} files from {overtone_src}"
+                + (f" (missing: {', '.join(missing)})" if missing else ""),
+                file=sys.stderr,
+            )
+    else:
+        print(
+            f"overtone: source not found ({overtone_src}); "
+            "the portable build will need Timbre for Overtone mode",
+            file=sys.stderr,
+        )
+
     files = []
     for path in sorted(output.rglob("*")):
         if path.is_file():
@@ -274,10 +315,22 @@ def main() -> int:
     parser.add_argument("--win64", type=Path, default=None)
     parser.add_argument("--output", type=Path, default=ROOT / ".build" / "payload")
     parser.add_argument("--with-shaders", action="store_true")
+    parser.add_argument(
+        "--overtone-payload",
+        type=Path,
+        default=None,
+        help=r"Overtone payload folder (default %APPDATA%\Overtone\payload)",
+    )
     args = parser.parse_args()
     if not (args.xxmi_root / "WWMI" / "d3dx.ini").is_file():
         raise SystemExit(f"not an XXMI root: {args.xxmi_root}")
-    out = build_payload(args.xxmi_root, args.win64, args.output.resolve(), args.with_shaders)
+    out = build_payload(
+        args.xxmi_root,
+        args.win64,
+        args.output.resolve(),
+        args.with_shaders,
+        args.overtone_payload,
+    )
     manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
     print(f"payload: {out}")
     print(f"version: {manifest['version']}")
