@@ -54,6 +54,32 @@ class ReShadePackagingTests(unittest.TestCase):
                 (out / "XXMI" / "WWMI" / "reshade" / "renodx-dlss5.addon64").is_file()
             )
 
+    def test_timbre_is_staged_for_one_click_import(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            xxmi = make_xxmi(base)
+            timbre = base / "Timbre"
+            (timbre / "games" / "wuwa").mkdir(parents=True)
+            (timbre / "timbre.exe").write_bytes(b"MZ-timbre")
+            (timbre / "NOTICES.txt").write_text("notices", encoding="utf-8")
+            (timbre / "uninstall.exe").write_bytes(b"MZ-uninstall")
+            (timbre / "games" / "wuwa" / "profile.toml").write_text(
+                "game = 'wuwa'\n", encoding="utf-8"
+            )
+            out = base / "payload"
+            old_root = build_payload_tool.ROOT
+            build_payload_tool.ROOT = base
+            try:
+                build_payload_tool.build_payload(
+                    xxmi, None, out, with_shaders=False, timbre_dir=timbre
+                )
+            finally:
+                build_payload_tool.ROOT = old_root
+            self.assertTrue((out / "timbre" / "timbre.exe").is_file())
+            self.assertTrue((out / "timbre" / "games" / "wuwa" / "profile.toml").is_file())
+            self.assertTrue((out / "timbre" / "NOTICES.txt").is_file())
+            self.assertFalse((out / "timbre" / "uninstall.exe").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

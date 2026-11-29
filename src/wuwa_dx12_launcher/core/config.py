@@ -111,6 +111,9 @@ class AppConfig:
     # selected；启动前按文件夹前缀同步 profile，JASM/XXMI 的开关才生效。
     overtone_library: str = ""
     overtone_sync_mods: bool = True
+    # 一键配置：Overtone 启动前若发现 JASM/XXMI 新装的 Mod 还没有
+    # overtone.mod.toml，就用便携包自带的 Timbre 自动 intake，再启动游戏。
+    overtone_auto_intake: bool = True
     # 外部 F7 按键菜单默认关闭：Overtone 的 Home 覆盖层自带 switch/slider/look
     # 控件面板，F7 留给 Overtone 的 Close-up fade。需要旧的外部菜单时再打开。
     overtone_key_menu: bool = False
@@ -165,6 +168,7 @@ class AppConfig:
                 "overtone_allow_drift",
                 "overtone_start_client_directly",
                 "overtone_sync_mods",
+                "overtone_auto_intake",
                 "overtone_key_menu",
                 "reshade_enabled",
                 "reshade_overtone_chain",

@@ -23,6 +23,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -43,20 +44,52 @@ def timbre_log_path() -> Path | None:
     return Path(local) / TIMBRE_LOG[0] / TIMBRE_LOG[1]
 
 
-def find_timbre(explicit: Path | str | None = None) -> Path | None:
+def _timbre_exe(value: Path | str | None) -> Path | None:
+    """Accept a folder or the exe itself; return the exe candidate."""
+    if not value:
+        return None
+    path = Path(value)
+    if path.is_dir():
+        path = path / TIMBRE_PROCESS
+    return path
+
+
+def find_timbre(
+    explicit: Path | str | None = None,
+    bundled: Path | str | None = None,
+) -> Path | None:
+    """Locate timbre.exe, preferring the copy shipped beside the launcher.
+
+    The portable release stages Timbre in ``payload\\timbre``; checking it here
+    makes the normal one-click flow work on a clean PC with no Timbre install
+    and no manual path setting.
+    """
     candidates: list[Path] = []
-    if explicit:
-        candidates.append(Path(explicit))
+    for value in (explicit, bundled):
+        path = _timbre_exe(value)
+        if path is not None:
+            candidates.append(path)
+    # The launcher executable sits next to payload\ (portable layout).  This
+    # fallback covers callers that do not pass ``bundled`` explicitly, such as
+    # the CLI and the Mod window's manual import.
+    for program in (sys.executable, sys.argv[0] if sys.argv else ""):
+        if not program:
+            continue
+        try:
+            base = Path(program).resolve().parent
+        except OSError:
+            continue
+        candidates.append(base / "payload" / "timbre" / TIMBRE_PROCESS)
     if os.environ.get("LOCALAPPDATA"):
         candidates.append(
-            Path(os.environ["LOCALAPPDATA"]) / "Programs" / "Timbre" / "timbre.exe"
+            Path(os.environ["LOCALAPPDATA"]) / "Programs" / "Timbre" / TIMBRE_PROCESS
         )
     for variable in ("PROGRAMFILES", "PROGRAMFILES(X86)"):
         root = os.environ.get(variable)
         if root:
-            candidates.append(Path(root) / "Timbre" / "timbre.exe")
-    candidates.append(Path.home() / "Timbre" / "timbre.exe")
-    candidates.append(Path(r"F:\Timbre\timbre.exe"))
+            candidates.append(Path(root) / "Timbre" / TIMBRE_PROCESS)
+    candidates.append(Path.home() / "Timbre" / TIMBRE_PROCESS)
+    candidates.append(Path(r"F:\Timbre") / TIMBRE_PROCESS)
     for candidate in candidates:
         try:
             if candidate.is_file():
@@ -86,7 +119,7 @@ def jasm_mods_dir() -> Path | None:
     JASM stores its mod-manager options as a JSON string inside
     ``LocalSettings.json``; ``ModsFolderPath`` is the folder its floating
     window installs into.  On a machine where the portable launcher uses its
-    own ``data\XXMI`` copy, this is a different tree, so new JASM installs
+    own ``data\\XXMI`` copy, this is a different tree, so new JASM installs
     never reached Overtone's library.
     """
     path = jasm_settings_file()
@@ -137,6 +170,91 @@ def undescribed_mods(root: Path | str) -> list[Path]:
     return result
 
 
+def mod_fingerprint(path: Path) -> str:
+    """Cheap change key for a Mod folder (no hashing of large textures).
+
+    Timbre cannot describe helper/UI folders.  Remembering their fingerprint
+    stops the launcher from starting Timbre for them on every game launch,
+    while a reinstall or update (new mtimes/file count) still triggers a retry.
+    """
+    try:
+        latest = path.stat().st_mtime_ns
+        count = 0
+        for item in path.rglob("*"):
+            try:
+                if item.is_file():
+                    count += 1
+                    latest = max(latest, item.stat().st_mtime_ns)
+            except OSError:
+                continue
+        return f"{latest}:{count}"
+    except OSError:
+        return "0:0"
+
+
+def load_intake_state(path: Path | None) -> dict[str, str]:
+    if path is None:
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeDecodeError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    tried = data.get("tried")
+    if not isinstance(tried, dict):
+        return {}
+    return {
+        str(name): str(value)
+        for name, value in tried.items()
+        if isinstance(name, str) and isinstance(value, str)
+    }
+
+
+def save_intake_state(path: Path | None, tried: dict[str, str]) -> None:
+    if path is None:
+        return
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            json.dumps({"tried": tried}, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+    except OSError:
+        return
+
+
+def _state_key(root: Path, path: Path) -> str:
+    try:
+        return path.relative_to(root).as_posix()
+    except ValueError:
+        return str(path)
+
+
+def pending_undescribed(root: Path | str, state_path: Path | None) -> list[Path]:
+    """Undescribed Mods Timbre has not already been tried on, unchanged."""
+    tried = load_intake_state(state_path)
+    root_path = Path(root)
+    pending: list[Path] = []
+    for path in undescribed_mods(root_path):
+        if tried.get(_state_key(root_path, path)) != mod_fingerprint(path):
+            pending.append(path)
+    return pending
+
+
+def mark_intake_result(
+    root: Path | str, state_path: Path | None, after: list[Path]
+) -> None:
+    """Remember the folders Timbre still cannot describe, at this revision."""
+    if state_path is None:
+        return
+    root_path = Path(root)
+    save_intake_state(
+        state_path,
+        {_state_key(root_path, path): mod_fingerprint(path) for path in after},
+    )
+
+
 # --------------------------------------------------------------------------- report
 @dataclass
 class IntakeReport:
@@ -168,7 +286,7 @@ class IntakeReport:
                 f"（库内仍 {self.after_converted} 个）"
             )
         if self.after_undescribed:
-            text += f"；仍有 {len(self.after_undescribed)} 个无法描述"
+            text += f"；仍有 {len(self.after_undescribed)} 个 Timbre 未描述"
         return text
 
     def to_dict(self) -> dict[str, object]:
@@ -272,6 +390,9 @@ def run_intake(
     *,
     restart: bool = False,
     timeout: float = 120.0,
+    bundled: Path | str | None = None,
+    state_path: Path | str | None = None,
+    close_after: bool = False,
 ) -> IntakeReport:
     """Start/restart Timbre, wait for its intake line, and recount the library."""
     report = IntakeReport()
@@ -281,10 +402,10 @@ def run_intake(
         report.error = "未找到 Overtone 库目录"
         return report
     explicit = getattr(config, "timbre_exe", "") if config is not None else ""
-    exe = find_timbre(explicit or None)
+    exe = find_timbre(explicit or None, bundled)
     if exe is None:
         report.error = (
-            "未找到 timbre.exe；在设置里指定路径，或把 Timbre 装到 "
+            "未找到 timbre.exe；便携包应自带 payload\\timbre，或把 Timbre 装到 "
             "F:\\Timbre\\timbre.exe"
         )
         return report
@@ -321,6 +442,7 @@ def run_intake(
     deadline = started_at + max(15.0, float(timeout))
     saw_run = False
     saw_intake = False
+    completed = False
     run_seen_at = 0.0
     last_growth = time.monotonic()
     previous_size = offset
@@ -339,11 +461,15 @@ def run_intake(
             if saw_intake and "took" in chunk:
                 # Let the post-intake writes settle briefly.
                 time.sleep(1.0)
+                completed = True
                 break
         elif saw_intake and time.monotonic() - last_growth > 3.0:
+            completed = True
             break
-        elif saw_run and not saw_intake and time.monotonic() - run_seen_at > 15.0:
+        elif saw_run and not saw_intake and time.monotonic() - run_seen_at > 45.0:
             # A session that logged no intake at all; do not sit for minutes.
+            # The bundled Timbre may initialize its game data on a clean PC
+            # before it prints the intake line, so allow longer than before.
             break
 
     report.waited_ms = int((time.monotonic() - started_at) * 1000)
@@ -354,9 +480,22 @@ def run_intake(
     report.after_converted = len(_converted(library))
     before_set = set(report.before_undescribed)
     report.newly_described = sorted(before_set - set(report.after_undescribed))
-    if report.timed_out and not report.newly_described:
+    report.timed_out = not completed and not report.newly_described
+    if report.timed_out:
         report.error = (
             f"等待 Timbre intake 超时（{report.waited_ms} ms）；"
             f"查看 {report.log}"
         )
+    if completed:
+        # Helper/UI folders Timbre cannot describe stay undescribed; remember
+        # them so the next launch does not start Timbre for the same files.
+        mark_intake_result(
+            library.root,
+            Path(state_path) if state_path else None,
+            after,
+        )
+    if close_after and report.started:
+        # The automatic path must not leave a Timbre window on the user's
+        # desktop; the manual Mod-window import leaves it open on purpose.
+        _stop_timbre()
     return report

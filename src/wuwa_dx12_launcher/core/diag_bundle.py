@@ -307,6 +307,19 @@ def _summary(app: Any | None, reason: str, stage: Path) -> dict[str, object]:
         except Exception as exc:
             data["mode_status"] = {"error": f"{type(exc).__name__}: {exc}"}
         try:
+            data["timbre_bundle"] = str(app.timbre_bundle or "")
+        except Exception:
+            data["timbre_bundle"] = ""
+        try:
+            state_file = Path(app.paths.base) / "overtone-intake.json"
+            data["overtone_intake_state"] = (
+                json.loads(state_file.read_text(encoding="utf-8"))
+                if state_file.is_file()
+                else {}
+            )
+        except Exception as exc:
+            data["overtone_intake_state"] = {"error": str(exc)}
+        try:
             from .mods import count_mods
 
             wwmi = _attr(config, "wwmi_dir", "") or ""

@@ -403,7 +403,12 @@ class ModsWindow(ctk.CTkToplevel):
             return
         self._set_busy(True, "正在启动 Timbre 导入（可能需要 10–60 秒）...")
         self._thread(
-            lambda: run_intake(self.app.config, restart=running),
+            lambda: run_intake(
+                self.app.config,
+                restart=running,
+                bundled=self.app.timbre_bundle,
+                state_path=self.app.paths.base / "overtone-intake.json",
+            ),
             self._import_done,
             self._action_failed,
         )
@@ -459,7 +464,7 @@ def mod_state(mod: dict[str, object]) -> tuple[str, object]:
     converted = bool(mod.get("converted"))
     in_profile = bool(mod.get("in_profile"))
     if not converted:
-        return ("未入库（Overtone 无法加载）", "#fbbf24")
+        return ("未入库（需 Timbre 导入）", "#fbbf24")
     if enabled and in_profile:
         return ("Overtone 已激活", "#4ade80")
     if enabled and not in_profile:

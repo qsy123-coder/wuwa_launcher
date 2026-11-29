@@ -271,6 +271,37 @@ class JasmModsTests(unittest.TestCase):
                 self.assertIsNone(jasm_mods_dir())
 
 
+class AutoIntakeTests(unittest.TestCase):
+    def test_new_undescribed_mod_starts_timbre_once(self) -> None:
+        from wuwa_dx12_launcher.core.overtone_import import IntakeReport
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            library = base / "Mods"
+            mod = library / "character" / "lily" / "Beta"
+            mod.mkdir(parents=True)
+            (mod / ".JASM_ModConfig.json").write_text("{}", encoding="utf-8")
+            bundle = base / "timbre"
+            bundle.mkdir()
+            (bundle / "timbre.exe").write_bytes(b"MZ")
+            state = base / "intake.json"
+            launcher = OvertoneLauncher(
+                AppConfig(),
+                None,
+                timbre_dir=bundle,
+                intake_state=state,
+            )
+            report = IntakeReport(before_converted=0, after_converted=1)
+            with mock.patch(
+                "wuwa_dx12_launcher.core.overtone_import.run_intake",
+                return_value=report,
+            ) as run:
+                info = launcher._auto_intake({"library": str(library)})
+            self.assertIsNotNone(info)
+            self.assertEqual(run.call_count, 1)
+            self.assertEqual(run.call_args.kwargs["bundled"], bundle)
+
+
 class EnsureOvertoneLibraryTests(unittest.TestCase):
     def _mod(self, mods: Path, name: str, described: bool) -> None:
         path = mods / name

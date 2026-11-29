@@ -88,6 +88,15 @@ class Application:
         self.app_mutex = None
         startup_log.mark_phase("app-ready")
 
+    @property
+    def timbre_bundle(self) -> Path | None:
+        """The Timbre copy shipped in the portable payload, if present."""
+        portable = getattr(self, "portable", None)
+        if portable is None:
+            return None
+        path = Path(portable.payload) / "timbre"
+        return path if (path / "timbre.exe").is_file() else None
+
     def save_config(self) -> None:
         self.config.save(self.paths.config)
 

@@ -609,11 +609,15 @@ class OvertoneLauncher:
         game,
         asset_dir: Path | None = None,
         managed_mods: list[Path | str] | None = None,
+        timbre_dir: Path | str | None = None,
+        intake_state: Path | str | None = None,
     ) -> None:
         self.config = config
         self.game = game
         self.asset_dir = Path(asset_dir) if asset_dir else None
         self.managed_mods = [Path(item) for item in (managed_mods or [])]
+        self.timbre_dir = Path(timbre_dir) if timbre_dir else None
+        self.intake_state = Path(intake_state) if intake_state else None
         self.log_path = overtone_log_path()
 
     # ------------------------------------------------------------------ checks
@@ -653,6 +657,71 @@ class OvertoneLauncher:
         )
 
     # ------------------------------------------------------------------ launch
+    def _auto_intake(
+        self,
+        library_info: dict[str, object] | None,
+        on_status: Callable[[str], None] | None = None,
+    ) -> dict[str, object] | None:
+        """Run Timbre before the game when a new Mod has no description.
+
+        JASM/XXMI install 3DMigoto folders; Overtone only lists what Timbre
+        described.  The portable release ships Timbre in ``payload\\timbre``,
+        so the user does not need to find or configure it.  One attempt per
+        Mod revision: helper folders Timbre cannot describe are remembered in
+        ``intake_state`` and do not add a Timbre start to every launch.
+        """
+        if not bool(getattr(self.config, "overtone_auto_intake", True)):
+            return None
+        if not bool(getattr(self.config, "overtone_sync_mods", True)):
+            return None
+        if not isinstance(library_info, dict):
+            return None
+        library = str(library_info.get("library") or "")
+        if not library:
+            return None
+        try:
+            from .overtone_import import (
+                find_timbre,
+                pending_undescribed,
+                run_intake,
+                timbre_running,
+            )
+
+            pending = pending_undescribed(Path(library), self.intake_state)
+            if not pending:
+                return None
+            exe = find_timbre(
+                getattr(self.config, "timbre_exe", "") or None, self.timbre_dir
+            )
+            if exe is None:
+                note = (
+                    f"发现 {len(pending)} 个 Mod 未描述；便携包缺少 "
+                    "payload\\timbre\\timbre.exe，跳过自动导入"
+                )
+                if on_status:
+                    on_status(note)
+                return {"error": note, "pending": [path.name for path in pending]}
+            if on_status:
+                on_status(
+                    f"发现 {len(pending)} 个 Mod 未描述，正在自动运行 Timbre 导入"
+                    "（首次 10–60 秒）..."
+                )
+            report = run_intake(
+                self.config,
+                restart=timbre_running(),
+                timeout=120.0,
+                bundled=self.timbre_dir,
+                state_path=self.intake_state,
+                close_after=True,
+            )
+            if on_status:
+                on_status(report.summary())
+            return report.to_dict()
+        except Exception as exc:  # a failed import must not block the launch
+            if on_status:
+                on_status(f"自动 Timbre 导入失败（不影响启动）：{exc}")
+            return {"error": str(exc)}
+
     def launch(
         self,
         tier: str = "",
@@ -728,6 +797,30 @@ class OvertoneLauncher:
                 hint="先切换到 Overtone 模式（部署 4 个文件）再启动",
                 context={"problems": problems[:8]},
             )
+
+        # One-click setup: a new JASM/XXMI Mod has no overtone.mod.toml until
+        # Timbre takes the library in.  Run the bundled Timbre before the game
+        # starts, then refresh the counts so the sync below sees the new ids.
+        intake_info: dict[str, object] | None = None
+        intake_info = self._auto_intake(library_info, on_status)
+        if intake_info is not None and preferred is not None:
+            try:
+                managed = list(self.managed_mods)
+                if wwmi_mods is not None:
+                    managed.append(wwmi_mods)
+                library_info = ensure_overtone_library(
+                    preferred,
+                    Path(self.game.root),
+                    managed_mods=managed,
+                )
+                if on_status:
+                    on_status(
+                        f"Overtone 库：{library_info.get('total', 0)} 个 Mod，"
+                        f"{library_info.get('described', 0)} 个已描述"
+                    )
+            except Exception as exc:
+                if on_status:
+                    on_status(f"刷新 Overtone 库计数失败（不影响启动）：{exc}")
 
         # Overtone draws whatever overtone.profile.toml lists, not the
         # DISABLED_ folder prefix 3DMigoto honours.  Reconcile the profile
@@ -871,5 +964,6 @@ class OvertoneLauncher:
             "log_line": run["line"] if run else "",
             "mods": mod_sync,
             "library": library_info,
+            "intake": intake_info,
         }
         return payload

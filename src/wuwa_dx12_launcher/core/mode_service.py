@@ -113,6 +113,15 @@ class DualModeService:
                 wwmi / "Mods",
                 Path(self.paths.base) / "XXMI" / "WWMI" / "Mods",
             ],
+            # Portable builds stage Timbre beside Overtone so new JASM mods
+            # are described automatically; a user-installed Timbre still wins
+            # when config.timbre_exe points at it.
+            timbre_dir=(
+                self.payload_root / "timbre"
+                if self.payload_root is not None
+                else None
+            ),
+            intake_state=Path(self.paths.base) / "overtone-intake.json",
         )
         switcher = ModeSwitcher(
             self.config,

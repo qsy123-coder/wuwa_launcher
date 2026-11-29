@@ -7,6 +7,8 @@ from pathlib import Path
 from wuwa_dx12_launcher.core.overtone_import import (
     IntakeReport,
     find_timbre,
+    mark_intake_result,
+    pending_undescribed,
     undescribed_mods,
 )
 
@@ -55,6 +57,14 @@ class FindTimbreTests(unittest.TestCase):
             exe.write_bytes(b"MZ")
             self.assertEqual(find_timbre(exe), exe)
 
+    def test_bundled_folder(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = Path(tmp) / "timbre"
+            bundle.mkdir()
+            exe = bundle / "timbre.exe"
+            exe.write_bytes(b"MZ")
+            self.assertEqual(find_timbre(None, bundle), exe)
+
     def test_missing_explicit_path_falls_back(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             missing = Path(tmp) / "nope.exe"
@@ -62,6 +72,23 @@ class FindTimbreTests(unittest.TestCase):
             # Either a real install exists on this machine or none is found;
             # a missing explicit path must never be returned.
             self.assertNotEqual(found, missing)
+
+
+class IntakeStateTests(unittest.TestCase):
+    def test_helper_mod_is_not_retried_until_it_changes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "Mods"
+            root.mkdir()
+            beta = add_mod(root, "character/lily/Beta", converted=False)
+            state = Path(tmp) / "overtone-intake.json"
+            self.assertEqual([path.name for path in pending_undescribed(root, state)], ["Beta"])
+            mark_intake_result(root, state, [beta])
+            self.assertEqual(pending_undescribed(root, state), [])
+            # An update/reinstall changes the folder's newest mtime or count.
+            (beta / "mod.ini").write_text("[TextureOverride]\n", encoding="utf-8")
+            self.assertEqual(
+                [path.name for path in pending_undescribed(root, state)], ["Beta"]
+            )
 
 
 class ReportTests(unittest.TestCase):
@@ -75,7 +102,7 @@ class ReportTests(unittest.TestCase):
         text = report.summary()
         self.assertIn("已导入 1 个 Mod", text)
         self.assertIn("6 → 9", text)
-        self.assertIn("仍有 1 个无法描述", text)
+        self.assertIn("仍有 1 个 Timbre 未描述", text)
 
     def test_error_summary(self) -> None:
         self.assertIn("未找到", IntakeReport(error="未找到 timbre.exe").summary())

@@ -38,8 +38,8 @@ dist\WuWaLauncher-portable-0.2.14-20261125.zip   # 解压即用（约 780 MB，�
 - Mod 放在 `data\XXMI\WWMI\Mods`；旧 XXMI（含 `%APPDATA%\XXMI Launcher\WWMI\Mods`）里的 Mod 会在首次准备/一键修复时自动复制过来，原目录不动。
 - 「Mod 管理」窗口：一个开关同时改文件夹 `DISABLED_` 前缀和 Overtone 的 `overtone.profile.toml`；JASM / XXMI 改完文件夹后点「从文件夹同步」即可让 Overtone 生效。
 - 第一次切到 Overtone 会自动建立 `%APPDATA%\Overtone\settings.ini` 和库里的
-  `overtone.profile.toml`，把 Overtone 指到本启动器的 `data\XXMI\WWMI\Mods`；
-  启动状态会显示“库 N 个 Mod / M 个已描述”。`M=0` 时用「Timbre 导入」。
+  `overtone.profile.toml`，把 Overtone 指到 JASM（优先）或当前 WWMI 的 `Mods`；
+  启动状态会显示“库 N 个 Mod / M 个已描述”。新版自带 Timbre，新 Mod 会自动导入。
 - 手动选择只含 WWMI 的 XXMI（缺 `WWMI\reshade\d3d12.dll`、`d3d11.dll` 或 `XXMI Launcher.exe`）时，纯英文路径会从内置 XXMI 自动补齐缺失文件，不覆盖已有文件；路径含中文或补不齐时自动改用内置 XXMI（3DMigoto 在非 ASCII 路径下会在游戏首帧退出）。
 - 不完整的已有 XXMI（缺 `WWMI\reshade\d3d12.dll` 或 `Core\WWMI`）在自动扫描时会被跳过，自动改用内置 XXMI。
 - 切回 DX11 时自动清理游戏目录里残留的 DX12 ReShade `dxgi.dll`，避免 `E032` 注入冲突。
@@ -102,10 +102,13 @@ profile；不会覆盖 Timbre 已经配置好的有效库。
 Overtone 的 `Library`；需要这一版启动器执行同步。库切换后要**重进游戏**（Overtone
 只在启动时读 `settings.ini`），或在 Home 点 Read the library again。
 
-Overtone 只画 Timbre **描述过**的 Mod（`overtone.mod.toml`）。启动状态会显示
-“N 个 Mod / M 个已描述”；M 小于 N 时用「Mod 管理 → Timbre 导入」，或在有 Timbre
-的机器导入后把整个 `Mods`（含 `overtone.mod.toml` 和 `.overtone`）复制过去。新
-Mod 入库后，在 Overtone Home 点 **Read the library again**，或重进游戏。
+Overtone 只画 Timbre **描述过**的 Mod（`overtone.mod.toml`）。0.4.2 起便携包
+自带 `payload\timbre`，启动 Overtone 前会自动发现未描述的新 Mod 并运行 Timbre
+intake（首次 10–60 秒），不需要另装 Timbre 或设置路径；状态栏会显示进度和导入
+结果。Timbre 跳过的前置/UI 文件夹会记在 `data\overtone-intake.json`，之后不会
+每次启动都等。设置 → 路径里的“启动 Overtone 时自动导入新 Mod”默认开启；也可
+用「Mod 管理 → Timbre 导入」手动执行。新 Mod 入库后，在 Overtone Home 点
+**Read the library again**，或重进游戏。
 
 ```powershell
 # 只切换文件（不启动）
@@ -138,10 +141,12 @@ Overtone 完全看不到——这就是“JASM 开关对 Overtone 无效”的�
 - 「Mod 管理」窗口里拨动开关，会同时改文件夹名和 profile；
 - JASM / XXMI 自己改完文件夹后，也可点「从文件夹同步」按文件夹状态覆盖 profile；
 - JASM / XXMI 新装的 Mod 只是源文件；Overtone 的库需要 **Timbre 的 intake** 生成
-  `overtone.mod.toml` 描述。点「Timbre 导入」（Timbre 在运行时先确认重启）会启动
-  Timbre、等待 `intake ... took` 完成并重新统计；之后在 Overtone Home 点
-  **Read the library again**，或重进游戏。RabbitFX / 隐藏 UID 这类没有可描述网格的
-  前置会被标 `nothing describes it`，Overtone 永远不列，两边 Mod 数量不会相等；
+  `overtone.mod.toml` 描述。便携包自带 Timbre：启动 Overtone 前检测到新的未描述
+  Mod 会自动启动 Timbre、等待 `intake ... took` 完成并重新统计；也可点「Mod 管理
+  → Timbre 导入」手动执行。之后在 Overtone Home 点 **Read the library again**，
+  或重进游戏。RabbitFX / 隐藏 UID 这类没有可描述网格的前置会被标
+  `nothing describes it`，Overtone 不列，两边 Mod 数量不会相等；这类文件夹在首次
+  尝试后会记入 `overtone-intake.json`，不会反复启动 Timbre；
 - 写 profile 前会备份到 `<库>\.overtone\backups`，并递增 `serial`；Overtone
   检测到文件变化会热重载（游戏内无需重启）。
 

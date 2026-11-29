@@ -65,6 +65,9 @@ class SettingsWindow(ctk.CTkToplevel):
         # disabled so a stale config cannot imply otherwise.
         self.reshade_chain_var = ctk.BooleanVar(value=False)
         self.reshade_light_var = ctk.BooleanVar(value=False)
+        self.overtone_auto_intake_var = ctk.BooleanVar(
+            value=bool(getattr(config, "overtone_auto_intake", True))
+        )
         self.status_var = ctk.StringVar(value="")
 
         self.grid_columnconfigure(0, weight=1)
@@ -158,6 +161,24 @@ class SettingsWindow(ctk.CTkToplevel):
             text_color=("gray35", "gray70"),
             font=ctk.CTkFont(size=11),
         ).pack(padx=12, pady=10, anchor="w")
+
+        auto = ctk.CTkFrame(parent, fg_color="transparent")
+        auto.grid(row=5, column=0, sticky="ew", padx=14, pady=(4, 12))
+        ctk.CTkCheckBox(
+            auto,
+            text="启动 Overtone 时自动导入新 Mod（便携包自带 Timbre，推荐）",
+            variable=self.overtone_auto_intake_var,
+        ).pack(anchor="w")
+        ctk.CTkLabel(
+            auto,
+            text="JASM/XXMI 新装的 Mod 需要 Timbre 生成 overtone.mod.toml；"
+            "勾选后启动前自动完成，Home 里直接可见。",
+            justify="left",
+            anchor="w",
+            wraplength=740,
+            text_color=("gray40", "gray65"),
+            font=ctk.CTkFont(size=11),
+        ).pack(anchor="w", pady=(4, 0))
 
     # ------------------------------------------------------------- 滤镜
     def _preset_roots(self) -> list[Path]:
@@ -990,6 +1011,7 @@ class SettingsWindow(ctk.CTkToplevel):
         config.reshade_preset_dirs = self.reshade_preset_dirs_var.get().strip()
         config.reshade_overtone_chain = bool(self.reshade_chain_var.get())
         config.reshade_light_for_overtone = bool(self.reshade_light_var.get())
+        config.overtone_auto_intake = bool(self.overtone_auto_intake_var.get())
 
         self.app.save_config()
         if wwmi_text != old_wwmi or xxmi_text != old_xxmi:

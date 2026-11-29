@@ -26,6 +26,13 @@ This launcher orchestrates external runtimes. It does not bundle XXMI, WWMI, WWM
 - https://reshade.me
 - ReShade is installed by the user (Full Add-on Support build, 6.8.0+). Its license terms are included with the ReShade distribution.
 
+## Overtone / Timbre
+
+- The portable package bundles the Overtone runtime under `payload\overtone` and
+  Timbre under `payload\timbre`, with their own `NOTICES.txt` / `TERMS.txt`.
+- Timbre performs the one-click intake that writes `overtone.mod.toml`; the
+  launcher only starts it and waits for its log line.
+
 ## Python dependencies
 
 - customtkinter (MIT)

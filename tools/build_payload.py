@@ -143,6 +143,7 @@ def build_payload(
     output: Path,
     with_shaders: bool,
     overtone_payload: Path | None = None,
+    timbre_dir: Path | None = None,
 ) -> Path:
     if output.exists():
         shutil.rmtree(output)
@@ -289,6 +290,30 @@ def build_payload(
             file=sys.stderr,
         )
 
+    # Timbre is the only thing that writes overtone.mod.toml for JASM/XXMI
+    # mods.  Ship it beside the runtime so a clean PC gets one-click import
+    # without a separate install or path setting.
+    if timbre_dir is not None:
+        timbre_src = Path(timbre_dir)
+        timbre_exe = timbre_src / "timbre.exe"
+        if timbre_exe.is_file():
+            timbre_out = output / "timbre"
+            timbre_out.mkdir(parents=True, exist_ok=True)
+            for name in ("timbre.exe", "NOTICES.txt", "TERMS.txt"):
+                source = timbre_src / name
+                if source.is_file():
+                    shutil.copy2(source, timbre_out / name)
+            games = timbre_src / "games"
+            if games.is_dir():
+                copy_tree(games, timbre_out / "games", common_exclude, set())
+            print(f"timbre: staged from {timbre_src}", file=sys.stderr)
+        else:
+            print(
+                f"timbre: source not found ({timbre_src}); "
+                "one-click import will be unavailable",
+                file=sys.stderr,
+            )
+
     files = []
     for path in sorted(output.rglob("*")):
         if path.is_file():
@@ -321,6 +346,12 @@ def main() -> int:
         default=None,
         help=r"Overtone payload folder (default %APPDATA%\Overtone\payload)",
     )
+    parser.add_argument(
+        "--timbre-dir",
+        type=Path,
+        default=Path(r"F:\Timbre"),
+        help="Timbre install folder staged into payload\\timbre (one-click import)",
+    )
     args = parser.parse_args()
     if not (args.xxmi_root / "WWMI" / "d3dx.ini").is_file():
         raise SystemExit(f"not an XXMI root: {args.xxmi_root}")
@@ -330,6 +361,7 @@ def main() -> int:
         args.output.resolve(),
         args.with_shaders,
         args.overtone_payload,
+        args.timbre_dir,
     )
     manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
     print(f"payload: {out}")
