@@ -245,7 +245,7 @@ def log_locations(app: Application | None = None) -> dict[str, object]:
     }
 
 
-def _wait_for_elevated_child(timeout: float = 10.0) -> bool:
+def _wait_for_elevated_child(timeout: float = 10.0, show_fatal: bool = True) -> bool:
     """Wait for the elevated process to write a new startup marker.
 
     The parent process is invisible (windowed build), so if the child dies on
@@ -275,13 +275,14 @@ def _wait_for_elevated_child(timeout: float = 10.0) -> bool:
         except (OSError, ValueError):
             pass
         time.sleep(0.4)
-    startup_log.log("gui: 提权子进程 10 秒内没有写出启动日志", "ERROR")
-    startup_log.show_fatal_box(
-        "启动器没有继续运行",
-        "以管理员身份启动的进程没有写出任何日志，可能被安全软件拦截。\n\n"
-        f"日志目录：{directory}\n"
-        "请把 startup.log / last-run.json 发回。",
-    )
+    startup_log.log(f"gui: 提权子进程 {timeout:.0f} 秒内没有写出启动日志", "ERROR")
+    if show_fatal:
+        startup_log.show_fatal_box(
+            "启动器没有继续运行",
+            "以管理员身份启动的进程没有写出任何日志，可能被安全软件拦截。\n\n"
+            f"日志目录：{directory}\n"
+            "请把 startup.log / last-run.json 发回。",
+        )
     return False
 
 
@@ -300,9 +301,18 @@ def _run_gui(app: Application, argv: list[str] | None = None) -> int:
             if result > 32:
                 startup_log.mark_phase("gui-elevated-child")
                 if os.environ.get("WUWA_NO_CHILD_WAIT") != "1":
-                    _wait_for_elevated_child()
-                return 0
-            startup_log.log("gui: 提权未成功，继续以当前权限运行", "WARNING")
+                    if _wait_for_elevated_child(timeout=20.0, show_fatal=False):
+                        return 0
+                    # UAC was ignored/dismissed.  Leaving no window at all made
+                    # the double-click look broken; keep running unelevated and
+                    # let the F7 menu's "以管理员重启" release the mutex and retry.
+                    startup_log.log(
+                        "gui: UAC 未确认，继续以当前权限运行", "WARNING"
+                    )
+                else:
+                    return 0
+            else:
+                startup_log.log("gui: 提权未成功，继续以当前权限运行", "WARNING")
         instance = SingleInstance(APP_MUTEX)
         startup_log.log(f"gui: 单实例 already_running={instance.already_running}")
         if instance.already_running:
