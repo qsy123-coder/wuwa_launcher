@@ -406,6 +406,68 @@ class Application:
         except Exception as exc:
             startup_log.log(f"app: Overtone 库初始化失败: {exc}", "WARNING")
 
+    def live_overtone_intake(self, library) -> None:
+        """Describe Mods installed while the launcher is open.
+
+        JASM's overlay copies a Mod into the shared library but never runs
+        Timbre; Overtone only lists described Mods, so without this the new
+        Mod would not appear until the launcher was restarted.  The folder
+        watcher calls this after the tree settles, then rewrites the profile
+        and Overtone hot-reloads it.  Only the active Overtone mode runs
+        Timbre, so a DX11/XXMI session never has its Mods organized mid-game.
+        """
+        if not bool(getattr(self.config, "overtone_auto_intake", True)):
+            return
+        if not bool(getattr(self.config, "overtone_sync_mods", True)):
+            return
+        if not self.overtone_deployed():
+            return
+        try:
+            from .core.overtone_import import (
+                pending_undescribed,
+                run_intake,
+                timbre_running,
+            )
+
+            state = Path(self.paths.base) / "overtone-intake.json"
+            pending = pending_undescribed(library.root, state)
+            if not pending:
+                return
+            startup_log.log(
+                "app: Overtone 热更新：发现 "
+                f"{len(pending)} 个未描述 Mod，运行 Timbre 导入: "
+                + ", ".join(path.name for path in pending[:8])
+            )
+            report = run_intake(
+                self.config,
+                restart=timbre_running(),
+                timeout=120.0,
+                bundled=self.timbre_bundle,
+                state_path=state,
+                close_after=True,
+            )
+            startup_log.log(
+                "app: Overtone 热更新导入 "
+                f"新描述={len(report.newly_described)} "
+                f"仍缺={len(report.after_undescribed)} "
+                f"用时={report.waited_ms}ms"
+                + (f" 错误={report.error}" if report.error else "")
+            )
+            disabled = [
+                path.name
+                for path in pending
+                if path.name.upper().startswith("DISABLED")
+                and (path / "overtone.mod.toml").is_file()
+            ]
+            if disabled:
+                startup_log.log(
+                    "app: 新 Mod 已入库但文件夹带 DISABLED_ 前缀，"
+                    "Overtone 不会画；在 JASM 或「Mod 管理」里启用: "
+                    + ", ".join(disabled[:8])
+                )
+        except Exception as exc:
+            startup_log.log(f"app: Overtone 热更新导入失败: {exc}", "WARNING")
+
     def enable_key_menu(self) -> None:
         """Start the F7 menu hotkey (only meaningful in Overtone mode)."""
         if self.gui_window is None:
@@ -473,7 +535,8 @@ class Application:
                     lambda: OvertoneModLibrary.discover(
                         self.config,
                         wwmi_dir=self.config.wwmi_dir or None,
-                    )
+                    ),
+                    intake=self.live_overtone_intake,
                 ).start()
                 startup_log.log("app: Overtone Mod 文件夹监视已启动")
             except Exception as exc:

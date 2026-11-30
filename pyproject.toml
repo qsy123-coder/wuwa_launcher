@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "wuwa-dx12-launcher"
-version = "0.4.5"
+version = "0.4.6"
 description = "Wuthering Waves DX12 mod launcher for XXMI / WWMI-DX12"
 readme = "README.md"
 requires-python = ">=3.12"

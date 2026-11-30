@@ -338,6 +338,35 @@ class WatcherTests(unittest.TestCase):
             self.assertIsNone(watcher.check())
             self.assertEqual(profile_text(gone / profile.name), before)
 
+    def test_intake_runs_before_profile_sync(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            profile = write_profile(root)
+            add_mod(root, "character/lily/Alpha", "aaa")
+            library = OvertoneModLibrary(root)
+            calls: list[Path] = []
+            described: list[Path] = []
+
+            def intake(lib: OvertoneModLibrary) -> None:
+                calls.append(lib.root)
+                for path in described:
+                    (path / "overtone.mod.toml").write_text(
+                        'format = 43\nid = "bbb"\nname = "Beta"\nobject = "lily"\n',
+                        encoding="utf-8",
+                    )
+
+            watcher = OvertoneModWatcher(
+                lambda: library, interval=0.2, settle=0.0, intake=intake
+            )
+            self.assertIsNone(watcher.check())  # initial snapshot only
+            described.append(add_mod(root, "character/lily/Beta", converted=False))
+            report = watcher.check()  # new folder -> intake -> sync
+            self.assertEqual(calls, [root])
+            self.assertIsNotNone(report)
+            assert report is not None
+            self.assertTrue(report.written)
+            self.assertIn("bbb", profile_ids(profile))
+
     def test_thread_starts_and_stops(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             library = OvertoneModLibrary(Path(tmp))

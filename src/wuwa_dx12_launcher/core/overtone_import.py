@@ -449,7 +449,39 @@ def _converted(library: OvertoneModLibrary) -> list[Path]:
     ]
 
 
+# One Timbre intake at a time: the pre-launch hook and the folder watcher can
+# both notice a new Mod (for example a drag-install right as the game starts).
+_INTAKE_LOCK = threading.Lock()
+
+
 def run_intake(
+    config=None,
+    *,
+    restart: bool = False,
+    timeout: float = 120.0,
+    bundled: Path | str | None = None,
+    state_path: Path | str | None = None,
+    close_after: bool = False,
+) -> IntakeReport:
+    """Start Timbre unless another intake already owns it."""
+    if not _INTAKE_LOCK.acquire(blocking=False):
+        report = IntakeReport()
+        report.error = "另一个 Timbre 导入正在进行，本次跳过"
+        return report
+    try:
+        return _run_intake_locked(
+            config,
+            restart=restart,
+            timeout=timeout,
+            bundled=bundled,
+            state_path=state_path,
+            close_after=close_after,
+        )
+    finally:
+        _INTAKE_LOCK.release()
+
+
+def _run_intake_locked(
     config=None,
     *,
     restart: bool = False,

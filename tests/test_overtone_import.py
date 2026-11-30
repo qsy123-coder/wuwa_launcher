@@ -86,6 +86,16 @@ class CustomIniTests(unittest.TestCase):
             self.assertEqual(undescribed_mods(root), [])
 
 
+class IntakeLockTests(unittest.TestCase):
+    def test_second_intake_is_refused_while_locked(self) -> None:
+        from wuwa_dx12_launcher.core import overtone_import as oi
+
+        with oi._INTAKE_LOCK:
+            report = oi.run_intake(None)
+        self.assertIn("另一个", report.error)
+        self.assertFalse(report.started)
+
+
 class FindTimbreTests(unittest.TestCase):
     def test_explicit_path(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

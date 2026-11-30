@@ -1046,12 +1046,17 @@ class OvertoneModWatcher:
         settle: float = 0.8,
         on_report=None,
         on_error=None,
+        intake=None,
     ) -> None:
         self._provider = provider
         self.interval = max(0.2, float(interval))
         self.settle = max(0.0, float(settle))
         self.on_report = on_report
         self.on_error = on_error
+        # Optional: describe newly installed Mods (Timbre intake) before the
+        # profile sync, so a JASM drag-install lands in Overtone's Home panel
+        # during a running game instead of only after the next launch.
+        self.intake = intake
         self._snapshot: tuple[tuple[str, str], ...] | None = None
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -1108,6 +1113,12 @@ class OvertoneModWatcher:
                     break
                 snapshot = current
                 self._snapshot = current
+
+        if self.intake is not None and not self._stop.is_set():
+            try:
+                self.intake(library)
+            except Exception as exc:  # an import failure must not stop syncing
+                self._error(exc)
 
         try:
             report = library.sync_from_prefix()
