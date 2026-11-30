@@ -496,7 +496,10 @@ class ModeAssetStore:
         A dxgi.dll that is ReShade (or Overtone's host) is DX12-only: XXMI
         injects WWMI's own ReShade d3d12.dll for DX11 and a second proxy
         aborts initialization.  The Overtone stub/dxcompiler/settings are
-        equally foreign to the DX11 chain.
+        equally foreign to the DX11 chain, but ``dx11_plan()`` may still
+        leave them in place when the frozen baseline owns the same bytes and
+        3DMigoto redirects system DLL loads (see
+        ``_keep_redirected_leftover``).
         """
         if not source.is_file():
             return False
@@ -507,14 +510,56 @@ class ModeAssetStore:
             return False
         return True
 
-    def dx11_plan(self) -> ModePlan:
+    def _is_baseline_copy(self, name: str, target: Path) -> bool:
+        """True when *target* is exactly the frozen DX11 baseline file.
+
+        A portable folder first run while Overtone was deployed freezes the
+        Overtone host into ``modes/baseline``.  Win64 then already equals the
+        DX11 baseline, so there is nothing to clean: deleting it made
+        ``verify_plan()`` fail and turned every "start DX11" into a full mode
+        switch that re-installed the frozen ``Engine.ini`` / ``d3dx_user.ini``
+        over the live ones (0.2.30 never did this).  A different copy (for
+        example Overtone re-deployed by Timbre after the baseline was frozen)
+        is still removed.
+        """
+        pin_name = self._PROXY_PIN_NAMES.get(name)
+        if not pin_name:
+            return False
+        baseline = self.baseline / name
+        if not baseline.is_file() or not target.is_file():
+            return False
+        if not is_overtone_file(pin_name, baseline):
+            return False
+        try:
+            return sha256_file(baseline) == sha256_file(target)
+        except OSError:
+            return False
+
+    def dx11_plan(
+        self,
+        *,
+        restore_engine_configs: bool = True,
+        restore_mod_configs: bool = True,
+    ) -> ModePlan:
+        """Files that turn Win64 back into the frozen DX11 layout.
+
+        Only DX12 mode rewrites ``Engine.ini``/``UserEngine.ini``, so a
+        normal switch back restores them only when the previous mode was
+        DX12 (``restore_engine_configs``).  ``d3dx.ini``/``d3dx_user.ini``
+        carry the user's live mod options and are not touched by any other
+        mode, so a switch leaves them alone (``restore_mod_configs``);
+        the explicit "restore DX11 baseline" action still restores both.
+        """
         files: list[ModeFile] = []
         for name in BASELINE_FILES:
             source = self.baseline / name
             if not self._baseline_usable(name, source):
+                target = self.game.win64 / name
+                if self._is_baseline_copy(name, target):
+                    continue
                 # Also remove a copy already sitting in Win64 (e.g. Overtone
                 # deployed from Timbre before this launcher ever ran).
-                files.append(ModeFile(action="remove", target=self.game.win64 / name))
+                files.append(ModeFile(action="remove", target=target))
                 continue
             files.append(
                 ModeFile(
@@ -525,13 +570,23 @@ class ModeAssetStore:
                     size=source.stat().st_size,
                 )
             )
-        for name, target in (
-            ("Engine.ini", self.game.engine_ini),
-            ("UserEngine.ini", self.game.user_engine_ini),
-            ("XXMI Launcher Config.json", self.xxmi_config),
-            ("d3dx.ini", self.d3dx_ini),
-            ("d3dx_user.ini", self.d3dx_user_ini),
-        ):
+        config_targets: list[tuple[str, Path]] = []
+        if restore_engine_configs:
+            config_targets.extend(
+                [
+                    ("Engine.ini", self.game.engine_ini),
+                    ("UserEngine.ini", self.game.user_engine_ini),
+                ]
+            )
+        if restore_mod_configs:
+            config_targets.extend(
+                [
+                    ("XXMI Launcher Config.json", self.xxmi_config),
+                    ("d3dx.ini", self.d3dx_ini),
+                    ("d3dx_user.ini", self.d3dx_user_ini),
+                ]
+            )
+        for name, target in config_targets:
             source = self.baseline / name
             if source.is_file():
                 files.append(
@@ -684,7 +739,15 @@ class ModeAssetStore:
         dxgi = win64 / "dxgi.dll"
         if not dxgi.is_file():
             return None
+        baseline_dxgi = self.baseline / "dxgi.dll"
         if is_overtone_dxgi(dxgi):
+            # A baseline frozen while Overtone was deployed makes DX11 and
+            # Overtone byte-identical on disk.  Reporting "overtone" there
+            # forced a full switch (backup + re-install of Engine.ini /
+            # d3dx_user.ini) on every DX11 launch; returning None lets
+            # ModeSwitcher fall back to the saved config.mode instead.
+            if baseline_dxgi.is_file() and is_overtone_dxgi(baseline_dxgi):
+                return None
             return "overtone"
         dx12_dxgi = self.dx12 / "dxgi.dll"
         if (
@@ -693,10 +756,9 @@ class ModeAssetStore:
             and sha256_file(dxgi) == sha256_file(dx12_dxgi)
         ):
             return "dx12"
-        baseline_dxgi = self.baseline / "dxgi.dll"
         if (
             baseline_dxgi.is_file()
-            and not is_overtone_dxgi(baseline_dxgi)
+            and not self._is_reshade_dxgi(baseline_dxgi)
             and sha256_file(dxgi) == sha256_file(baseline_dxgi)
         ):
             return "dx11"

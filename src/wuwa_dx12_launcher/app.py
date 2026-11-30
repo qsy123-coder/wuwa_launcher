@@ -345,7 +345,15 @@ class Application:
             return None
 
     def overtone_deployed(self) -> bool:
-        """True when Win64's dxgi.dll is the pinned Overtone host."""
+        """True when Overtone is the active mode and Win64 runs its host.
+
+        The DX11 baseline can legitimately contain the same pinned host bytes
+        (it was frozen while Overtone was deployed) while the game is launched
+        through XXMI.  The saved mode, not the DLL hash alone, decides whether
+        Overtone helpers (library sync, F7 menu) may run.
+        """
+        if self.config.mode != "overtone":
+            return False
         win64 = self._deployed_win64()
         if win64 is None:
             return False

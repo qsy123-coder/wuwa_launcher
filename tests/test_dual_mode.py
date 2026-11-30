@@ -157,6 +157,109 @@ class ModeAssetTests(unittest.TestCase):
             self.assertEqual(store.verify_plan(plan), [])
 
 
+class Dx11OvertoneBaselineTests(unittest.TestCase):
+    """A baseline frozen while Overtone was deployed must not fake a switch."""
+
+    @staticmethod
+    def _looks_overtone(value) -> bool:
+        if value is None:
+            return False
+        path = Path(value)
+        try:
+            return path.is_file() and path.read_bytes().startswith(b"overtone-")
+        except OSError:
+            return False
+
+    def _store(self, base: Path, root: Path, wwmi: Path, freeze: bool):
+        game = build_game_paths(root)
+        store = ModeAssetStore(base / "app", game, wwmi, require_legacy_proxy=False)
+        store.baseline.mkdir(parents=True, exist_ok=True)
+        names = ("dxgi.dll", "d3d12.dll", "dxcompiler.dll", "overtone.settings.json")
+        for name in names:
+            (game.win64 / name).write_bytes(b"overtone-" + name.encode())
+            if freeze:
+                (store.baseline / name).write_bytes(b"overtone-" + name.encode())
+        return game, store
+
+    def _patches(self):
+        return (
+            patch(
+                "wuwa_dx12_launcher.core.mode_assets.is_overtone_file",
+                side_effect=lambda name, path: self._looks_overtone(path),
+            ),
+            patch(
+                "wuwa_dx12_launcher.core.mode_assets.is_overtone_dxgi",
+                side_effect=lambda path: self._looks_overtone(path),
+            ),
+        )
+
+    def test_baseline_owned_host_is_left_in_win64(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            root, wwmi, _ = make_state(base)
+            game, store = self._store(base, root, wwmi, freeze=True)
+            file_patch, dxgi_patch = self._patches()
+            with file_patch, dxgi_patch:
+                plan = store.dx11_plan()
+                actions = {str(item.target).lower(): item.action for item in plan.files}
+                self.assertNotIn(str(game.win64 / "dxgi.dll").lower(), actions)
+                self.assertEqual(store.verify_plan(plan), [])
+                # DX11 and a real Overtone deploy are byte-identical here; the
+                # saved config.mode must decide instead of a forced switch.
+                self.assertIsNone(store.detect_mode())
+                self.assertTrue((game.win64 / "dxgi.dll").exists())
+
+    def test_changed_host_is_still_removed(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            root, wwmi, _ = make_state(base)
+            game, store = self._store(base, root, wwmi, freeze=True)
+            (game.win64 / "dxgi.dll").write_bytes(b"overtone-dxgi.dll-newer")
+            file_patch, dxgi_patch = self._patches()
+            with file_patch, dxgi_patch:
+                plan = store.dx11_plan()
+                actions = {str(item.target).lower(): item.action for item in plan.files}
+                self.assertEqual(actions[str(game.win64 / "dxgi.dll").lower()], "remove")
+                store.install_plan(plan)
+                self.assertFalse((game.win64 / "dxgi.dll").exists())
+                self.assertEqual(store.verify_plan(plan), [])
+
+    def test_normal_switch_does_not_restore_game_or_mod_configs(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            root, wwmi, _ = make_state(base)
+            game, store = self._store(base, root, wwmi, freeze=True)
+            for name in ("Engine.ini", "UserEngine.ini", "XXMI Launcher Config.json", "d3dx.ini", "d3dx_user.ini"):
+                (store.baseline / name).write_text("[X]\nold=1\n", encoding="utf-8")
+            plan = store.dx11_plan(
+                restore_engine_configs=False, restore_mod_configs=False
+            )
+            targets = {str(item.target).lower() for item in plan.files}
+            for target in (
+                game.engine_ini,
+                game.user_engine_ini,
+                wwmi.parent / "XXMI Launcher Config.json",
+                wwmi / "d3dx.ini",
+                wwmi / "d3dx_user.ini",
+            ):
+                self.assertNotIn(str(target).lower(), targets)
+            full = store.dx11_plan()
+            full_targets = {str(item.target).lower() for item in full.files}
+            self.assertIn(str(game.engine_ini).lower(), full_targets)
+
+    def test_host_not_in_baseline_is_removed(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            root, wwmi, _ = make_state(base)
+            game, store = self._store(base, root, wwmi, freeze=False)
+            file_patch, dxgi_patch = self._patches()
+            with file_patch, dxgi_patch:
+                plan = store.dx11_plan()
+                actions = {str(item.target).lower(): item.action for item in plan.files}
+                self.assertEqual(actions[str(game.win64 / "dxgi.dll").lower()], "remove")
+                self.assertEqual(store.detect_mode(), "overtone")
+
+
 class _FakeGuard(ProcessGuard):
     def __init__(self) -> None:
         pass

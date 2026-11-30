@@ -46,9 +46,15 @@ class ModeSwitcher:
             self.config.mode if self.config.mode in MODES else "dx11"
         )
 
-    def _plan(self, mode: str) -> ModePlan:
+    def _plan(self, mode: str, current: str | None = None) -> ModePlan:
         if mode == "dx11":
-            return self.store.dx11_plan()
+            # Only DX12 rewrites the game's Engine.ini; d3dx_user.ini holds
+            # the user's live mod options and must survive a normal switch.
+            # (The explicit "restore DX11 baseline" still restores both.)
+            return self.store.dx11_plan(
+                restore_engine_configs=(current == "dx12"),
+                restore_mod_configs=False,
+            )
         if mode == "overtone":
             return self.store.overtone_plan()
         return self.store.dx12_plan()
@@ -93,7 +99,7 @@ class ModeSwitcher:
         if on_status:
             on_status(f"当前模式：{current}；目标：{target}")
         if current == target:
-            problems = self.store.verify_plan(self._plan(target))
+            problems = self.store.verify_plan(self._plan(target, current))
             if not problems:
                 if on_status:
                     on_status(f"{target} 已就绪，结束旧进程后直接启动")
@@ -114,7 +120,7 @@ class ModeSwitcher:
         backup_dir = self.backup.create(
             self.store.all_switch_targets(), tag=f"switch-{current}-to-{target}"
         )
-        plan = self._plan(target)
+        plan = self._plan(target, current)
         absent_before = [item for item in plan.targets() if not item.exists()]
         try:
             if on_status:
