@@ -116,11 +116,29 @@ def configured_library() -> Path | None:
 
 
 # --------------------------------------------------------------------------- scan
+# 3DMigoto's include_recursive loads every ``*.ini`` in a mod folder, so the
+# ini is not always named ``mod.ini`` (many packs ship ``<character>.ini``).
+# The scan must accept those, or the folder never becomes a mod root: Overtone
+# never lists it, and auto-intake never sees it as undescribed.
+_NON_MOD_INI = {"d3dx.ini", "d3dx_user.ini", "desktop.ini"}
+
+
+def has_mod_ini(path: Path) -> bool:
+    try:
+        for ini in path.glob("*.ini"):
+            if ini.is_file() and ini.name.lower() not in _NON_MOD_INI:
+                return True
+    except OSError:
+        pass
+    return False
+
+
 def _looks_like_mod(path: Path) -> bool:
     return (
         (path / JASM_CONFIG).is_file()
         or (path / MOD_TOML).is_file()
         or (path / "mod.ini").is_file()
+        or has_mod_ini(path)
     )
 
 

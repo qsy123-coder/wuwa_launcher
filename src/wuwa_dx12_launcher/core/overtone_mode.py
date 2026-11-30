@@ -41,6 +41,7 @@ from typing import Callable
 
 import psutil
 
+from . import startup_log
 from .errors import AppError, ErrorCode
 
 # payload name -> (deployed name, SHA-256 of Overtone 26.1114.0)
@@ -675,9 +676,14 @@ class OvertoneLauncher:
         if not bool(getattr(self.config, "overtone_sync_mods", True)):
             return None
         if not isinstance(library_info, dict):
+            startup_log.log("overtone: 自动导入跳过（没有库信息）", "WARNING")
             return None
         library = str(library_info.get("library") or "")
         if not library:
+            startup_log.log(
+                "overtone: 自动导入跳过（" + str(library_info.get("error") or library_info.get("note") or "库目录为空") + "）",
+                "WARNING",
+            )
             return None
         try:
             from .overtone_import import (
@@ -688,6 +694,10 @@ class OvertoneLauncher:
             )
 
             pending = pending_undescribed(Path(library), self.intake_state)
+            startup_log.log(
+                f"overtone: 自动导入检查 库={library} 未描述={len(pending)}"
+                + (": " + ", ".join(path.name for path in pending[:8]) if pending else "")
+            )
             if not pending:
                 return None
             exe = find_timbre(
@@ -698,6 +708,7 @@ class OvertoneLauncher:
                     f"发现 {len(pending)} 个 Mod 未描述；便携包缺少 "
                     "payload\\timbre\\timbre.exe，跳过自动导入"
                 )
+                startup_log.log(f"overtone: {note}", "WARNING")
                 if on_status:
                     on_status(note)
                 return {"error": note, "pending": [path.name for path in pending]}
@@ -714,10 +725,17 @@ class OvertoneLauncher:
                 state_path=self.intake_state,
                 close_after=True,
             )
+            startup_log.log(
+                "overtone: 自动导入结果 "
+                f"timbre={report.timbre or '-'} 新描述={len(report.newly_described)} "
+                f"仍缺={len(report.after_undescribed)} 用时={report.waited_ms}ms"
+                + (f" 错误={report.error}" if report.error else "")
+            )
             if on_status:
                 on_status(report.summary())
             return report.to_dict()
         except Exception as exc:  # a failed import must not block the launch
+            startup_log.log(f"overtone: 自动 Timbre 导入失败: {exc}", "WARNING")
             if on_status:
                 on_status(f"自动 Timbre 导入失败（不影响启动）：{exc}")
             return {"error": str(exc)}
@@ -784,7 +802,19 @@ class OvertoneLauncher:
                     note = str(library_info.get("note") or "")
                     if note:
                         on_status(note)
+                startup_log.log(
+                    "overtone: 库="
+                    f"{library_info.get('library')} "
+                    f"total={library_info.get('total')} "
+                    f"described={library_info.get('described')}"
+                    + (
+                        f" note={library_info.get('note')}"
+                        if library_info.get("note")
+                        else ""
+                    )
+                )
             except Exception as exc:
+                startup_log.log(f"overtone: 库初始化失败: {exc}", "WARNING")
                 library_info = {"error": str(exc)}
         else:
             library_info = {"note": "未配置 WWMI 目录，也没有找到 JASM 的 Mods"}
@@ -818,7 +848,14 @@ class OvertoneLauncher:
                         f"Overtone 库：{library_info.get('total', 0)} 个 Mod，"
                         f"{library_info.get('described', 0)} 个已描述"
                     )
+                startup_log.log(
+                    "overtone: 导入后 库="
+                    f"{library_info.get('library')} "
+                    f"total={library_info.get('total')} "
+                    f"described={library_info.get('described')}"
+                )
             except Exception as exc:
+                startup_log.log(f"overtone: 刷新库计数失败: {exc}", "WARNING")
                 if on_status:
                     on_status(f"刷新 Overtone 库计数失败（不影响启动）：{exc}")
 

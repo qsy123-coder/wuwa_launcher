@@ -50,6 +50,42 @@ class UndescribedTests(unittest.TestCase):
             self.assertEqual(undescribed_mods(root), [])
 
 
+class CustomIniTests(unittest.TestCase):
+    """3DMigoto loads every *.ini, so mod.ini is not the only valid name."""
+
+    def test_custom_ini_name_is_an_undescribed_mod(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "Mods"
+            root.mkdir()
+            mod = root / "爱弥斯-星光狐 by Ceeji（567890pz左切换）"
+            mod.mkdir()
+            (mod / "爱弥斯.ini").write_text(
+                "[TextureOverrideAemeath]\n", encoding="utf-8"
+            )
+            self.assertIn(mod, undescribed_mods(root))
+            self.assertIn(mod, pending_undescribed(root, None))
+
+    def test_desktop_ini_alone_is_not_a_mod(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "Mods"
+            root.mkdir()
+            folder = root / "notes"
+            folder.mkdir()
+            (folder / "desktop.ini").write_text("", encoding="utf-8")
+            self.assertEqual(undescribed_mods(root), [])
+            self.assertEqual(pending_undescribed(root, None), [])
+
+    def test_converted_custom_ini_mod_is_not_pending(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "Mods"
+            root.mkdir()
+            mod = root / "Alpha"
+            mod.mkdir()
+            (mod / "Alpha.ini").write_text("[TextureOverrideA]\n", encoding="utf-8")
+            (mod / "overtone.mod.toml").write_text('id = "x"\n', encoding="utf-8")
+            self.assertEqual(undescribed_mods(root), [])
+
+
 class FindTimbreTests(unittest.TestCase):
     def test_explicit_path(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

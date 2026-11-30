@@ -31,7 +31,7 @@ from pathlib import Path
 
 import psutil
 
-from .overtone_mods import JASM_CONFIG, MOD_TOML, OvertoneModLibrary, iter_mod_roots
+from .overtone_mods import MOD_TOML, OvertoneModLibrary, iter_mod_roots
 
 TIMBRE_PROCESS = "timbre.exe"
 TIMBRE_LOG = ("Overtone", "timbre.log")
@@ -161,14 +161,19 @@ def timbre_running() -> bool:
 
 
 def undescribed_mods(root: Path | str) -> list[Path]:
-    """Mod folders Overtone has no description for yet."""
-    result: list[Path] = []
-    for path in iter_mod_roots(Path(root)):
-        if (path / MOD_TOML).is_file():
-            continue
-        if (path / JASM_CONFIG).is_file() or (path / "mod.ini").is_file():
-            result.append(path)
-    return result
+    """Mod folders Overtone has no description for yet.
+
+    Every root returned by :func:`iter_mod_roots` is a real mod folder (it has
+    a ``mod.ini``/custom ``*.ini``, a JASM config or a description), so a root
+    without ``overtone.mod.toml`` needs Timbre's intake.  Requiring ``mod.ini``
+    here used to skip folders whose ini has another name, which left them
+    invisible to both Overtone and the auto-intake.
+    """
+    return [
+        path
+        for path in iter_mod_roots(Path(root))
+        if not (path / MOD_TOML).is_file()
+    ]
 
 
 def mod_fingerprint(path: Path) -> str:
