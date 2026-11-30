@@ -774,9 +774,15 @@ class OvertoneModLibrary:
                 mod_id = entry.get_str("id")
                 mod = by_id.get(mod_id)
                 if mod is None:
-                    kept.append(entry)
+                    # The folder is gone (deleted, moved out of the library or
+                    # replaced by a Mod with a new id).  Keeping the entry
+                    # left a dead Mod in Home until the next full rescan;
+                    # dropping it is what makes deletion hot.  A vanished
+                    # library root never reaches here (the watcher skips it).
+                    label = entry.get_str("was") or mod_id
+                    removed.append(label)
                     if mod_id:
-                        report.unmatched.append(entry.get_str("was") or mod_id)
+                        report.unmatched.append(label)
                     continue
                 if not mod.enabled:
                     removed.append(mod.name)

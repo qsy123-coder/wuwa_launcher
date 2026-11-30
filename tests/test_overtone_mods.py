@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -162,7 +163,7 @@ class SyncTests(unittest.TestCase):
             self.assertFalse(report.written)
             self.assertEqual(before, profile_text(root / "overtone.profile.toml"))
 
-    def test_unmatched_entry_is_kept_and_reported(self) -> None:
+    def test_deleted_mod_is_removed_from_the_drawn_list(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             text = PROFILE.replace(
@@ -176,7 +177,8 @@ class SyncTests(unittest.TestCase):
             report = OvertoneModLibrary(root).sync_from_prefix()
 
             self.assertIn("character/ghost/Gone", report.unmatched)
-            self.assertIn("zzz", profile_ids(profile))
+            self.assertIn("character/ghost/Gone", report.removed)
+            self.assertNotIn("zzz", profile_ids(profile))
 
     def test_unconverted_mod_is_reported_not_added(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -188,7 +190,9 @@ class SyncTests(unittest.TestCase):
 
             self.assertIn("FX", report.unconverted)
             self.assertNotIn("FX", report.added)
-            self.assertEqual(profile_ids(profile), ["aaa", "bbb"])
+            # aaa/bbb have no folder in this library: their entries are dead
+            # and are dropped (that is what makes deleting a Mod hot).
+            self.assertEqual(profile_ids(profile), [])
 
     def test_missing_profile_skips_without_error(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -366,6 +370,23 @@ class WatcherTests(unittest.TestCase):
             assert report is not None
             self.assertTrue(report.written)
             self.assertIn("bbb", profile_ids(profile))
+
+    def test_deleted_folder_is_removed_live(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            profile = write_profile(root)
+            mod = add_mod(root, "character/lily/Alpha", "aaa")
+            library = OvertoneModLibrary(root)
+            watcher = OvertoneModWatcher(lambda: library, interval=0.2, settle=0.0)
+            self.assertIsNone(watcher.check())  # initial snapshot only
+
+            shutil.rmtree(mod)
+            report = watcher.check()
+
+            self.assertIsNotNone(report)
+            assert report is not None
+            self.assertTrue(report.written)
+            self.assertNotIn("aaa", profile_ids(profile))
 
     def test_thread_starts_and_stops(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
