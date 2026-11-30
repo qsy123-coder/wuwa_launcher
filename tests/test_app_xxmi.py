@@ -157,31 +157,38 @@ class AvoidNonAsciiXxmiTests(unittest.TestCase):
 
 
 class LiveOvertoneIntakeTests(unittest.TestCase):
-    def test_running_game_does_not_start_timbre(self) -> None:
+    def _app(self, base: Path):
+        from wuwa_dx12_launcher.core.config import AppPaths
+
+        paths = AppPaths(base=base / "data")
+        paths.ensure()
+        app = object.__new__(Application)
+        app.portable = None
+        app.config = AppConfig(
+            mode="overtone",
+            game_root=str(base / "game"),
+            wwmi_dir=str(base / "WWMI"),
+            overtone_auto_intake=True,
+            overtone_sync_mods=True,
+            overtone_shadow_intake=True,
+        )
+        app.paths = paths
+        app.gui_window = None
+        app.pending_intake = []
+        return app
+
+    def test_running_game_uses_shadow_intake(self) -> None:
         from unittest import mock
 
-        from wuwa_dx12_launcher.core.config import AppPaths
+        from wuwa_dx12_launcher.core.overtone_shadow import ShadowIntakeReport
 
         with tempfile.TemporaryDirectory() as temp:
             base = Path(temp)
-            paths = AppPaths(base=base / "data")
-            paths.ensure()
             library = mock.Mock(root=base / "Mods")
             (base / "Mods").mkdir()
             new_mod = base / "Mods" / "NewMod"
             new_mod.mkdir()
-
-            app = object.__new__(Application)
-            app.portable = None
-            app.config = AppConfig(
-                mode="overtone",
-                wwmi_dir=str(base / "WWMI"),
-                overtone_auto_intake=True,
-                overtone_sync_mods=True,
-            )
-            app.paths = paths
-            app.gui_window = None
-            app.pending_intake = []
+            app = self._app(base)
 
             with mock.patch.object(
                 app, "overtone_deployed", return_value=True
@@ -192,11 +199,50 @@ class LiveOvertoneIntakeTests(unittest.TestCase):
                 "wuwa_dx12_launcher.core.launcher.LaunchService.is_game_running",
                 return_value=(True, "Client-Win64-Shipping.exe"),
             ), mock.patch(
+                "wuwa_dx12_launcher.core.overtone_import.find_timbre",
+                return_value=base / "timbre.exe",
+            ), mock.patch(
+                "wuwa_dx12_launcher.core.overtone_shadow.shadow_intake",
+                return_value=ShadowIntakeReport(described=[str(new_mod)]),
+            ) as shadow, mock.patch(
                 "wuwa_dx12_launcher.core.overtone_import.run_intake"
             ) as run:
                 app.live_overtone_intake(library)
 
             run.assert_not_called()
+            shadow.assert_called_once()
+            self.assertEqual(app.pending_intake, [])
+
+    def test_failed_shadow_intake_keeps_the_restart_hint(self) -> None:
+        from unittest import mock
+
+        from wuwa_dx12_launcher.core.overtone_shadow import ShadowIntakeReport
+
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            library = mock.Mock(root=base / "Mods")
+            (base / "Mods").mkdir()
+            new_mod = base / "Mods" / "NewMod"
+            new_mod.mkdir()
+            app = self._app(base)
+
+            with mock.patch.object(
+                app, "overtone_deployed", return_value=True
+            ), mock.patch(
+                "wuwa_dx12_launcher.core.overtone_import.pending_undescribed",
+                return_value=[new_mod],
+            ), mock.patch(
+                "wuwa_dx12_launcher.core.launcher.LaunchService.is_game_running",
+                return_value=(True, "Client-Win64-Shipping.exe"),
+            ), mock.patch(
+                "wuwa_dx12_launcher.core.overtone_import.find_timbre",
+                return_value=base / "timbre.exe",
+            ), mock.patch(
+                "wuwa_dx12_launcher.core.overtone_shadow.shadow_intake",
+                return_value=ShadowIntakeReport(error="Timbre 没启动"),
+            ):
+                app.live_overtone_intake(library)
+
             self.assertEqual(app.pending_intake, ["NewMod"])
 
 

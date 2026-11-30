@@ -428,6 +428,7 @@ class Application:
         try:
             from .core.launcher import LaunchService
             from .core.overtone_import import (
+                find_timbre,
                 pending_undescribed,
                 run_intake,
                 timbre_running,
@@ -440,10 +441,55 @@ class Application:
                 return
             running, process_name = LaunchService.is_game_running()
             if running:
+                if bool(getattr(self.config, "overtone_shadow_intake", True)) and self.config.game_root:
+                    from .core.overtone_shadow import shadow_intake
+
+                    exe = find_timbre(
+                        getattr(self.config, "timbre_exe", "") or None,
+                        self.timbre_bundle,
+                    )
+                    if exe is not None:
+                        startup_log.log(
+                            "app: 游戏运行中，使用影子库热导入 "
+                            f"{len(pending)} 个 Mod（不重启游戏）: "
+                            + ", ".join(path.name for path in pending[:8])
+                        )
+                        report = shadow_intake(
+                            self.config,
+                            pending,
+                            exe,
+                            self.paths.cache / "overtone-shadow",
+                            Path(self.config.game_root),
+                            on_status=self.post_status,
+                        )
+                        startup_log.log(
+                            "app: 影子库热导入 "
+                            f"已描述={len(report.described)} "
+                            f"用时={report.waited_ms}ms"
+                            + (f" 错误={report.error}" if report.error else "")
+                        )
+                        if report.described:
+                            self.pending_intake = []
+                            self.post_status(
+                                f"已热导入 {len(report.described)} 个新 Mod，"
+                                "Overtone 正在重读库"
+                            )
+                            disabled = [
+                                path.name
+                                for path in pending
+                                if path.name.upper().startswith("DISABLED")
+                            ]
+                            if disabled:
+                                startup_log.log(
+                                    "app: 热导入的 Mod 带 DISABLED_ 前缀，"
+                                    "Overtone 不会画；在 JASM 或「Mod 管理」里启用: "
+                                    + ", ".join(disabled[:8])
+                                )
+                            return
                 startup_log.log(
                     "app: 检测到 "
                     f"{len(pending)} 个未描述 Mod，但游戏正在运行（{process_name}）；"
-                    "不在运行中跑 Timbre。点『尝试 DX12 Overtone』会关游戏→导入→重启: "
+                    "热导入未成功。点『尝试 DX12 Overtone』会关游戏→导入→重启: "
                     + ", ".join(self.pending_intake[:8]),
                     "WARNING",
                 )
@@ -485,6 +531,17 @@ class Application:
                 )
         except Exception as exc:
             startup_log.log(f"app: Overtone 热更新导入失败: {exc}", "WARNING")
+
+    def post_status(self, text: str) -> None:
+        """Push a status line from a worker thread to the open window."""
+        window = self.gui_window
+        setter = getattr(window, "_set_status", None) if window else None
+        if setter is None:
+            return
+        try:
+            window.after(0, lambda: setter(text))
+        except Exception:
+            pass
 
     def _notify_pending_intake(self) -> None:
         window = self.gui_window

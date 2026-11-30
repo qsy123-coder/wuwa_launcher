@@ -183,14 +183,14 @@ class SimpleWindow(ctk.CTk):
         self.after(0, lambda: self._set_status(text))
 
     def set_pending_intake(self, names: tuple[str, ...]) -> None:
-        """Show Mods installed while the game is running (needs a restart)."""
+        """Show Mods the hot import could not describe (restart to apply)."""
         if not names:
             return
         shown = "、".join(names[:3]) + (" …" if len(names) > 3 else "")
         self.status.configure(
             text=(
-                f"检测到 {len(names)} 个新 Mod（{shown}）：点『尝试 DX12 Overtone』"
-                "会关闭游戏、自动导入后再启动"
+                f"检测到 {len(names)} 个新 Mod（{shown}）：热导入未成功，"
+                "点『尝试 DX12 Overtone』会关闭游戏、自动导入后再启动"
             )
         )
 

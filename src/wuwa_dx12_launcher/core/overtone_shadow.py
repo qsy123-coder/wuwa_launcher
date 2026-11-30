@@ -1,0 +1,314 @@
+"""Describe newly installed Mods without restarting the game.
+
+Timbre always takes in the library Overtone draws, and its intake prunes the
+drawn profile for every Mod it cannot see.  Giving it the live library while
+the game holds those files made the 0.4.6 hot path prune selections and time
+out.  This module runs the bundled Timbre with a throw-away ``APPDATA`` and
+``LOCALAPPDATA`` against a hardlinked copy of only the new Mods:
+
+* Timbre reads and writes the staged copy, never the live library;
+* the generated ``overtone.mod.toml`` and ``.overtone`` metadata are copied
+  back into the live Mod;
+* the launcher's profile sync then lists the Mod and Overtone hot-reloads.
+
+The live Mod files are only read (hardlinked), so a running game is not
+disturbed.  If the staging or Timbre run fails, nothing is copied back.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable
+
+from . import startup_log
+from .overtone_mods import MOD_TOML
+
+TIMBRE_PROCESS = "timbre.exe"
+PAYLOAD_DIR = "payload"
+PAYLOAD_INI = "payload.ini"
+
+
+@dataclass
+class ShadowIntakeReport:
+    described: list[str] = field(default_factory=list)
+    attempted: list[str] = field(default_factory=list)
+    error: str = ""
+    waited_ms: int = 0
+    log: str = ""
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "described": self.described,
+            "attempted": self.attempted,
+            "error": self.error,
+            "waited_ms": self.waited_ms,
+            "log": self.log,
+        }
+
+    def summary(self) -> str:
+        if self.error:
+            return f"热导入失败：{self.error}"
+        return f"热导入完成：{len(self.described)} 个 Mod 已描述（无需重启游戏）"
+
+
+Runner = Callable[[Path, dict[str, str], float], tuple[bool, str]]
+
+
+def _unique_name(taken: set[str], name: str) -> str:
+    candidate = name
+    counter = 1
+    while candidate.lower() in taken:
+        candidate = f"{name}~{counter}"
+        counter += 1
+    taken.add(candidate.lower())
+    return candidate
+
+
+def _link_tree(source: Path, destination: Path) -> tuple[int, int]:
+    """Hardlink files (same volume) or copy them; returns (linked, copied)."""
+    linked = copied = 0
+    destination.mkdir(parents=True, exist_ok=True)
+    for root, dirs, files in os.walk(source):
+        relative = Path(root).relative_to(source)
+        target_dir = destination / relative
+        target_dir.mkdir(parents=True, exist_ok=True)
+        for name in dirs:
+            (target_dir / name).mkdir(exist_ok=True)
+        for name in files:
+            origin = Path(root) / name
+            target = target_dir / name
+            try:
+                os.link(origin, target)
+                linked += 1
+            except OSError:
+                try:
+                    shutil.copy2(origin, target)
+                    copied += 1
+                except OSError:
+                    continue
+    return linked, copied
+
+
+def _stage_mods(mods: list[Path], stage_root: Path) -> dict[Path, Path]:
+    """Copy each live Mod into the staging library; returns live -> staged."""
+    stage_root.mkdir(parents=True, exist_ok=True)
+    taken: set[str] = set()
+    mapping: dict[Path, Path] = {}
+    for mod in mods:
+        name = _unique_name(taken, mod.name)
+        staged = stage_root / name
+        _link_tree(mod, staged)
+        mapping[mod] = staged
+    return mapping
+
+
+def _stage_appdata(real_overtone: Path, appdata_root: Path) -> None:
+    """Give the isolated Timbre the pinned payload it needs offline."""
+    target = appdata_root / "Overtone"
+    target.mkdir(parents=True, exist_ok=True)
+    ini = real_overtone / PAYLOAD_INI
+    if ini.is_file():
+        shutil.copy2(ini, target / PAYLOAD_INI)
+    payload = real_overtone / PAYLOAD_DIR
+    if payload.is_dir():
+        _link_tree(payload, target / PAYLOAD_DIR)
+
+
+def _write_settings(appdata_root: Path, library: Path, install: Path) -> None:
+    settings = appdata_root / "Overtone" / "settings.ini"
+    settings.parent.mkdir(parents=True, exist_ok=True)
+    settings.write_text(
+        "[Overtone]\nSettings=2\nDefaults=2\n\n"
+        "[Game.wuwa]\n"
+        f"Library={library}\n"
+        f"Install={install}\n"
+        "Organize=0\n\n"
+        "[Runtime.wuwa]\n",
+        encoding="utf-8",
+    )
+
+
+def _start_timbre(exe: Path, env: dict[str, str]) -> subprocess.Popen:
+    startupinfo = subprocess.STARTUPINFO()
+    startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    startupinfo.wShowWindow = 0  # SW_HIDE
+    flags = 0
+    if hasattr(subprocess, "DETACHED_PROCESS"):
+        flags |= subprocess.DETACHED_PROCESS
+    if hasattr(subprocess, "CREATE_NEW_PROCESS_GROUP"):
+        flags |= subprocess.CREATE_NEW_PROCESS_GROUP
+    return subprocess.Popen(
+        [str(exe)],
+        cwd=str(exe.parent),
+        close_fds=True,
+        startupinfo=startupinfo,
+        creationflags=flags,
+        env=env,
+    )
+
+
+def _run_timbre(
+    exe: Path, work: Path, env: dict[str, str], timeout: float
+) -> tuple[bool, str]:
+    """Default runner: start the staged Timbre and wait for its intake line."""
+    from .overtone_import import _stop_timbre
+
+    log = Path(env["LOCALAPPDATA"]) / "Overtone" / "timbre.log"
+    started = time.monotonic()
+    try:
+        process = _start_timbre(exe, env)
+    except OSError as exc:
+        return False, f"启动 Timbre 失败：{exc}"
+    text = ""
+    saw_intake = False
+    run_seen_at = 0.0
+    last_change = time.monotonic()
+    exited_at: float | None = None
+    try:
+        while time.monotonic() - started < timeout:
+            time.sleep(0.5)
+            changed = False
+            try:
+                if log.is_file():
+                    latest = log.read_text(encoding="utf-8", errors="replace")
+                    if latest != text:
+                        text = latest
+                        changed = True
+            except OSError:
+                pass
+            now = time.monotonic()
+            if changed:
+                last_change = now
+            if "run started" in text and not run_seen_at:
+                run_seen_at = now
+            if "intake" in text:
+                saw_intake = True
+            # The install line also says "took the library"; only the intake
+            # result line "intake  took N drops in: ..." is completion.
+            completed = re.search(r"intake\s+took", text) is not None
+            if saw_intake and completed:
+                return True, text
+            # Timbre may relaunch itself (UAC) and exit; a child can keep
+            # writing the log.  Only give up after the log has been quiet.
+            if process.poll() is not None and exited_at is None:
+                exited_at = now
+            if exited_at is not None and now - last_change > 5.0:
+                return completed, text
+            if run_seen_at and not saw_intake and now - run_seen_at > 60.0:
+                return False, text
+    finally:
+        _stop_timbre()
+    return False, text
+
+
+def shadow_intake(
+    config,
+    mods: list[Path],
+    timbre_exe: Path,
+    cache_root: Path,
+    game_root: Path,
+    *,
+    overtone_appdata: Path | None = None,
+    timeout: float = 180.0,
+    on_status: Callable[[str], None] | None = None,
+    runner: Runner | None = None,
+) -> ShadowIntakeReport:
+    """Describe *mods* in a shadow library and copy the metadata back."""
+    report = ShadowIntakeReport(attempted=[str(path) for path in mods])
+    if not mods:
+        report.error = "没有需要导入的 Mod"
+        return report
+    if not timbre_exe.is_file():
+        report.error = f"找不到 Timbre：{timbre_exe}"
+        return report
+
+    from .overtone_import import _INTAKE_LOCK, timbre_running
+
+    if timbre_running():
+        report.error = "Timbre 正在运行；请先退出 Timbre，或关闭游戏后用启动器导入"
+        return report
+    if not _INTAKE_LOCK.acquire(blocking=False):
+        report.error = "另一个 Timbre 导入正在进行"
+        return report
+
+    real_overtone = (
+        Path(overtone_appdata)
+        if overtone_appdata is not None
+        else Path(os.environ.get("APPDATA", "")) / "Overtone"
+    )
+    cache_root = Path(cache_root)
+    cache_root.mkdir(parents=True, exist_ok=True)
+    work = Path(
+        tempfile.mkdtemp(prefix="wuwa-overtone-shadow-", dir=str(cache_root))
+    )
+    try:
+        stage_mods = work / "Mods"
+        appdata = work / "appdata"
+        localappdata = work / "localappdata"
+        localappdata.mkdir(parents=True, exist_ok=True)
+        mapping = _stage_mods(mods, stage_mods)
+        _stage_appdata(real_overtone, appdata)
+        _write_settings(appdata, stage_mods, game_root)
+
+        env = dict(os.environ)
+        env["APPDATA"] = str(appdata)
+        env["LOCALAPPDATA"] = str(localappdata)
+        if on_status:
+            on_status(
+                f"正在热导入 {len(mods)} 个新 Mod（不重启游戏，首次可能需要几十秒）..."
+            )
+        started = time.monotonic()
+        run = runner or (
+            lambda w, e, t: _run_timbre(timbre_exe, w, e, t)
+        )
+        ok, text = run(work, env, timeout)
+        report.waited_ms = int((time.monotonic() - started) * 1000)
+        report.log = text[-2000:]
+        if not ok:
+            report.error = (
+                f"Timbre 没有完成导入（{report.waited_ms} ms）；"
+                "日志：" + (text.strip().splitlines()[-1] if text.strip() else "无")
+            )
+            return report
+
+        for live, staged in mapping.items():
+            toml = staged / MOD_TOML
+            if not toml.is_file():
+                # Organize=0 should keep the Mod at the top, but search inside
+                # the staged Mod in case Timbre filed it anyway.
+                nested = sorted(staged.rglob(MOD_TOML))
+                if len(nested) != 1:
+                    continue
+                toml = nested[0]
+            try:
+                shutil.copy2(toml, live / MOD_TOML)
+            except OSError as exc:
+                startup_log.log(f"overtone-shadow: 写回 {live} 失败: {exc}", "WARNING")
+                continue
+            staged_meta = toml.parent / ".overtone"
+            if staged_meta.is_dir():
+                try:
+                    shutil.copytree(
+                        staged_meta, live / ".overtone", dirs_exist_ok=True
+                    )
+                except OSError as exc:
+                    startup_log.log(
+                        f"overtone-shadow: 复制 {live}\\.overtone 失败: {exc}", "WARNING"
+                    )
+            report.described.append(str(live))
+        if not report.described:
+            report.error = "Timbre 没有生成 overtone.mod.toml"
+        return report
+    finally:
+        try:
+            shutil.rmtree(work, ignore_errors=True)
+        except OSError:
+            pass
+        _INTAKE_LOCK.release()
