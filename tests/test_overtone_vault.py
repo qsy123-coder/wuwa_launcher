@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import shutil
 import tempfile
 import unittest
@@ -95,7 +96,7 @@ class VaultTests(unittest.TestCase):
             self.assertFalse(restore_description(cache, mod, relative))
             self.assertFalse((mod / "overtone.mod.toml").exists())
 
-    def test_prune_drops_mods_no_longer_in_the_library(self) -> None:
+    def test_prune_keeps_recent_entries_and_drops_old_ones(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             cache = base / "cache"
@@ -104,9 +105,37 @@ class VaultTests(unittest.TestCase):
             self.assertTrue(save_description(cache, keep, "character/lily/A"))
             self.assertTrue(save_description(cache, drop, "character/lily/B"))
 
+            # Deleting and re-adding a Mod must keep its description for the
+            # re-add; only entries absent for a long time are pruned.
+            self.assertEqual(prune_vault(cache, ["character/lily/A"]), 0)
+            self.assertTrue(has_description(cache, "character/lily/B"))
+
+            meta_path = vault_path(cache, "character/lily/B") / "meta.json"
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            meta["saved_at"] = "2020-01-01T00:00:00"
+            meta_path.write_text(json.dumps(meta), encoding="utf-8")
+
             self.assertEqual(prune_vault(cache, ["character/lily/A"]), 1)
             self.assertTrue(has_description(cache, "character/lily/A"))
             self.assertFalse(has_description(cache, "character/lily/B"))
+
+    def test_jasm_rewrite_of_its_config_does_not_block_restore(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            cache = base / "cache"
+            mod = make_mod(base / "Mods")
+            relative = "character/lily/NewMod"
+            (mod / ".JASM_ModConfig.json").write_text("{}", encoding="utf-8")
+            self.assertTrue(save_description(cache, mod, relative))
+
+            # JASM rewrites its config when the Mod is re-added; mod.ini is
+            # the same archive, so the description must still restore.
+            (mod / ".JASM_ModConfig.json").write_text('{"new": 1}', encoding="utf-8")
+            (mod / "overtone.mod.toml").unlink()
+            shutil.rmtree(mod / ".overtone")
+
+            self.assertTrue(restore_description(cache, mod, relative))
+            self.assertTrue((mod / "overtone.mod.toml").is_file())
 
     def test_missing_vault_is_a_noop(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

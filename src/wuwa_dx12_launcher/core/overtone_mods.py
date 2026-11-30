@@ -1053,6 +1053,7 @@ class OvertoneModWatcher:
         on_report=None,
         on_error=None,
         intake=None,
+        vault=None,
     ) -> None:
         self._provider = provider
         self.interval = max(0.2, float(interval))
@@ -1063,6 +1064,10 @@ class OvertoneModWatcher:
         # profile sync, so a JASM drag-install lands in Overtone's Home panel
         # during a running game instead of only after the next launch.
         self.intake = intake
+        # Called periodically (not only on changes) so a description created
+        # by the launch intake is vaulted before JASM can wipe it.
+        self.vault = vault
+        self._ticks = 0
         self._snapshot: tuple[tuple[str, str], ...] | None = None
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -1116,6 +1121,12 @@ class OvertoneModWatcher:
         if library is None or not library.has_profile():
             self._snapshot = None
             return None
+        self._ticks += 1
+        if self.vault is not None and self._ticks % 3 == 1:
+            try:
+                self.vault(library)
+            except Exception as exc:
+                self._error(exc)
         snapshot = self._snapshot_of(library)
         if snapshot is None:
             return None

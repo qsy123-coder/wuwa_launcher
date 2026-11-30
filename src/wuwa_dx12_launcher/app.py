@@ -477,11 +477,13 @@ class Application:
     def live_overtone_intake(self, library) -> None:
         """Describe Mods installed while the launcher is open.
 
-        Every reconcile tick first restores vaulted descriptions (JASM can
-        wipe them when it re-extracts a Mod), then imports what is still
-        undescribed: with a shadow library while the game runs, or Timbre on
-        the live library when it is closed.  A per-Mod cooldown stops a folder
-        JASM keeps writing from starting Timbre every tick.
+        The vault is restored first (JASM wipes descriptions when it
+        re-extracts a Mod); re-added copies of a previously described Mod are
+        restored without Timbre even while the game runs.  Truly new Mods can
+        only be described with Timbre, which refuses while the game runs, so
+        those are reported as "restart Overtone" instead of hanging.  A
+        per-Mod cooldown stops a folder JASM keeps writing from starting
+        Timbre every tick.
         """
         if not bool(getattr(self.config, "overtone_auto_intake", True)):
             return
@@ -492,7 +494,6 @@ class Application:
         try:
             from .core.launcher import LaunchService
             from .core.overtone_import import (
-                find_timbre,
                 pending_undescribed,
                 run_intake,
                 timbre_running,
@@ -525,56 +526,18 @@ class Application:
                 self._intake_last[str(path).lower()] = now
             running, process_name = LaunchService.is_game_running()
             if running:
-                if bool(getattr(self.config, "overtone_shadow_intake", True)) and self.config.game_root:
-                    from .core.overtone_shadow import shadow_intake
-
-                    exe = find_timbre(
-                        getattr(self.config, "timbre_exe", "") or None,
-                        self.timbre_bundle,
-                    )
-                    if exe is not None:
-                        startup_log.log(
-                            "app: 游戏运行中，使用影子库热导入 "
-                            f"{len(pending)} 个 Mod（不重启游戏）: "
-                            + ", ".join(path.name for path in pending[:8])
-                        )
-                        report = shadow_intake(
-                            self.config,
-                            pending,
-                            exe,
-                            self.paths.cache / "overtone-shadow",
-                            Path(self.config.game_root),
-                            on_status=self.post_status,
-                        )
-                        startup_log.log(
-                            "app: 影子库热导入 "
-                            f"已描述={len(report.described)} "
-                            f"用时={report.waited_ms}ms"
-                            + (f" 错误={report.error}" if report.error else "")
-                        )
-                        if report.described:
-                            self.pending_intake = []
-                            self._vault_description_pass(library)
-                            self.post_status(
-                                f"已热导入 {len(report.described)} 个新 Mod，"
-                                "Overtone 正在重读库"
-                            )
-                            disabled = [
-                                path.name
-                                for path in pending
-                                if path.name.upper().startswith("DISABLED")
-                            ]
-                            if disabled:
-                                startup_log.log(
-                                    "app: 热导入的 Mod 带 DISABLED_ 前缀，"
-                                    "Overtone 不会画；在 JASM 或「Mod 管理」里启用: "
-                                    + ", ".join(disabled[:8])
-                                )
-                            return
+                # Timbre refuses to take the library in while the game runs
+                # ("the game is running. Close it first"), and the shadow
+                # library cannot bypass that check (verified: a dummy
+                # Client-Win64-Shipping.exe blocks intake even with an
+                # isolated APPDATA/library).  Re-adds of previously described
+                # Mods are handled by the vault above; a brand-new Mod needs
+                # the one-click restart.
                 startup_log.log(
                     "app: 检测到 "
-                    f"{len(pending)} 个未描述 Mod，但游戏正在运行（{process_name}）；"
-                    "热导入未成功。点『尝试 DX12 Overtone』会关游戏→导入→重启: "
+                    f"{len(pending)} 个未描述 Mod，但游戏正在运行（{process_name}）。"
+                    "Timbre 在游戏运行时拒绝导入（the game is running. Close it first），"
+                    "影子库也绕不过；点『尝试 DX12 Overtone』会关游戏→导入→重启: "
                     + ", ".join(self.pending_intake[:8]),
                     "WARNING",
                 )
@@ -709,6 +672,7 @@ class Application:
                         wwmi_dir=self.config.wwmi_dir or None,
                     ),
                     intake=self.live_overtone_intake,
+                    vault=self._vault_description_pass,
                 ).start()
                 startup_log.log("app: Overtone Mod 文件夹监视已启动")
             except Exception as exc:

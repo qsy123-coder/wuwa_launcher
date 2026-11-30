@@ -189,8 +189,8 @@ class SimpleWindow(ctk.CTk):
         shown = "、".join(names[:3]) + (" …" if len(names) > 3 else "")
         self.status.configure(
             text=(
-                f"检测到 {len(names)} 个新 Mod（{shown}）：热导入未成功，"
-                "点『尝试 DX12 Overtone』会关闭游戏、自动导入后再启动"
+                f"检测到 {len(names)} 个新 Mod（{shown}）：Timbre 在游戏运行时"
+                "拒绝导入，点『尝试 DX12 Overtone』会关闭游戏、自动导入后再启动"
             )
         )
 

@@ -19,6 +19,7 @@ import hashlib
 import json
 import os
 import shutil
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from .overtone_mods import MOD_TOML, enabled_folder_name
@@ -107,6 +108,41 @@ def _mod_stamp(live_mod: Path) -> dict[str, object]:
     }
 
 
+_NON_MOD_INI = {"d3dx.ini", "d3dx_user.ini", "desktop.ini"}
+
+
+def _content_fingerprint(live_mod: Path) -> str:
+    """Hash the Mod's own ini files (names + bytes), not JASM's rewritten ones.
+
+    JASM rewrites ``.JASM_ModConfig.json`` on every install, so its mtime is
+    useless for "same version": deleting and re-adding the same archive must
+    still restore the vaulted description, while a different version must
+    not.  The entry ini files (``mod.ini`` or ``<name>.ini``) carry the mod
+    definition and change between versions.
+    """
+    digest = hashlib.sha256()
+    found = False
+    try:
+        inis = sorted(
+            (item for item in live_mod.glob("*.ini") if item.is_file()),
+            key=lambda item: item.name.lower(),
+        )
+    except OSError:
+        return ""
+    for ini in inis:
+        if ini.name.lower() in _NON_MOD_INI:
+            continue
+        try:
+            data = ini.read_bytes()
+        except OSError:
+            continue
+        found = True
+        digest.update(ini.name.lower().encode("utf-8", "replace"))
+        digest.update(b"\x00")
+        digest.update(hashlib.sha256(data).digest())
+    return digest.hexdigest() if found else ""
+
+
 def save_description(
     cache_root: Path | str, live_mod: Path, relative: str
 ) -> bool:
@@ -134,8 +170,10 @@ def save_description(
             changed = True
     meta_out = {
         "relative": _normalized_relative(relative),
+        "saved_at": datetime.now().isoformat(timespec="seconds"),
         "toml_size": stat.st_size,
         "toml_mtime_ns": stat.st_mtime_ns,
+        "fingerprint": _content_fingerprint(live_mod),
         **_mod_stamp(live_mod),
     }
     try:
@@ -155,18 +193,40 @@ def has_description(cache_root: Path | str, relative: str) -> bool:
     return (vault_path(cache_root, relative) / MOD_TOML).is_file()
 
 
-def prune_vault(cache_root: Path | str, keep_relatives: list[str]) -> int:
-    """Drop vaulted Mods that are no longer in the library."""
+def prune_vault(
+    cache_root: Path | str,
+    keep_relatives: list[str],
+    max_age_days: int = 30,
+) -> int:
+    """Drop vaulted Mods absent from the library for longer than *max_age_days*.
+
+    Deleting a Mod and re-adding the same archive is common (switch packs,
+    clean re-installs).  Pruning immediately threw away the only description
+    that could have been restored without Timbre, so entries are kept for a
+    grace period; hardlinks make that free on the same volume.
+    """
     root = Path(cache_root) / VAULT_DIR
     if not root.is_dir():
         return 0
     keep = {_normalized_relative(relative) for relative in keep_relatives}
+    cutoff = datetime.now() - timedelta(days=max(1, int(max_age_days)))
     removed = 0
     for entry in root.iterdir():
         if not entry.is_dir():
             continue
-        relative = _read_meta(entry / META_NAME).get("relative")
+        meta = _read_meta(entry / META_NAME)
+        relative = meta.get("relative")
         if isinstance(relative, str) and relative in keep:
+            continue
+        saved = meta.get("saved_at")
+        if not isinstance(saved, str):
+            # Unknown age: keep it rather than lose a description.
+            continue
+        try:
+            saved_at = datetime.fromisoformat(saved)
+        except ValueError:
+            continue
+        if saved_at >= cutoff:
             continue
         shutil.rmtree(entry, ignore_errors=True)
         removed += 1
@@ -188,14 +248,22 @@ def restore_description(
     if not toml.is_file():
         return False
     meta = _read_meta(source / META_NAME)
-    current = _mod_stamp(live_mod)
-    for key in ("mod_ini", "jasm"):
-        saved = meta.get(key)
-        now = current.get(key)
-        if saved is None and now is None:
-            continue
-        if saved != now:
+    saved_fingerprint = meta.get("fingerprint")
+    if isinstance(saved_fingerprint, str) and saved_fingerprint:
+        if _content_fingerprint(live_mod) != saved_fingerprint:
             return False
+    else:
+        # Older entries predate the content fingerprint: fall back to the
+        # file stamps (JASM rewrites .JASM_ModConfig.json, so a re-add may
+        # miss until the entry is refreshed).
+        current = _mod_stamp(live_mod)
+        for key in ("mod_ini", "jasm"):
+            saved = meta.get(key)
+            now = current.get(key)
+            if saved is None and now is None:
+                continue
+            if saved != now:
+                return False
     restored = False
     if not (live_mod / MOD_TOML).is_file():
         restored = _link_or_copy(toml, live_mod / MOD_TOML)

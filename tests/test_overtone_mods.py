@@ -388,6 +388,26 @@ class WatcherTests(unittest.TestCase):
             self.assertTrue(report.written)
             self.assertNotIn("aaa", profile_ids(profile))
 
+    def test_vault_callback_runs_periodically_without_changes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_profile(root)
+            add_mod(root, "character/lily/Alpha", "aaa")
+            library = OvertoneModLibrary(root)
+            calls: list[int] = []
+            watcher = OvertoneModWatcher(
+                lambda: library,
+                interval=0.2,
+                settle=0.0,
+                vault=lambda _lib: calls.append(1),
+            )
+            watcher.check()  # tick 1
+            watcher.check()  # tick 2
+            watcher.check()  # tick 3
+            self.assertEqual(len(calls), 1)
+            watcher.check()  # tick 4
+            self.assertEqual(len(calls), 2)
+
     def test_thread_starts_and_stops(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             library = OvertoneModLibrary(Path(tmp))

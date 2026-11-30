@@ -178,10 +178,8 @@ class LiveOvertoneIntakeTests(unittest.TestCase):
         app._intake_last = {}
         return app
 
-    def test_running_game_uses_shadow_intake(self) -> None:
+    def test_running_game_skips_timbre_and_hints_restart(self) -> None:
         from unittest import mock
-
-        from wuwa_dx12_launcher.core.overtone_shadow import ShadowIntakeReport
 
         with tempfile.TemporaryDirectory() as temp:
             base = Path(temp)
@@ -200,50 +198,15 @@ class LiveOvertoneIntakeTests(unittest.TestCase):
                 "wuwa_dx12_launcher.core.launcher.LaunchService.is_game_running",
                 return_value=(True, "Client-Win64-Shipping.exe"),
             ), mock.patch(
-                "wuwa_dx12_launcher.core.overtone_import.find_timbre",
-                return_value=base / "timbre.exe",
-            ), mock.patch(
-                "wuwa_dx12_launcher.core.overtone_shadow.shadow_intake",
-                return_value=ShadowIntakeReport(described=[str(new_mod)]),
-            ) as shadow, mock.patch(
                 "wuwa_dx12_launcher.core.overtone_import.run_intake"
-            ) as run:
+            ) as run, mock.patch(
+                "wuwa_dx12_launcher.core.overtone_shadow.shadow_intake"
+            ) as shadow:
                 app.live_overtone_intake(library)
 
+            # Timbre refuses while the game runs; no shadow attempt either.
             run.assert_not_called()
-            shadow.assert_called_once()
-            self.assertEqual(app.pending_intake, [])
-
-    def test_failed_shadow_intake_keeps_the_restart_hint(self) -> None:
-        from unittest import mock
-
-        from wuwa_dx12_launcher.core.overtone_shadow import ShadowIntakeReport
-
-        with tempfile.TemporaryDirectory() as temp:
-            base = Path(temp)
-            library = mock.Mock(root=base / "Mods")
-            (base / "Mods").mkdir()
-            new_mod = base / "Mods" / "NewMod"
-            new_mod.mkdir()
-            app = self._app(base)
-
-            with mock.patch.object(
-                app, "overtone_deployed", return_value=True
-            ), mock.patch(
-                "wuwa_dx12_launcher.core.overtone_import.pending_undescribed",
-                return_value=[new_mod],
-            ), mock.patch(
-                "wuwa_dx12_launcher.core.launcher.LaunchService.is_game_running",
-                return_value=(True, "Client-Win64-Shipping.exe"),
-            ), mock.patch(
-                "wuwa_dx12_launcher.core.overtone_import.find_timbre",
-                return_value=base / "timbre.exe",
-            ), mock.patch(
-                "wuwa_dx12_launcher.core.overtone_shadow.shadow_intake",
-                return_value=ShadowIntakeReport(error="Timbre 没启动"),
-            ):
-                app.live_overtone_intake(library)
-
+            shadow.assert_not_called()
             self.assertEqual(app.pending_intake, ["NewMod"])
 
 
