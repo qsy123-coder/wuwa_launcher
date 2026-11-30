@@ -2,6 +2,7 @@
 
 import filecmp
 import shutil
+import time
 from pathlib import Path
 
 from . import __version__
@@ -86,6 +87,9 @@ class Application:
         # Mods installed while the game is running wait for the next Overtone
         # launch; the UI shows them so the user can restart with one click.
         self.pending_intake: list[str] = []
+        # Last Timbre attempt per Mod path (monotonic seconds), so a folder
+        # JASM keeps touching is not re-imported every reconcile tick.
+        self._intake_last: dict[str, float] = {}
         # Set by cli._run_gui; released before an in-app admin relaunch so the
         # elevated child does not see a second instance and exit.
         self.app_mutex = None
@@ -382,7 +386,7 @@ class Application:
         try:
             from .core.overtone_import import jasm_mods_dir
             from .core.overtone_mode import ensure_overtone_library
-            from .core.overtone_mods import iter_mod_roots
+            from .core.overtone_mods import OvertoneModLibrary, iter_mod_roots
 
             candidate = jasm_mods_dir()
             if candidate is not None and not iter_mod_roots(candidate):
@@ -406,18 +410,74 @@ class Application:
             )
             if candidate is not None:
                 startup_log.log(f"app: Overtone 使用 JASM 的 Mods：{candidate}")
+            try:
+                library = OvertoneModLibrary(Path(str(info.get("library") or preferred)))
+                restored = self._vault_description_pass(library)
+                if restored:
+                    startup_log.log(f"app: 描述仓库启动时恢复 {restored} 个 Mod")
+            except Exception as exc:
+                startup_log.log(f"app: 描述仓库初始化失败: {exc}", "WARNING")
         except Exception as exc:
             startup_log.log(f"app: Overtone 库初始化失败: {exc}", "WARNING")
+
+    def _vault_description_pass(self, library) -> int:
+        """Keep/restore each Mod's description in the launcher vault.
+
+        JASM re-extracts a Mod when it toggles it and can wipe
+        ``overtone.mod.toml``/``.overtone``; Overtone then warns
+        "... is selected and no description carries its id" and stops
+        drawing it.  A vaulted copy restores the metadata instantly, without
+        Timbre and without touching the game.
+        """
+        try:
+            from .core.overtone_mods import MOD_TOML, iter_mod_roots
+            from .core.overtone_vault import (
+                prune_vault,
+                restore_description,
+                save_description,
+            )
+
+            roots = iter_mod_roots(library.root)
+        except OSError:
+            return 0
+        restored = 0
+        relatives: list[str] = []
+        for path in roots:
+            try:
+                relative = path.relative_to(library.root).as_posix()
+            except ValueError:
+                continue
+            relatives.append(relative)
+            try:
+                if (path / MOD_TOML).is_file():
+                    save_description(self.paths.cache, path, relative)
+                elif restore_description(self.paths.cache, path, relative):
+                    restored += 1
+                    startup_log.log(
+                        f"app: 描述仓库恢复了 {relative}（无需 Timbre）"
+                    )
+            except OSError as exc:
+                startup_log.log(
+                    f"app: 描述仓库处理 {relative} 失败: {exc}", "WARNING"
+                )
+        if relatives:
+            try:
+                pruned = prune_vault(self.paths.cache, relatives)
+            except OSError as exc:
+                startup_log.log(f"app: 描述仓库清理失败: {exc}", "WARNING")
+            else:
+                if pruned:
+                    startup_log.log(f"app: 描述仓库清理 {pruned} 个已删除 Mod")
+        return restored
 
     def live_overtone_intake(self, library) -> None:
         """Describe Mods installed while the launcher is open.
 
-        Timbre is only run when the game is **not** running: a mid-game
-        intake races Overtone's own library writes, can prune the drawn list
-        and can start while the previous Timbre instance is still exiting
-        (single-instance app).  While the game runs, the pending Mods are
-        recorded and shown in the launcher; clicking the Overtone button
-        stops the game, imports and relaunches, which is the reliable path.
+        Every reconcile tick first restores vaulted descriptions (JASM can
+        wipe them when it re-extracts a Mod), then imports what is still
+        undescribed: with a shadow library while the game runs, or Timbre on
+        the live library when it is closed.  A per-Mod cooldown stops a folder
+        JASM keeps writing from starting Timbre every tick.
         """
         if not bool(getattr(self.config, "overtone_auto_intake", True)):
             return
@@ -434,11 +494,31 @@ class Application:
                 timbre_running,
             )
 
+            restored = self._vault_description_pass(library)
+            if restored:
+                startup_log.log(f"app: 描述仓库恢复 {restored} 个 Mod")
+                self.post_status(
+                    f"已从描述仓库恢复 {restored} 个 Mod 的描述，Overtone 正在重读库"
+                )
             state = Path(self.paths.base) / "overtone-intake.json"
             pending = pending_undescribed(library.root, state)
             self.pending_intake = [path.name for path in pending]
             if not pending:
                 return
+            now = time.monotonic()
+            eligible = [
+                path
+                for path in pending
+                if now - self._intake_last.get(str(path).lower(), 0.0) >= 60.0
+            ]
+            if not eligible:
+                startup_log.log(
+                    "app: 未描述 Mod 刚尝试过导入，60 秒内不重复启动 Timbre: "
+                    + ", ".join(self.pending_intake[:8])
+                )
+                return
+            for path in pending:
+                self._intake_last[str(path).lower()] = now
             running, process_name = LaunchService.is_game_running()
             if running:
                 if bool(getattr(self.config, "overtone_shadow_intake", True)) and self.config.game_root:
@@ -470,6 +550,7 @@ class Application:
                         )
                         if report.described:
                             self.pending_intake = []
+                            self._vault_description_pass(library)
                             self.post_status(
                                 f"已热导入 {len(report.described)} 个新 Mod，"
                                 "Overtone 正在重读库"
@@ -517,6 +598,7 @@ class Application:
             )
             if report.newly_described:
                 self.pending_intake = []
+                self._vault_description_pass(library)
             disabled = [
                 path.name
                 for path in pending

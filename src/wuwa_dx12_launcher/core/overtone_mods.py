@@ -1070,14 +1070,36 @@ class OvertoneModWatcher:
 
     # ------------------------------------------------------------ snapshots
     @staticmethod
-    def _snapshot_of(library: OvertoneModLibrary) -> tuple[tuple[str, str], ...] | None:
+    def _snapshot_of(
+        library: OvertoneModLibrary,
+    ) -> tuple[tuple[str, str, bool, int, int], ...] | None:
         try:
             if not library.root.is_dir():
                 return None
             roots = iter_mod_roots(library.root)
         except OSError:
             return None
-        return tuple(sorted((str(path).lower(), path.name) for path in roots))
+        items: list[tuple[str, str, bool, int, int]] = []
+        for path in roots:
+            try:
+                root_mtime = path.stat().st_mtime_ns
+            except OSError:
+                root_mtime = 0
+            meta = path / ".overtone"
+            try:
+                meta_mtime = meta.stat().st_mtime_ns if meta.is_dir() else 0
+            except OSError:
+                meta_mtime = 0
+            items.append(
+                (
+                    str(path).lower(),
+                    path.name,
+                    (path / MOD_TOML).is_file(),
+                    root_mtime,
+                    meta_mtime,
+                )
+            )
+        return tuple(sorted(items))
 
     def check(self, settle: bool = False) -> ModSyncReport | None:
         """Poll once.  Returns the sync report when a change was applied.

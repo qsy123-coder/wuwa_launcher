@@ -175,6 +175,7 @@ class LiveOvertoneIntakeTests(unittest.TestCase):
         app.paths = paths
         app.gui_window = None
         app.pending_intake = []
+        app._intake_last = {}
         return app
 
     def test_running_game_uses_shadow_intake(self) -> None:
