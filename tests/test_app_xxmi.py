@@ -156,5 +156,49 @@ class AvoidNonAsciiXxmiTests(unittest.TestCase):
             self.assertFalse(app.config.use_bundled_xxmi)
 
 
+class LiveOvertoneIntakeTests(unittest.TestCase):
+    def test_running_game_does_not_start_timbre(self) -> None:
+        from unittest import mock
+
+        from wuwa_dx12_launcher.core.config import AppPaths
+
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            paths = AppPaths(base=base / "data")
+            paths.ensure()
+            library = mock.Mock(root=base / "Mods")
+            (base / "Mods").mkdir()
+            new_mod = base / "Mods" / "NewMod"
+            new_mod.mkdir()
+
+            app = object.__new__(Application)
+            app.portable = None
+            app.config = AppConfig(
+                mode="overtone",
+                wwmi_dir=str(base / "WWMI"),
+                overtone_auto_intake=True,
+                overtone_sync_mods=True,
+            )
+            app.paths = paths
+            app.gui_window = None
+            app.pending_intake = []
+
+            with mock.patch.object(
+                app, "overtone_deployed", return_value=True
+            ), mock.patch(
+                "wuwa_dx12_launcher.core.overtone_import.pending_undescribed",
+                return_value=[new_mod],
+            ), mock.patch(
+                "wuwa_dx12_launcher.core.launcher.LaunchService.is_game_running",
+                return_value=(True, "Client-Win64-Shipping.exe"),
+            ), mock.patch(
+                "wuwa_dx12_launcher.core.overtone_import.run_intake"
+            ) as run:
+                app.live_overtone_intake(library)
+
+            run.assert_not_called()
+            self.assertEqual(app.pending_intake, ["NewMod"])
+
+
 if __name__ == "__main__":
     unittest.main()

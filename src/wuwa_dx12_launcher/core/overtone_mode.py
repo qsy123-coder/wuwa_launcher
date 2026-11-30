@@ -724,6 +724,7 @@ class OvertoneLauncher:
                 bundled=self.timbre_dir,
                 state_path=self.intake_state,
                 close_after=True,
+                wait=30.0,
             )
             startup_log.log(
                 "overtone: 自动导入结果 "
@@ -873,6 +874,18 @@ class OvertoneLauncher:
                     wwmi_dir=getattr(self.config, "wwmi_dir", "") or None,
                 )
                 mod_sync = report.to_dict()
+                startup_log.log(
+                    "overtone: profile 同步 "
+                    f"写入={report.written} 激活={report.active}/{report.total} "
+                    f"启用={report.enabled} 已描述={report.converted}"
+                    + (f" 跳过={report.skipped}" if report.skipped else "")
+                )
+                if report.converted and report.active == 0:
+                    startup_log.log(
+                        "overtone: 已描述的 Mod 全部被停用或不在 profile 里，"
+                        "Overtone 不会画任何 Mod；检查 DISABLED_ 前缀",
+                        "WARNING",
+                    )
                 if on_status:
                     on_status(report.summary())
             except Exception as exc:

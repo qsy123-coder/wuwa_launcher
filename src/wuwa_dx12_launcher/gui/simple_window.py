@@ -182,6 +182,18 @@ class SimpleWindow(ctk.CTk):
     def _thread_status(self, text: str) -> None:
         self.after(0, lambda: self._set_status(text))
 
+    def set_pending_intake(self, names: tuple[str, ...]) -> None:
+        """Show Mods installed while the game is running (needs a restart)."""
+        if not names:
+            return
+        shown = "、".join(names[:3]) + (" …" if len(names) > 3 else "")
+        self.status.configure(
+            text=(
+                f"检测到 {len(names)} 个新 Mod（{shown}）：点『尝试 DX12 Overtone』"
+                "会关闭游戏、自动导入后再启动"
+            )
+        )
+
     def _set_busy(self, busy: bool, text: str | None = None) -> None:
         self._busy = busy
         state = "disabled" if busy else "normal"

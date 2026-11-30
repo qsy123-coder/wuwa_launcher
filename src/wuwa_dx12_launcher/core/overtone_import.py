@@ -462,9 +462,17 @@ def run_intake(
     bundled: Path | str | None = None,
     state_path: Path | str | None = None,
     close_after: bool = False,
+    wait: float = 0.0,
 ) -> IntakeReport:
-    """Start Timbre unless another intake already owns it."""
-    if not _INTAKE_LOCK.acquire(blocking=False):
+    """Start Timbre unless another intake already owns it.
+
+    ``wait`` lets the launch path block (up to that many seconds) instead of
+    skipping when another intake is in flight; the watcher passes 0.
+    """
+    acquired = _INTAKE_LOCK.acquire(blocking=False)
+    if not acquired and wait > 0:
+        acquired = _INTAKE_LOCK.acquire(timeout=wait)
+    if not acquired:
         report = IntakeReport()
         report.error = "另一个 Timbre 导入正在进行，本次跳过"
         return report
@@ -527,6 +535,9 @@ def _run_intake_locked(
     if running and restart:
         _stop_timbre()
         report.restarted = True
+        # Timbre is a single-instance app; give the old process a moment to
+        # release its mutex or the new one exits before logging anything.
+        time.sleep(0.5)
     try:
         _start_timbre(exe)
     except OSError as exc:

@@ -83,6 +83,9 @@ class Application:
         )
         self.gui_window = None
         self.key_menu = None
+        # Mods installed while the game is running wait for the next Overtone
+        # launch; the UI shows them so the user can restart with one click.
+        self.pending_intake: list[str] = []
         # Set by cli._run_gui; released before an in-app admin relaunch so the
         # elevated child does not see a second instance and exit.
         self.app_mutex = None
@@ -409,12 +412,12 @@ class Application:
     def live_overtone_intake(self, library) -> None:
         """Describe Mods installed while the launcher is open.
 
-        JASM's overlay copies a Mod into the shared library but never runs
-        Timbre; Overtone only lists described Mods, so without this the new
-        Mod would not appear until the launcher was restarted.  The folder
-        watcher calls this after the tree settles, then rewrites the profile
-        and Overtone hot-reloads it.  Only the active Overtone mode runs
-        Timbre, so a DX11/XXMI session never has its Mods organized mid-game.
+        Timbre is only run when the game is **not** running: a mid-game
+        intake races Overtone's own library writes, can prune the drawn list
+        and can start while the previous Timbre instance is still exiting
+        (single-instance app).  While the game runs, the pending Mods are
+        recorded and shown in the launcher; clicking the Overtone button
+        stops the game, imports and relaunches, which is the reliable path.
         """
         if not bool(getattr(self.config, "overtone_auto_intake", True)):
             return
@@ -423,6 +426,7 @@ class Application:
         if not self.overtone_deployed():
             return
         try:
+            from .core.launcher import LaunchService
             from .core.overtone_import import (
                 pending_undescribed,
                 run_intake,
@@ -431,7 +435,19 @@ class Application:
 
             state = Path(self.paths.base) / "overtone-intake.json"
             pending = pending_undescribed(library.root, state)
+            self.pending_intake = [path.name for path in pending]
             if not pending:
+                return
+            running, process_name = LaunchService.is_game_running()
+            if running:
+                startup_log.log(
+                    "app: 检测到 "
+                    f"{len(pending)} 个未描述 Mod，但游戏正在运行（{process_name}）；"
+                    "不在运行中跑 Timbre。点『尝试 DX12 Overtone』会关游戏→导入→重启: "
+                    + ", ".join(self.pending_intake[:8]),
+                    "WARNING",
+                )
+                self._notify_pending_intake()
                 return
             startup_log.log(
                 "app: Overtone 热更新：发现 "
@@ -453,6 +469,8 @@ class Application:
                 f"用时={report.waited_ms}ms"
                 + (f" 错误={report.error}" if report.error else "")
             )
+            if report.newly_described:
+                self.pending_intake = []
             disabled = [
                 path.name
                 for path in pending
@@ -467,6 +485,17 @@ class Application:
                 )
         except Exception as exc:
             startup_log.log(f"app: Overtone 热更新导入失败: {exc}", "WARNING")
+
+    def _notify_pending_intake(self) -> None:
+        window = self.gui_window
+        setter = getattr(window, "set_pending_intake", None) if window else None
+        if setter is None:
+            return
+        names = tuple(self.pending_intake)
+        try:
+            window.after(0, lambda: setter(names))
+        except Exception:
+            pass
 
     def enable_key_menu(self) -> None:
         """Start the F7 menu hotkey (only meaningful in Overtone mode)."""

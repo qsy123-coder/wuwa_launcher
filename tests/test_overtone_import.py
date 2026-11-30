@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import tempfile
+import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from wuwa_dx12_launcher.core.overtone_import import (
     IntakeReport,
@@ -94,6 +96,38 @@ class IntakeLockTests(unittest.TestCase):
             report = oi.run_intake(None)
         self.assertIn("另一个", report.error)
         self.assertFalse(report.started)
+
+    def test_wait_blocks_until_the_lock_is_released(self) -> None:
+        from wuwa_dx12_launcher.core import overtone_import as oi
+
+        started = threading.Event()
+        release = threading.Event()
+
+        def holder() -> None:
+            with oi._INTAKE_LOCK:
+                started.set()
+                release.wait(2.0)
+
+        thread = threading.Thread(target=holder)
+        thread.start()
+        self.assertTrue(started.wait(1.0))
+        calls: list[int] = []
+
+        def fake(*args, **kwargs):
+            calls.append(1)
+            return oi.IntakeReport()
+
+        try:
+            with mock.patch.object(oi, "_run_intake_locked", side_effect=fake):
+                timer = threading.Timer(0.2, release.set)
+                timer.start()
+                report = oi.run_intake(None, wait=2.0)
+                timer.join()
+        finally:
+            release.set()
+            thread.join()
+        self.assertEqual(calls, [1])
+        self.assertEqual(report.error, "")
 
 
 class FindTimbreTests(unittest.TestCase):
