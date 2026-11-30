@@ -1119,12 +1119,14 @@ class OvertoneModWatcher:
         snapshot = self._snapshot_of(library)
         if snapshot is None:
             return None
-        if self._snapshot is None:
+        previous = self._snapshot
+        if previous is None:
             self._snapshot = snapshot
             return None
-        if snapshot == self._snapshot:
+        if snapshot == previous:
             return None
         self._snapshot = snapshot
+        self._log_change(previous, snapshot)
 
         if settle and self.settle:
             # JASM's single-select mode disables the old mod and enables the
@@ -1187,6 +1189,33 @@ class OvertoneModWatcher:
                 self._error(exc)
 
     # ------------------------------------------------------------ logging
+    def _log_change(self, previous, snapshot) -> None:
+        """Record what changed, not only that something changed."""
+        logger = self._logger()
+        if logger is None:
+            return
+        old = {item[0]: item for item in previous}
+        new = {item[0]: item for item in snapshot}
+        added = [new[key][1] for key in new.keys() - old.keys()]
+        removed = [old[key][1] for key in old.keys() - new.keys()]
+        updated = [
+            new[key][1]
+            for key in new.keys() & old.keys()
+            if new[key] != old[key]
+        ]
+        try:
+            logger.info(
+                "Overtone Mod 监视：变化 +%d -%d ~%d%s%s%s",
+                len(added),
+                len(removed),
+                len(updated),
+                f"；新增={', '.join(added[:6])}" if added else "",
+                f"；移除={', '.join(removed[:6])}" if removed else "",
+                f"；变化={', '.join(updated[:6])}" if updated else "",
+            )
+        except Exception:
+            pass
+
     def _logger(self):
         if self._log is None:
             try:

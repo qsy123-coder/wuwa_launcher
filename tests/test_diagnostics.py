@@ -17,6 +17,7 @@ class _FakePaths:
     def __init__(self, logs: Path) -> None:
         self.logs = logs
         self.base = logs.parent
+        self.cache = logs.parent / "cache"
         self.config = logs.parent / "config.json"
 
 
@@ -137,8 +138,10 @@ class DiagnosticsBundleTests(unittest.TestCase):
         (app_logs / "launcher.log.1").write_text("rotated-line\n", encoding="utf-8")
         (app_logs / "empty.log").write_text("", encoding="utf-8")
         app = _FakeApp(app_logs)
+        self.root.joinpath("appdata-none").mkdir(exist_ok=True)
 
-        archive = diag_bundle.build_diagnostics(app, reason="unit-reason")
+        with patch.dict(os.environ, {"APPDATA": str(self.root / "appdata-none")}):
+            archive = diag_bundle.build_diagnostics(app, reason="unit-reason")
         with zipfile.ZipFile(archive) as zf:
             names = zf.namelist()
             self.assertIn("logs/app/launcher.log", names)
@@ -152,6 +155,48 @@ class DiagnosticsBundleTests(unittest.TestCase):
             )
             summary = json.loads(zf.read("summary.json"))
             self.assertEqual(summary["reason"], "unit-reason")
+
+    def test_overtone_snapshot_includes_mod_inventory_and_vault(self) -> None:
+        from wuwa_dx12_launcher.core.overtone_vault import save_description
+
+        app_logs = self.root / "app-data" / "logs"
+        app_logs.mkdir(parents=True)
+        app = _FakeApp(app_logs)
+        wwmi = self.root / "WWMI"
+        mods = wwmi / "Mods"
+        mod = mods / "character" / "lily" / "NewMod"
+        mod.mkdir(parents=True)
+        (mod / "mod.ini").write_text("[TextureOverrideX]\n", encoding="utf-8")
+        (mod / "overtone.mod.toml").write_text(
+            'id = "abc"\nname = "NewMod"\nobject = "lily"\n',
+            encoding="utf-8",
+        )
+        (mod / ".overtone").mkdir()
+        (mod / ".overtone" / "state.toml").write_text("x = 1\n", encoding="utf-8")
+        (mods / "overtone.profile.toml").write_text(
+            'version = 2\nserial = 1\n\n[drawn]\nselected = [\n'
+            '  { id = "abc", was = "character/lily/NewMod" },\n]\n',
+            encoding="utf-8",
+        )
+        app.config.wwmi_dir = str(wwmi)
+        appdata = self.root / "appdata"
+        (appdata / "Overtone").mkdir(parents=True)
+        self.assertTrue(
+            save_description(app.paths.cache, mod, "character/lily/NewMod")
+        )
+
+        with patch.dict(os.environ, {"APPDATA": str(appdata)}):
+            archive = diag_bundle.build_diagnostics(app, reason="overtone-snapshot")
+        with zipfile.ZipFile(archive) as zf:
+            names = zf.namelist()
+            self.assertIn("overtone-state.json", names)
+            self.assertIn("mods-inventory.txt", names)
+            self.assertIn("overtone-vault.txt", names)
+            state = json.loads(zf.read("overtone-state.json"))
+            self.assertEqual(state["described"], 1)
+            self.assertEqual(state["mods"][0]["id"], "abc")
+            self.assertEqual(len(state["vault"]), 1)
+            self.assertIn("NewMod", zf.read("mods-inventory.txt").decode())
 
     def test_setup_logging_writes_file_and_memory(self) -> None:
         log_dir = self.root / "normal"

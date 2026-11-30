@@ -96,17 +96,22 @@ def _link_tree(source: Path, destination: Path) -> tuple[int, int]:
     return linked, copied
 
 
-def _stage_mods(mods: list[Path], stage_root: Path) -> dict[Path, Path]:
-    """Copy each live Mod into the staging library; returns live -> staged."""
+def _stage_mods(
+    mods: list[Path], stage_root: Path
+) -> tuple[dict[Path, Path], int, int]:
+    """Copy each live Mod into the staging library; returns live->staged."""
     stage_root.mkdir(parents=True, exist_ok=True)
     taken: set[str] = set()
     mapping: dict[Path, Path] = {}
+    linked = copied = 0
     for mod in mods:
         name = _unique_name(taken, mod.name)
         staged = stage_root / name
-        _link_tree(mod, staged)
+        mod_linked, mod_copied = _link_tree(mod, staged)
+        linked += mod_linked
+        copied += mod_copied
         mapping[mod] = staged
-    return mapping
+    return mapping, linked, copied
 
 
 def _stage_appdata(real_overtone: Path, appdata_root: Path) -> None:
@@ -166,10 +171,14 @@ def _run_timbre(
         process = _start_timbre(exe, env)
     except OSError as exc:
         return False, f"启动 Timbre 失败：{exc}"
+    startup_log.log(
+        f"overtone-shadow: Timbre 已启动 pid={process.pid} exe={exe} log={log}"
+    )
     text = ""
     saw_intake = False
     run_seen_at = 0.0
     last_change = time.monotonic()
+    last_note = started
     exited_at: float | None = None
     try:
         while time.monotonic() - started < timeout:
@@ -194,7 +203,21 @@ def _run_timbre(
             # result line "intake  took N drops in: ..." is completion.
             completed = re.search(r"intake\s+took", text) is not None
             if saw_intake and completed:
+                startup_log.log(
+                    f"overtone-shadow: Timbre 完成 intake（{int((now - started) * 1000)} ms）"
+                )
                 return True, text
+            if now - last_note >= 10.0:
+                last_note = now
+                tail = (
+                    text.strip().splitlines()[-1]
+                    if text.strip()
+                    else "(还没有输出)"
+                )
+                startup_log.log(
+                    "overtone-shadow: 等待 Timbre "
+                    f"{int(now - started)}s，最后一行: {tail[-200:]}"
+                )
             # Timbre may relaunch itself (UAC) and exit; a child can keep
             # writing the log.  Only give up after the log has been quiet.
             if process.poll() is not None and exited_at is None:
@@ -248,14 +271,25 @@ def shadow_intake(
     work = Path(
         tempfile.mkdtemp(prefix="wuwa-overtone-shadow-", dir=str(cache_root))
     )
+    stage_mods = work / "Mods"
+    appdata = work / "appdata"
+    localappdata = work / "localappdata"
     try:
-        stage_mods = work / "Mods"
-        appdata = work / "appdata"
-        localappdata = work / "localappdata"
         localappdata.mkdir(parents=True, exist_ok=True)
-        mapping = _stage_mods(mods, stage_mods)
+        stage_started = time.monotonic()
+        mapping, linked, copied = _stage_mods(mods, stage_mods)
+        startup_log.log(
+            "overtone-shadow: 影子库已准备 "
+            f"mods={len(mapping)} linked={linked} copied={copied} "
+            f"用时={int((time.monotonic() - stage_started) * 1000)}ms work={work}"
+        )
         _stage_appdata(real_overtone, appdata)
         _write_settings(appdata, stage_mods, game_root)
+        startup_log.log(
+            "overtone-shadow: 隔离配置 "
+            f"APPDATA={appdata} LOCALAPPDATA={localappdata} "
+            f"Library={stage_mods} Install={game_root}"
+        )
 
         env = dict(os.environ)
         env["APPDATA"] = str(appdata)
@@ -268,9 +302,17 @@ def shadow_intake(
         run = runner or (
             lambda w, e, t: _run_timbre(timbre_exe, w, e, t)
         )
+        startup_log.log(
+            f"overtone-shadow: 开始 Timbre timeout={int(timeout)}s mods="
+            + ", ".join(path.name for path in mods[:8])
+        )
         ok, text = run(work, env, timeout)
         report.waited_ms = int((time.monotonic() - started) * 1000)
         report.log = text[-2000:]
+        startup_log.log(
+            "overtone-shadow: Timbre 返回 "
+            f"ok={ok} 用时={report.waited_ms}ms log={report.log[-500:]!r}"
+        )
         if not ok:
             report.error = (
                 f"Timbre 没有完成导入（{report.waited_ms} ms）；"
@@ -303,10 +345,32 @@ def shadow_intake(
                         f"overtone-shadow: 复制 {live}\\.overtone 失败: {exc}", "WARNING"
                     )
             report.described.append(str(live))
+            startup_log.log(f"overtone-shadow: 已写回 {live}")
         if not report.described:
             report.error = "Timbre 没有生成 overtone.mod.toml"
+        startup_log.log(
+            f"overtone-shadow: 写回完成 described={len(report.described)} "
+            f"attempted={len(report.attempted)}"
+        )
         return report
     finally:
+        # Keep the isolated Timbre log in the launcher's log folder before the
+        # shadow tree is deleted; otherwise a hot import that hangs or fails
+        # leaves no evidence in the diagnostics bundle.
+        try:
+            shadow_log = localappdata / "Overtone" / "timbre.log"
+            log_dir = startup_log.log_dir()
+            if shadow_log.is_file() and log_dir is not None:
+                log_dir.mkdir(parents=True, exist_ok=True)
+                target = log_dir / (
+                    "shadow-timbre-"
+                    + time.strftime("%Y%m%d-%H%M%S")
+                    + f"-{os.getpid()}.log"
+                )
+                shutil.copy2(shadow_log, target)
+                startup_log.log(f"overtone-shadow: Timbre 日志已保存 {target}")
+        except OSError as exc:
+            startup_log.log(f"overtone-shadow: 保存 Timbre 日志失败: {exc}", "WARNING")
         try:
             shutil.rmtree(work, ignore_errors=True)
         except OSError:

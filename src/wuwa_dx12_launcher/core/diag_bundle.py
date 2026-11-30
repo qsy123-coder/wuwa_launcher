@@ -827,6 +827,263 @@ def _readme(reason: str, sources: list[tuple[Path, str]]) -> str:
     )
 
 
+# ------------------------------------------------------------- overtone state
+def _tree_totals(path: Path, max_files: int = 20000) -> tuple[int, int]:
+    files = 0
+    size = 0
+    try:
+        for root, _dirs, names in os.walk(path):
+            for name in names:
+                try:
+                    size += (Path(root) / name).stat().st_size
+                    files += 1
+                except OSError:
+                    continue
+                if files >= max_files:
+                    return files, size
+    except OSError:
+        pass
+    return files, size
+
+
+def _overtone_snapshot(app: Any | None, stage: Path) -> list[str]:
+    """Write the state of Overtone's library/profile/vault/shadow into *stage*.
+
+    The generic logs say what the launcher did, but not what each Mod looks
+    like on disk (description present? id? DISABLED_? .overtone?) or what the
+    vault and a possibly still-running shadow import hold.  This snapshot is
+    computed at export time, so it is complete even when a log line was never
+    flushed.
+    """
+    index: list[str] = []
+    try:
+        from .overtone_import import load_intake_state
+        from .overtone_mods import (
+            MOD_TOML,
+            OvertoneModLibrary,
+            iter_mod_roots,
+            parse_profile_text,
+            read_mod_meta,
+            split_disabled,
+        )
+        from .overtone_vault import VAULT_DIR
+    except Exception as exc:
+        _safe_write(stage / "overtone-state.txt", f"<import failed: {exc}>")
+        return index
+
+    config = _attr(app, "config", None)
+    paths = _attr(app, "paths", None)
+    wwmi = _attr(config, "wwmi_dir", "") or ""
+    explicit = _attr(config, "overtone_library", "") or None
+    state: dict[str, object] = {
+        "created": datetime.now().isoformat(timespec="seconds"),
+        "wwmi_dir": wwmi,
+        "overtone_library_config": explicit or "",
+    }
+    try:
+        library = OvertoneModLibrary.discover(
+            config, wwmi_dir=wwmi or None, explicit=explicit
+        )
+    except Exception as exc:
+        library = None
+        state["error"] = f"库发现失败: {exc}"
+    if library is None:
+        state.setdefault("error", "未找到 Overtone 库（settings.ini / WWMI\\Mods）")
+        _safe_json(stage / "overtone-state.json", state)
+        return index
+
+    state["library"] = str(library.root)
+    state["profile"] = str(library.profile)
+    entries: list[dict[str, object]] = []
+    for path in iter_mod_roots(library.root):
+        try:
+            relative = path.relative_to(library.root).as_posix()
+        except ValueError:
+            continue
+        base_name, disabled = split_disabled(path.name)
+        toml = path / MOD_TOML
+        meta = read_mod_meta(toml) if toml.is_file() else {}
+        try:
+            inis = sorted(
+                item.name
+                for item in path.glob("*.ini")
+                if item.is_file()
+            )
+        except OSError:
+            inis = []
+        has_meta = (path / ".overtone").is_dir()
+        files, size = _tree_totals(path)
+        try:
+            mtime = datetime.fromtimestamp(
+                path.stat().st_mtime
+            ).isoformat(timespec="seconds")
+        except OSError:
+            mtime = ""
+        entries.append(
+            {
+                "relative": relative,
+                "folder": path.name,
+                "name": base_name,
+                "enabled": not disabled,
+                "described": toml.is_file(),
+                "id": meta.get("id", ""),
+                "object": meta.get("object", ""),
+                "toml_name": meta.get("name", ""),
+                "inis": inis,
+                "has_overtone_dir": has_meta,
+                "files": files,
+                "bytes": size,
+                "mtime": mtime,
+            }
+        )
+    state["mods"] = entries
+    state["described"] = sum(1 for item in entries if item["described"])
+    state["undescribed"] = [
+        item["relative"] for item in entries if not item["described"]
+    ]
+
+    profile: dict[str, object] = {}
+    if library.has_profile():
+        try:
+            text = library.profile.read_text(encoding="utf-8", errors="replace")
+            doc = parse_profile_text(library.profile, text)
+            profile = {
+                "serial": doc.serial,
+                "selected": [
+                    {"id": item.get_str("id"), "was": item.get_str("was")}
+                    for item in doc.entries
+                ],
+            }
+        except Exception as exc:
+            profile = {"error": str(exc)}
+    state["profile_state"] = profile
+
+    if paths is not None:
+        base = Path(_attr(paths, "base", "") or "")
+        if str(base):
+            state["intake_state"] = load_intake_state(
+                base / "overtone-intake.json"
+            )
+    cache = _attr(paths, "cache", None) if paths is not None else None
+    vault_rows: list[dict[str, object]] = []
+    shadow_rows: list[dict[str, object]] = []
+    if cache is not None:
+        vault_root = Path(cache) / VAULT_DIR
+        if vault_root.is_dir():
+            for entry in sorted(vault_root.iterdir()):
+                if not entry.is_dir():
+                    continue
+                meta: dict[str, object] = {}
+                meta_path = entry / "meta.json"
+                try:
+                    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    meta = {}
+                toml = entry / MOD_TOML
+                files, size = _tree_totals(entry)
+                vault_rows.append(
+                    {
+                        "key": entry.name,
+                        "relative": meta.get("relative", ""),
+                        "toml": toml.is_file(),
+                        "files": files,
+                        "bytes": size,
+                        "toml_size": meta.get("toml_size"),
+                        "mod_ini": meta.get("mod_ini"),
+                    }
+                )
+        state["vault"] = vault_rows
+        shadow_root = Path(cache) / "overtone-shadow"
+        if shadow_root.is_dir():
+            shadow_dir = stage / "logs" / "shadow"
+            shadow_dir.mkdir(parents=True, exist_ok=True)
+            for work in sorted(shadow_root.glob("wuwa-overtone-shadow-*")):
+                row: dict[str, object] = {"work": work.name}
+                mods_dir = work / "Mods"
+                try:
+                    row["staged"] = sorted(
+                        item.name for item in mods_dir.iterdir() if item.is_dir()
+                    )
+                except OSError:
+                    row["staged"] = []
+                row["tomls"] = [
+                    item.relative_to(work).as_posix()
+                    for item in sorted(mods_dir.rglob(MOD_TOML))
+                ][:20]
+                log = work / "localappdata" / "Overtone" / "timbre.log"
+                if log.is_file():
+                    target = shadow_dir / f"{work.name}-timbre.log"
+                    try:
+                        shutil.copy2(log, target)
+                        index.append(f"{log.stat().st_size:>10} shadow   {log}")
+                        row["timbre_log"] = str(target.relative_to(stage))
+                        row["timbre_tail"] = _tail(log, 8192)
+                    except OSError:
+                        pass
+                settings = work / "appdata" / "Overtone" / "settings.ini"
+                if settings.is_file():
+                    target = shadow_dir / f"{work.name}-settings.ini"
+                    try:
+                        shutil.copy2(settings, target)
+                        index.append(f"{settings.stat().st_size:>10} shadow   {settings}")
+                    except OSError:
+                        pass
+                shadow_rows.append(row)
+        state["shadow"] = shadow_rows
+
+    _safe_json(stage / "overtone-state.json", state)
+
+    lines = [
+        f"library  : {state.get('library')}",
+        f"profile  : {state.get('profile')}",
+        f"serial   : {profile.get('serial', '?')}  selected: "
+        f"{len(profile.get('selected', []) or [])}",
+        f"mods     : {len(entries)} (described {state.get('described')})",
+        "",
+        f"{'相对路径':<52} {'启用':<4} {'描述':<4} {'id':<22} {'object':<12} {'ini':<28} .overtone",
+    ]
+    for item in entries:
+        lines.append(
+            f"{str(item['relative'])[:50]:<52} "
+            f"{'是' if item['enabled'] else '否':<4} "
+            f"{'是' if item['described'] else '否':<4} "
+            f"{str(item['id'])[:20]:<22} "
+            f"{str(item['object'])[:10]:<12} "
+            f"{','.join(item['inis'])[:26]:<28} "
+            f"{'有' if item['has_overtone_dir'] else '无'}"
+        )
+    lines.append("")
+    lines.append("profile selected:")
+    for selected in profile.get("selected", []) or []:
+        lines.append(f"  id={selected.get('id')} was={selected.get('was')}")
+    _safe_write(stage / "mods-inventory.txt", "\n".join(lines))
+
+    vault_lines = [f"{'key':<34} {'toml':<4} {'files':>7} {'MiB':>9}  relative"]
+    for row in vault_rows:
+        vault_lines.append(
+            f"{str(row['key']):<34} "
+            f"{'是' if row['toml'] else '否':<4} "
+            f"{row['files']:>7} "
+            f"{row['bytes'] / 1048576:>9.1f}  "
+            f"{row.get('relative', '')}"
+        )
+    _safe_write(stage / "overtone-vault.txt", "\n".join(vault_lines))
+
+    shadow_lines: list[str] = []
+    for row in shadow_rows:
+        shadow_lines.append(f"== {row['work']}")
+        shadow_lines.append(f"   staged: {row.get('staged')}")
+        shadow_lines.append(f"   tomls : {row.get('tomls')}")
+        tail = row.get("timbre_tail")
+        if tail:
+            shadow_lines.append("   timbre.log:")
+            for line in str(tail).splitlines()[-20:]:
+                shadow_lines.append(f"     {line}")
+    if shadow_lines:
+        _safe_write(stage / "overtone-shadow.txt", "\n".join(shadow_lines))
+    return index
+
+
 # --------------------------------------------------------------------- build
 def build_diagnostics(
     app: "Application | None" = None,
@@ -857,6 +1114,7 @@ def build_diagnostics(
     _safe_write(stage / "files.json", _files_json(app))
     _safe_write(stage / "nvidia-sm.txt", _nvidia_sm_text())
     _safe_write(stage / "wwmi.txt", _wwmi_text(app))
+    shadow_index = _overtone_snapshot(app, stage)
 
     try:
         from .diagnostics import recent_log_text
@@ -879,6 +1137,12 @@ def build_diagnostics(
                 "XXMI Launcher Config.json",
             )
         )
+    if paths is not None:
+        base = _attr(paths, "base", None)
+        if base is not None:
+            config_entries.append(
+                (Path(base) / "overtone-intake.json", "overtone-intake.json")
+            )
     appdata = os.environ.get("APPDATA")
     if appdata:
         config_entries.append(
@@ -945,6 +1209,7 @@ def build_diagnostics(
             index.append(f"{size:>10} {origin:8} {source}")
         except OSError as exc:
             index.append(f"       ERR {origin:8} {source}: {exc}")
+    index.extend(shadow_index)
     _safe_write(
         stage / "logs" / "INDEX.txt",
         "\n".join(index) or "(no log files found)",

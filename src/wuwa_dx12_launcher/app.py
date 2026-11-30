@@ -441,6 +441,7 @@ class Application:
         except OSError:
             return 0
         restored = 0
+        saved = 0
         relatives: list[str] = []
         for path in roots:
             try:
@@ -450,7 +451,8 @@ class Application:
             relatives.append(relative)
             try:
                 if (path / MOD_TOML).is_file():
-                    save_description(self.paths.cache, path, relative)
+                    if save_description(self.paths.cache, path, relative):
+                        saved += 1
                 elif restore_description(self.paths.cache, path, relative):
                     restored += 1
                     startup_log.log(
@@ -460,6 +462,8 @@ class Application:
                 startup_log.log(
                     f"app: 描述仓库处理 {relative} 失败: {exc}", "WARNING"
                 )
+        if saved:
+            startup_log.log(f"app: 描述仓库保存 {saved} 个 Mod 的描述")
         if relatives:
             try:
                 pruned = prune_vault(self.paths.cache, relatives)
