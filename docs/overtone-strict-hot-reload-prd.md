@@ -10,7 +10,7 @@
 
 | # | 决策 | 用户选择 |
 |---|---|---|
-| D1 | Timbre「游戏运行中拒绝入库」的处理 | **运行时内存 patch**：启动 timbre.exe 后改写其进程内 `CreateToolhelp32Snapshot` 的 IAT，磁盘上的 timbre.exe 不动 |
+| D1 | Timbre「游戏运行中拒绝入库」的处理 | **运行时内存 patch**：Timbre 以挂起方式启动，在它执行第一条指令前改写其映射镜像里嵌入式 wuwa 配置的 `start`/`client` 两个进程名；磁盘上的 timbre.exe 不动 |
 | D2 | 后台热更新进程的生命周期 | **独立隐藏后台进程**：随 Overtone 启动拉起，游戏退出后自动结束；关闭启动器窗口不影响 |
 | D3 | 「严格热更新」时延口径 | **勾选/取消/删除 ≤ 2 秒；新增 ≤ 15 秒**（新增包含 Timbre 导入耗时） |
 | D4 | 是否修改 JASM 仓库 | **不改 JASM**：启动器侧监视 Mods 目录；JASM 浮窗继续独立发版 |
@@ -62,12 +62,13 @@ reload   read the library: a file moved that the plan was not built from
 - Mod 文件夹内文件变化 → Overtone 也会重载；
 - 因此「JASM 改名 + 启动器改 profile」这条桥只要**写到盘上**就能生效，不需要再给游戏发按键。
 
-**Timbre 的游戏检测确实是进程枚举**，实测（Timbre 26.1114.0，隔离 `APPDATA`/`LOCALAPPDATA`，影子库）：
+**Timbre 的游戏检测是进程名匹配**，实测（Timbre 26.1114.0，隔离 `APPDATA`/`LOCALAPPDATA`，影子库）：
 
 | 场景 | 结果 |
 |---|---|
 | 同时运行名为 `Client-Win64-Shipping.exe` 和 `Wuthering Waves.exe` 的假进程，**未 patch** | 启动后只到 `install took the library`，不进入 `intake taking in` |
-| 同样的假进程，**patch `CreateToolhelp32Snapshot` IAT 指向 `mov eax,4; ret`** | `intake taking in ...` → `intake took 1 drops in: 1 described, 1 made native, 0 filed, 1 left where they are | ms=1961`，影子库中生成 `overtone.mod.toml` |
+| 改为 patch `CreateToolhelp32Snapshot` 的 IAT | 能工作（`1 described ... ms=1961`），但偶发启动卡死：该 API 还被单实例/其他检查使用，整体替换会让某些启动在等一个不存在的“第二个实例” |
+| **最终方案**：挂起阶段只改写嵌入式 wuwa 配置的 `start` 和 `client` 两个值 | 两个假进程同时在跑时仍 `intake took 1 drops in: 1 described ... ms=822`；连续多次复测稳定 |
 
 Timbre 的拒绝文案在二进制中为：
 
@@ -76,9 +77,16 @@ the game is running. Close it first. Not taken:
 The game is running, or a download or a share is going.
 ```
 
-其进程快照只通过一个调用点 `call qword ptr [rip+0x2edd712]`（`CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)`）完成；把该 IAT 槽改成返回 `4` 的小桩后，`Process32FirstW` 失败，Timbre 认为没有游戏进程，导入继续。
+嵌入式配置里参与匹配的两行是：
 
-**实测边界**：IAT 在 `CREATE_SUSPENDED` 阶段尚未由加载器解析，必须在 `ResumeThread` 之后、导入解析完成前反复写，才能稳定生效。实现时必须持续补写直到导入结束或超时，不能只写一次。
+```toml
+start  = "Wuthering Waves.exe"
+client = "Client/Binaries/Win64/Client-Win64-Shipping.exe"
+```
+
+在 `CREATE_SUSPENDED` 阶段把两个引号内的值等长替换成 `zzz...`，再 `ResumeThread`。Timbre 解析配置后得到的是不存在的进程名，自然匹配不到游戏；而进程枚举本身没有被破坏，其他检查照常工作。写入只落在子进程的私有映射页，`timbre.exe` 的磁盘内容与哈希不变。
+
+**实测边界**：必须在挂起状态、`ResumeThread` 之前改写；`Resume` 之后写会与配置解析抢跑，偶发失效。字符串使用等长替换，避免改动 TOML 的偏移。
 
 ---
 
@@ -93,7 +101,7 @@ The game is running, or a download or a share is going.
 | G3 | JASM 浮窗安装新 Mod，游戏内完成描述与上屏 | 新 Mod 出现在 Home，常规 ≤ 15 秒 |
 | G4 | 关闭启动器窗口后仍生效 | 只开游戏、启动器已退出时，G1–G3 仍然成立 |
 | G5 | 不修改 JASM 仓库 | JASM 可独立升级，无需同步发版 |
-| G6 | 不修改磁盘上的 timbre.exe | 只在被启动的 Timbre 进程内做 IAT patch；Overtone/Timbre 升级不受影响 |
+| G6 | 不修改磁盘上的 timbre.exe | 只在被启动的 Timbre 进程内改写两个游戏名字符串；Overtone/Timbre 升级不受影响 |
 | G7 | 失败可诊断、可回滚 | profile 有备份；日志含「谁触发、改了哪个 id、耗时、失败原因」；失败不破坏原 profile |
 
 ### 2.2 非目标
@@ -136,7 +144,7 @@ overtone_bridge（隐藏子命令）
   │    ├─ sync_from_prefix()  → 原子重写 [drawn]，serial+1
   │    └─ 未描述 Mod → TimbreGuard.shadow_intake()
   │           ├─ 硬链接影子库 + 隔离 APPDATA/LOCALAPPDATA（复用 overtone_shadow）
-  │           ├─ IAT patch CreateToolhelp32Snapshot → 小桩
+  │           ├─ 挂起阶段改写嵌入式 start/client 游戏名
   │           ├─ 等待 intake 完成
   │           └─ 写回 overtone.mod.toml / .overtone
   └─ 再次 sync_from_prefix()，Overtone 自动重载
@@ -182,18 +190,17 @@ overtone_bridge（隐藏子命令）
 
 新增 `core/timbre_guard.py`，职责只有三件事：
 
-1. **启动被挂起的 Timbre**：`CreateProcessW(CREATE_SUSPENDED | CREATE_NO_WINDOW)`，环境变量指向影子库的 `APPDATA`/`LOCALAPPDATA`。
-2. **IAT patch**：
-   - 解析 timbre.exe 的 PE 导入表，按名字找到 `CreateToolhelp32Snapshot` 的 IAT RVA；找不到就直接报 `timbre_import_missing`（不改文件、不猜测偏移）。
-   - `ResumeThread` 后在子进程 `VirtualAllocEx` 一小段可执行内存，写入 `B8 04 00 00 00 C3`（`mov eax,4; ret`）。
-   - 后台线程每 2ms 检查 IAT 槽：一旦已解析成真实地址且不等于桩地址，就 `VirtualProtectEx` + `WriteProcessMemory` 改写成桩地址；持续到：
-     - 看到 `intake took` 完成行；
-     - 或 Timbre 进程退出；
-     - 或总超时 180s。
-   - 之所以持续补写：实测加载器会在 `ResumeThread` 之后才解析导入，单次写入会被覆盖。
+1. **启动被挂起的 Timbre**：`CreateProcessW(CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT)`，环境变量指向影子库的 `APPDATA`/`LOCALAPPDATA`（宽字符环境块必须带 `CREATE_UNICODE_ENVIRONMENT`，否则 WinError 87）。
+2. **改写嵌入式游戏名**（`ResumeThread` 之前）：
+   - 在 timbre.exe 文件里按字节找到两行：
+     `start = "Wuthering Waves.exe"` 与
+     `client = "Client/Binaries/Win64/Client-Win64-Shipping.exe"`；
+   - 由 PE 段表把文件偏移换算成 RVA；找不到任意一行就报 `timbre_profile_missing`，不猜测偏移；
+   - 打开子进程，读 PEB 得到实际镜像基址，`ReadProcessMemory` 校验原值后 `VirtualProtectEx(PAGE_READWRITE)` + `WriteProcessMemory`，把引号内的值等长替换为 `zzz...`；
+   - 写入落在子进程私有映射页，磁盘上的 `timbre.exe` 与哈希不变；不存在时序竞争。
 3. **等待与收尾**：
-   - 监听影子 `timbre.log`，完成条件是 `intake\s+took`；出现 `the game is running` 视为失败并记录（理论上 patch 生效后不会出现）。
-   - 失败/超时：杀掉本次启动的 Timbre（只杀自己创建的进程），保留影子目录供诊断。
+   - 监听影子 `timbre.log`，完成条件是 `intake\s+took`；出现 `the game is running` 视为失败并记录（patch 生效后不应出现）。
+   - 失败/超时/桥接退出：`TerminateProcess` 只杀本次启动的 Timbre，然后释放句柄；影子目录由 `overtone_shadow` 清理并把日志留到 launcher 日志目录。
 
 其余沿用 `overtone_shadow.py`：
 
@@ -240,7 +247,7 @@ CLI 新增隐藏参数（不出现在帮助主列表或标为 `argparse.SUPPRESS
   - `bridge: intake start mods=[...]`
   - `bridge: intake done described=[...] ms=...`
   - `bridge: intake failed reason=...`
-- 诊断包 `diag_bundle` 增加桥接进程状态、最近一次 intake 日志、IAT patch 结果。
+- 诊断包 `diag_bundle` 自动收集 `overtone-bridge.log`；其中包含每次 intake 的 patch 结果（`patched=['start','client']`）与耗时。
 
 ---
 
@@ -251,8 +258,8 @@ CLI 新增隐藏参数（不出现在帮助主列表或标为 `argparse.SUPPRESS
 | 游戏未运行就启动桥接 | 等待最多 120s；没等到就退出并记录 |
 | 游戏退出时正在导入 | 停止等待、杀掉自己启动的 Timbre、保留影子目录，不写回半成品 |
 | 用户自己开着 Timbre | 不杀用户进程；报 `timbre_busy`，等下一轮；用户关闭后自动继续 |
-| Timbre 版本更新、导入表里没有 `CreateToolhelp32Snapshot` | 报 `timbre_import_missing`，不启动导入；勾选/删除不受影响 |
-| IAT patch 未生效（加载器覆盖/权限不足） | 记录 `patch_missed`；本轮导入失败；下一轮重试；UI 只提示新增 Mod 未完成 |
+| Timbre 版本更新、嵌入式配置里找不到 `start`/`client` 行 | 报 `timbre_profile_missing`，不启动导入；勾选/删除不受影响 |
+| 字符串改写失败（读值与原值不符/权限不足） | 记录具体 label 与 RVA；本轮导入失败，不运行未打补丁的 Timbre |
 | profile 被 Overtone 占用 | 2 秒退避重试；失败则保留旧文件，下一轮再来；不弹错误对话框 |
 | 库根目录消失/盘符卸载 | 跳过整轮，绝不把 `[drawn]` 写成空数组 |
 | Mod 目录正在解压 | 连续两次快照一致才处理；不同就继续等 |
@@ -288,9 +295,10 @@ CLI 新增隐藏参数（不出现在帮助主列表或标为 `argparse.SUPPRESS
 - `test_bridge_snapshot.py`：快照 diff（新增/删除/改名/内容 mtime 变化）、稳定确认、库根消失保护。
 - `test_bridge_profile.py`：Windows 共享冲突重试（mock `os.replace` 连续 `PermissionError(winerror=32)`）、mtime 被抢先修改时重算、serial 递增、备份生成。
 - `test_timbre_guard.py`：
-  - PE 导入表解析：在真实 timbre.exe 上找到 `CreateToolhelp32Snapshot` IAT RVA；找不到时抛 `timbre_import_missing`；
-  - 桩字节正确；IAT 写入使用 `VirtualProtectEx`；
-  - 持续补写逻辑（mock 读回值变化）。
+  - 嵌入式配置解析：在真实 timbre.exe 上找到 `start`/`client` 两行并算出 RVA；
+  - 替换值与原值等长，且原值在写前会被校验；
+  - 找不到配置行时抛 `timbre_profile_missing`；非 PE 返回空列表；
+  - 宽字符环境块以双 NUL 结尾。
 - `test_bridge_lifecycle.py`：单实例锁、游戏不存在超时、游戏退出收尾。
 
 ### 7.2 集成测试（无游戏）
@@ -302,6 +310,17 @@ CLI 新增隐藏参数（不出现在帮助主列表或标为 `argparse.SUPPRESS
   - 删除文件夹 → profile 移除；
   - 杀假游戏进程 → 桥接退出。
 - 用隔离的 `APPDATA`/`LOCALAPPDATA` 跑 Timbre，断言 patch 后 `intake took` 出现、未 patch 时不出现（复现本次 spike）。
+
+**已执行结果（2026-12-01，假 `Client-Win64-Shipping.exe` + `Wuthering Waves.exe`，真实 Timbre 26.1114.0，临时库）：**
+
+| 用例 | 结果 |
+|---|---|
+| 新 Mod（121 个文件）装入库并描述 | 3.8–4.3 秒出现在 profile |
+| 勾选/取消（改名 `DISABLED_`） | 1.0–1.2 秒写回 profile |
+| 删除 Mod 文件夹 | 1.0–1.2 秒移出 profile |
+| **Timbre 正在导入时**做勾选/取消 | 关 1.0 秒、开 1.3 秒 |
+| 连续两轮完整流程 | 全部 PASS，耗时稳定 |
+| `timbre.exe` 运行前后哈希 | 不变（只在子进程映射页写入） |
 
 ### 7.3 E2E（真游戏，手动/脚本辅助）
 
@@ -316,9 +335,9 @@ CLI 新增隐藏参数（不出现在帮助主列表或标为 `argparse.SUPPRESS
 
 | 期 | 内容 | 交付 |
 |---|---|---|
-| P0（已完成） | 可行性 spike：确认 Overtone 监听 profile；确认 IAT patch 能绕过 Timbre 游戏检测（`intake took ... 1 described ... ms=1961`） | 本 PRD 第 1.3 节 |
+| P0（已完成） | 可行性 spike：确认 Overtone 监听 profile；确认改写嵌入式游戏名能绕过 Timbre 检测（两个假进程同时在跑时 `1 described ... ms=822`）；确认镜像字符串必须在 `ResumeThread` 前写 | 本 PRD 第 1.3 节 |
 | P1 | 后台桥接进程 + 生命周期 + 勾选/删除热同步 + profile 冲突重试 | G1/G2/G4 可验收 |
-| P2 | TimbreGuard（IAT patch + 持续补写）+ 影子库新增 Mod + 写回 | G3 可验收 |
+| P2 | TimbreGuard（挂起阶段游戏名改写）+ 影子库新增 Mod + 写回 | G3 可验收 |
 | P3 | 诊断、单实例、异常处理、配置项、测试补齐 | G7 可验收 |
 | P4 | 移除对话框里的「重启 Overtone」提示，更新 README/使用说明 | 文档一致 |
 
@@ -330,8 +349,9 @@ CLI 新增隐藏参数（不出现在帮助主列表或标为 `argparse.SUPPRESS
 
 | 风险 | 影响 | 处理 |
 |---|---|---|
-| 游戏/杀软把「改写 timbre 进程内存」当成可疑行为 | 可能拦截桥接或 Timbre | patch 只写一个 IAT 槽；不注入 DLL、不改磁盘文件；失败时新增 Mod 退化为「下次启动生效」，勾选/删除不受影响 |
-| Timbre 后续版本导入表布局变化 | 找不到 IAT 槽 | 按导入名查找，不按固定偏移；找不到就明确报错并跳过新增导入 |
+| 游戏/杀软把「改写 timbre 进程内存」当成可疑行为 | 可能拦截桥接或 Timbre | 只写两段等长字符串、不注入 DLL、不改磁盘文件；失败时新增 Mod 退化为「下次启动生效」，勾选/删除不受影响 |
+| Timbre 后续版本改动嵌入式 wuwa 配置 | 找不到 `start`/`client` 行 | 按完整行字节查找，不按固定偏移；写前校验原值；找不到就明确报错并跳过新增导入 |
+| 未来 Timbre 的检测改用其它字段 | 游戏名改写失效，intake 被拦 | 日志出现 `the game is running`，本轮新增失败但不影响勾选/删除；更新 guard 的匹配行即可 |
 | Overtone 自己改 profile 与桥接写入冲突 | profile 短暂不一致 | 读-改-写 + mtime/serial 校验 + 退避重试；保留 `.overtone/backups` 最近 30 份 |
 | 桥接进程成为孤儿 | 占资源 | 游戏退出后收尾一次即退出；12 小时空闲上限；下次启动先杀同库的旧桥接（仅限本程序创建） |
 | 轮询在超大 Mod 库上耗时 | CPU 抖动 | 只 stat 目录与 `overtone.mod.toml`，不遍历文件内容；默认 0.4s，可配置到 2s |

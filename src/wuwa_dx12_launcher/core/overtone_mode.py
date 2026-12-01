@@ -612,6 +612,7 @@ class OvertoneLauncher:
         managed_mods: list[Path | str] | None = None,
         timbre_dir: Path | str | None = None,
         intake_state: Path | str | None = None,
+        cache_root: Path | str | None = None,
     ) -> None:
         self.config = config
         self.game = game
@@ -619,6 +620,7 @@ class OvertoneLauncher:
         self.managed_mods = [Path(item) for item in (managed_mods or [])]
         self.timbre_dir = Path(timbre_dir) if timbre_dir else None
         self.intake_state = Path(intake_state) if intake_state else None
+        self.cache_root = Path(cache_root) if cache_root else None
         self.log_path = overtone_log_path()
 
     # ------------------------------------------------------------------ checks
@@ -740,6 +742,66 @@ class OvertoneLauncher:
             if on_status:
                 on_status(f"自动 Timbre 导入失败（不影响启动）：{exc}")
             return {"error": str(exc)}
+
+    def _start_bridge(
+        self,
+        pid: int | None,
+        library_info: dict[str, object] | None,
+        on_status: Callable[[str], None] | None = None,
+    ) -> int | None:
+        """Spawn the detached hot-reload bridge for this game session."""
+        if not bool(getattr(self.config, "overtone_bridge", True)):
+            return None
+        library = ""
+        if isinstance(library_info, dict):
+            library = str(library_info.get("library") or "")
+        if not library:
+            library = str(getattr(self.config, "overtone_library", "") or "")
+        if not library:
+            try:
+                from .overtone_mods import OvertoneModLibrary
+
+                discovered = OvertoneModLibrary.discover(
+                    self.config,
+                    wwmi_dir=getattr(self.config, "wwmi_dir", "") or None,
+                )
+                if discovered is not None:
+                    library = str(discovered.root)
+            except Exception:
+                library = ""
+        if not library:
+            startup_log.log("overtone: 热更新桥接跳过（没有库目录）", "WARNING")
+            return None
+        try:
+            from .overtone_bridge import spawn_bridge
+
+            bridge_pid = spawn_bridge(
+                Path(library),
+                int(pid or 0),
+                str(self.game.root),
+                state_path=self.intake_state,
+                cache_root=self.cache_root,
+                timbre_dir=self.timbre_dir,
+                interval_ms=int(
+                    getattr(self.config, "overtone_bridge_interval_ms", 400) or 400
+                ),
+                intake_timeout=float(
+                    getattr(self.config, "overtone_intake_timeout_s", 180) or 180
+                ),
+                idle_hours=float(
+                    getattr(self.config, "overtone_bridge_idle_hours", 12.0) or 12.0
+                ),
+            )
+        except Exception as exc:
+            startup_log.log(f"overtone: 热更新桥接启动失败: {exc}", "WARNING")
+            return None
+        if bridge_pid:
+            startup_log.log(
+                f"overtone: 热更新桥接已启动 pid={bridge_pid} library={library}"
+            )
+            if on_status:
+                on_status("热更新桥接已启动：JASM 浮窗的增删勾选会直接同步到 Overtone")
+        return bridge_pid
 
     def launch(
         self,
@@ -974,6 +1036,20 @@ class OvertoneLauncher:
                 detail=f"arguments={arguments}",
             )
 
+        pid = None
+        for process in psutil.process_iter(["name", "pid"]):
+            try:
+                if (process.info.get("name") or "").lower() == GAME_PROCESS:
+                    pid = process.info.get("pid")
+                    break
+            except Exception:
+                continue
+
+        # Start the hot-reload bridge as soon as the game exists.  It is
+        # detached from this window, so closing the launcher does not stop
+        # JASM-overlay toggles from reaching Overtone.
+        bridge_pid = self._start_bridge(pid, library_info, on_status)
+
         if on_status:
             on_status("游戏已启动，等待 Overtone 日志 ...")
         run: dict[str, str] | None = None
@@ -985,15 +1061,6 @@ class OvertoneLauncher:
                 if run:
                     break
             time.sleep(0.5)
-
-        pid = None
-        for process in psutil.process_iter(["name", "pid"]):
-            try:
-                if (process.info.get("name") or "").lower() == GAME_PROCESS:
-                    pid = process.info.get("pid")
-                    break
-            except Exception:
-                continue
 
         if on_status:
             if run:
@@ -1015,5 +1082,6 @@ class OvertoneLauncher:
             "mods": mod_sync,
             "library": library_info,
             "intake": intake_info,
+            "bridge_pid": bridge_pid,
         }
         return payload

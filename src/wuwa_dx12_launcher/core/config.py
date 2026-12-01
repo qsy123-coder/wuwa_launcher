@@ -118,6 +118,16 @@ class AppConfig:
     # Mod 的硬链接副本）跑 Timbre，再把生成的 overtone.mod.toml/.overtone
     # 拷回，无需重启游戏；失败时退回“重启后导入”的提示。
     overtone_shadow_intake: bool = True
+    # 严格热更新：Overtone 启动后拉起一个独立的隐藏后台进程，持续把
+    # JASM 浮窗对 Mod 文件夹做的增/删/改名同步进 overtone.profile.toml，
+    # 并在游戏运行中给新 Mod 跑影子导入。关闭启动器窗口不影响它。
+    overtone_bridge: bool = True
+    # 后台监视的轮询间隔（毫秒）：越小越即时，目录很多时可调大。
+    overtone_bridge_interval_ms: int = 400
+    # 单次 Timbre 影子导入的超时（秒）。
+    overtone_intake_timeout_s: int = 180
+    # 没有游戏、也没有变更时，后台进程最多保留多少小时。
+    overtone_bridge_idle_hours: float = 12.0
     # 外部 F7 按键菜单默认关闭：Overtone 的 Home 覆盖层自带 switch/slider/look
     # 控件面板，F7 留给 Overtone 的 Close-up fade。需要旧的外部菜单时再打开。
     overtone_key_menu: bool = False
@@ -162,6 +172,21 @@ class AppConfig:
                 value = value if value in {"uhd", "hd", "sd"} else "hd"
             if item.name == "mode":
                 value = value if value in {"dx12", "dx11", "overtone"} else "dx12"
+            if item.name == "overtone_bridge_interval_ms":
+                try:
+                    value = max(200, min(2000, int(value)))
+                except (TypeError, ValueError):
+                    value = 400
+            if item.name == "overtone_intake_timeout_s":
+                try:
+                    value = max(30, min(600, int(value)))
+                except (TypeError, ValueError):
+                    value = 180
+            if item.name == "overtone_bridge_idle_hours":
+                try:
+                    value = max(0.25, min(72.0, float(value)))
+                except (TypeError, ValueError):
+                    value = 12.0
             if item.name in {
                 "debug_log",
                 "portable",
@@ -174,6 +199,7 @@ class AppConfig:
                 "overtone_sync_mods",
                 "overtone_auto_intake",
                 "overtone_shadow_intake",
+                "overtone_bridge",
                 "overtone_key_menu",
                 "reshade_enabled",
                 "reshade_overtone_chain",

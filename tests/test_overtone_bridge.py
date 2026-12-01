@@ -1,0 +1,96 @@
+from __future__ import annotations
+
+import tempfile
+import unittest
+from pathlib import Path
+
+from wuwa_dx12_launcher.core.overtone_bridge import (
+    BridgeOptions,
+    diff,
+    snapshot,
+    vault_pass,
+)
+from wuwa_dx12_launcher.core.overtone_mods import OvertoneModLibrary
+
+PROFILE = """version = 2
+serial  = 1
+
+[drawn]
+selected = [
+]
+"""
+
+
+def make_mod(root: Path, relative: str) -> Path:
+    mod = root / relative
+    mod.mkdir(parents=True)
+    (mod / "mod.ini").write_text("[TextureOverrideX]\n", encoding="utf-8")
+    return mod
+
+
+def make_library(base: Path) -> OvertoneModLibrary:
+    root = base / "Mods"
+    root.mkdir(parents=True)
+    (root / "overtone.profile.toml").write_text(PROFILE, encoding="utf-8")
+    return OvertoneModLibrary(root)
+
+
+class SnapshotTests(unittest.TestCase):
+    def test_snapshot_diff_new_removed_changed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            library = make_library(Path(tmp))
+            mod = make_mod(library.root, "character/lily/Alpha")
+            first = snapshot(library)
+            self.assertIsNotNone(first)
+            added, removed, changed = diff(None, first)
+            self.assertEqual(added, ["Alpha"])
+
+            # A description appearing counts as a change.
+            (mod / "overtone.mod.toml").write_text('id = "aaa"\n', encoding="utf-8")
+            second = snapshot(library)
+            self.assertIsNotNone(second)
+            added, removed, changed = diff(first, second)
+            self.assertEqual((added, removed), ([], []))
+            self.assertEqual(changed, ["Alpha"])
+
+            # Removing the folder is a deletion.
+            (mod / "mod.ini").unlink()
+            (mod / "overtone.mod.toml").unlink()
+            mod.rmdir()
+            third = snapshot(library)
+            self.assertIsNotNone(third)
+            added, removed, changed = diff(second, third)
+            self.assertEqual(removed, ["Alpha"])
+
+    def test_missing_library_returns_none(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            library = OvertoneModLibrary(Path(tmp) / "gone")
+            self.assertIsNone(snapshot(library))
+
+
+class VaultTests(unittest.TestCase):
+    def test_vault_restores_description_jasm_wiped(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            library = make_library(base)
+            mod = make_mod(library.root, "character/lily/Alpha")
+            (mod / "overtone.mod.toml").write_text('id = "aaa"\n', encoding="utf-8")
+            cache = base / "cache"
+            vault_pass(cache, library)
+
+            (mod / "overtone.mod.toml").unlink()
+            restored = vault_pass(cache, library)
+            self.assertEqual(restored, 1)
+            self.assertTrue((mod / "overtone.mod.toml").is_file())
+
+
+class OptionsTests(unittest.TestCase):
+    def test_interval_is_clamped(self) -> None:
+        options = BridgeOptions(library=Path("."), interval_ms=1)
+        self.assertEqual(options.interval(), 0.2)
+        options.interval_ms = 10_000
+        self.assertEqual(options.interval(), 2.0)
+
+
+if __name__ == "__main__":
+    unittest.main()

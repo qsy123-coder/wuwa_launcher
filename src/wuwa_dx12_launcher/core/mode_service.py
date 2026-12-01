@@ -122,6 +122,9 @@ class DualModeService:
                 else None
             ),
             intake_state=Path(self.paths.base) / "overtone-intake.json",
+            # Share the launcher's description vault, so a Mod JASM wipes is
+            # restored by the bridge exactly as the GUI does.
+            cache_root=self.paths.cache,
         )
         switcher = ModeSwitcher(
             self.config,

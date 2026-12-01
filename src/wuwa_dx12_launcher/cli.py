@@ -131,6 +131,17 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--no-admin", action="store_true", help="标准用户模式（不要求管理员）")
     parser.add_argument("--status", action="store_true", help="输出双模式状态")
     parser.add_argument("--restore-baseline", action="store_true", help="恢复当前可用的 DX11 基线")
+    # Hidden bridge entry: spawned by OvertoneLauncher, never shown in help.
+    parser.add_argument("--overtone-bridge", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--bridge-library", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("--bridge-game-pid", type=int, default=0, help=argparse.SUPPRESS)
+    parser.add_argument("--bridge-game-root", help=argparse.SUPPRESS)
+    parser.add_argument("--bridge-state", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("--bridge-cache", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("--bridge-timbre", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("--bridge-interval-ms", type=int, default=400, help=argparse.SUPPRESS)
+    parser.add_argument("--bridge-intake-timeout", type=float, default=180.0, help=argparse.SUPPRESS)
+    parser.add_argument("--bridge-idle-hours", type=float, default=12.0, help=argparse.SUPPRESS)
     parser.add_argument("--tier", choices=["uhd", "hd", "sd"], help="画质档位")
     parser.add_argument("--zip", type=Path, help="使用本地 wwmi-dx12 zip")
     parser.add_argument("--game-root", type=Path, help="覆盖游戏根目录")
@@ -607,6 +618,29 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     startup_log.log(f"cli: 参数 {vars(args)!r}")
     startup_log.mark_phase("cli-args", command=_command_name(args))
+
+    # The background bridge must not construct Application (that would take
+    # the single-instance mutex and try to relaunch elevated).  It is spawned
+    # detached by OvertoneLauncher and exits when the game does.
+    if getattr(args, "overtone_bridge", False):
+        from .core.overtone_bridge import BridgeOptions, run_bridge
+
+        if not args.bridge_library:
+            startup_log.log("cli: --overtone-bridge 缺少 --bridge-library", "ERROR")
+            return 2
+        return run_bridge(
+            BridgeOptions(
+                library=Path(args.bridge_library),
+                game_pid=int(args.bridge_game_pid or 0),
+                game_root=str(args.bridge_game_root or ""),
+                state_path=Path(args.bridge_state) if args.bridge_state else None,
+                cache_root=Path(args.bridge_cache) if args.bridge_cache else None,
+                timbre_dir=Path(args.bridge_timbre) if args.bridge_timbre else None,
+                interval_ms=int(args.bridge_interval_ms or 400),
+                intake_timeout=float(args.bridge_intake_timeout or 180.0),
+                idle_hours=float(args.bridge_idle_hours or 12.0),
+            )
+        )
 
     if args.logs:
         _json_print(log_locations(None))

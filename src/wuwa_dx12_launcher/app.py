@@ -662,7 +662,14 @@ class Application:
         # profile on F10.  Watch the library while the launcher window is open
         # so a tick in JASM lands in Overtone within a couple of seconds.
         watcher = None
-        if bool(getattr(self.config, "overtone_sync_mods", True)):
+        # In Overtone mode the detached bridge owns the profile once the game
+        # starts; a second watcher here would write the same file from the
+        # launcher process after the window closes anyway.  Keep it for DX11/
+        # DX12 modes, where it is the only sync path.
+        if (
+            bool(getattr(self.config, "overtone_sync_mods", True))
+            and getattr(self.config, "mode", "") != "overtone"
+        ):
             try:
                 from .core.overtone_mods import OvertoneModLibrary, OvertoneModWatcher
 

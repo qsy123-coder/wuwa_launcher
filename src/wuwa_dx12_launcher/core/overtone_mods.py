@@ -364,6 +364,35 @@ def with_serial(text: str, serial: int) -> str:
     return f"serial = {serial}\n" + text
 
 
+_SHARING_VIOLATION = 32
+_LOCK_VIOLATION = 33
+_REPLACE_BUDGET = 2.0
+
+
+def _replace_with_retry(temp_path: Path, path: Path) -> None:
+    """``os.replace`` with backoff for Overtone's own profile writes.
+
+    Overtone rewrites ``overtone.profile.toml`` from inside the game (Home
+    panel toggles).  On Windows a replace that lands while the other writer
+    holds the file raises a sharing violation; retrying briefly keeps a
+    hot toggle from failing just because the game saved at the same moment.
+    """
+    delay = 0.05
+    deadline = time.monotonic() + _REPLACE_BUDGET
+    while True:
+        try:
+            os.replace(temp_path, path)
+            return
+        except OSError as exc:
+            winerror = getattr(exc, "winerror", None)
+            if winerror not in (_SHARING_VIOLATION, _LOCK_VIOLATION):
+                raise
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(delay)
+            delay = min(delay * 2, 0.4)
+
+
 def _atomic_write(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     handle = tempfile.NamedTemporaryFile(
@@ -381,7 +410,7 @@ def _atomic_write(path: Path, text: str) -> None:
             handle.write(text)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(temp_path, path)
+        _replace_with_retry(temp_path, path)
     finally:
         if temp_path.exists():
             try:

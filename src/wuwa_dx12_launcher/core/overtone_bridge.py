@@ -1,0 +1,728 @@
+"""Background bridge: JASM's mod folder edits -> Overtone's live profile.
+
+Overtone draws only the ids listed in ``overtone.profile.toml`` and re-reads
+that file (and the library tree) whenever it changes, so a running game needs
+no key press: write the profile and the Home panel follows.  This module keeps
+that write happening after the launcher window is gone.
+
+It runs as a detached ``--overtone-bridge`` child launched by
+``OvertoneLauncher.launch``:
+
+* every ~0.4 s it snapshots the Mod roots (folder name, ``overtone.mod.toml``,
+  directory mtimes);
+* a settled change rewrites ``[drawn] selected`` from the ``DISABLED_``
+  prefixes (JASM's toggle/delete), which Overtone hot-reloads;
+* a settled *new* Mod without a description is described by the patched
+  Timbre runner in :mod:`timbre_guard` against a hardlinked shadow library,
+  then the generated ``overtone.mod.toml``/``.overtone`` is copied back.
+
+It exits when the game exits, or after a long idle period.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import subprocess
+import sys
+import threading
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import psutil
+
+from . import startup_log
+from .overtone_import import (
+    find_timbre,
+    mark_intake_result,
+    mod_fingerprint,
+    undescribed_mods,
+)
+from .overtone_mods import MOD_TOML, OvertoneModLibrary, iter_mod_roots
+from .timbre_guard import TimbreGuardRunner
+
+_GAME_PROCESSES = ("client-win64-shipping.exe", "wuthering waves.exe")
+_LOCK = threading.Lock()
+_LOG_NAME = "overtone-bridge.log"
+
+
+@dataclass
+class BridgeOptions:
+    library: Path
+    game_pid: int = 0
+    game_root: str = ""
+    state_path: Path | None = None
+    cache_root: Path | None = None
+    timbre_dir: Path | None = None
+    timbre_exe: Path | None = None
+    interval_ms: int = 400
+    intake_timeout: float = 180.0
+    idle_hours: float = 12.0
+    shadow_intake: bool = True
+
+    def interval(self) -> float:
+        return max(0.2, min(2.0, self.interval_ms / 1000.0))
+
+
+@dataclass
+class ChangeReport:
+    added: list[str] = field(default_factory=list)
+    removed: list[str] = field(default_factory=list)
+    changed: list[str] = field(default_factory=list)
+    described: list[str] = field(default_factory=list)
+    queued: list[str] = field(default_factory=list)
+    intake_error: str = ""
+    profile_written: bool = False
+    serial_before: int = 0
+    serial_after: int = 0
+    elapsed_ms: int = 0
+
+    def summary(self) -> str:
+        parts = []
+        if self.added:
+            parts.append(f"+{len(self.added)}")
+        if self.removed:
+            parts.append(f"-{len(self.removed)}")
+        if self.changed:
+            parts.append(f"~{len(self.changed)}")
+        text = " ".join(parts) or "无变化"
+        if self.described:
+            text += f"，导入 {len(self.described)} 个"
+        if self.queued:
+            text += f"，排队导入 {len(self.queued)} 个"
+        if self.intake_error:
+            text += f"，导入失败：{self.intake_error}"
+        if self.profile_written:
+            text += f"，profile {self.serial_before}->{self.serial_after}"
+        return f"热更新 {text}（{self.elapsed_ms} ms）"
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "added": self.added,
+            "removed": self.removed,
+            "changed": self.changed,
+            "described": self.described,
+            "intake_error": self.intake_error,
+            "profile_written": self.profile_written,
+            "serial_before": self.serial_before,
+            "serial_after": self.serial_after,
+            "elapsed_ms": self.elapsed_ms,
+        }
+
+
+# --------------------------------------------------------------------------- log
+def _log(message: str, level: str = "INFO") -> None:
+    try:
+        startup_log.log(f"overtone-bridge: {message}", level)
+    except Exception:
+        pass
+    try:
+        directory = startup_log.log_dir()
+        if directory is None:
+            return
+        target = Path(directory) / _LOG_NAME
+        with _LOCK:
+            with target.open("a", encoding="utf-8", errors="replace") as handle:
+                handle.write(
+                    f"{time.strftime('%Y-%m-%d %H:%M:%S')} {level:<7} {message}\n"
+                )
+    except OSError:
+        pass
+
+
+# --------------------------------------------------------------------------- snapshot
+# (path lower, path, folder name, has overtone.mod.toml, dir mtime, meta mtime)
+SnapshotItem = tuple[str, str, str, bool, int, int]
+
+
+def snapshot(library: OvertoneModLibrary) -> dict[str, SnapshotItem] | None:
+    try:
+        if not library.root.is_dir():
+            return None
+        roots = iter_mod_roots(library.root)
+    except OSError:
+        return None
+    items: dict[str, SnapshotItem] = {}
+    for path in roots:
+        try:
+            mtime = path.stat().st_mtime_ns
+        except OSError:
+            mtime = 0
+        meta = path / ".overtone"
+        try:
+            meta_mtime = meta.stat().st_mtime_ns if meta.is_dir() else 0
+        except OSError:
+            meta_mtime = 0
+        key = str(path).lower()
+        items[key] = (
+            key,
+            str(path),
+            path.name,
+            (path / MOD_TOML).is_file(),
+            mtime,
+            meta_mtime,
+        )
+    return items
+
+
+def diff(
+    previous: dict[str, SnapshotItem] | None, current: dict[str, SnapshotItem]
+) -> tuple[list[str], list[str], list[str]]:
+    if previous is None:
+        return [item[2] for item in current.values()], [], []
+    added = [current[key][2] for key in current.keys() - previous.keys()]
+    removed = [previous[key][2] for key in previous.keys() - current.keys()]
+    changed = [
+        current[key][2]
+        for key in current.keys() & previous.keys()
+        if current[key] != previous[key]
+    ]
+    return sorted(added), sorted(removed), sorted(changed)
+
+
+# --------------------------------------------------------------------------- vault
+def vault_pass(cache_root: Path, library: OvertoneModLibrary) -> int:
+    """Save descriptions and restore the ones JASM wiped while re-extracting."""
+    from .overtone_vault import prune_vault, restore_description, save_description
+
+    restored = 0
+    try:
+        roots = iter_mod_roots(library.root)
+    except OSError:
+        return 0
+    relatives: list[str] = []
+    for path in roots:
+        try:
+            relative = path.relative_to(library.root).as_posix()
+        except ValueError:
+            continue
+        relatives.append(relative)
+        try:
+            if (path / MOD_TOML).is_file():
+                save_description(cache_root, path, relative)
+            elif restore_description(cache_root, path, relative):
+                restored += 1
+                _log(f"描述仓库恢复 {relative}")
+        except OSError as exc:
+            _log(f"描述仓库处理 {relative} 失败: {exc}", "WARNING")
+    if relatives:
+        try:
+            prune_vault(cache_root, relatives)
+        except OSError:
+            pass
+    return restored
+
+
+# --------------------------------------------------------------------------- intake
+def _stage_root(library: OvertoneModLibrary) -> Path:
+    """Staging on the library's volume keeps shadow staging as hardlinks."""
+    try:
+        return library.root.parent / ".wuwa-overtone-stage"
+    except OSError:
+        return Path(os.environ.get("TEMP", ".")) / "wuwa-overtone-stage"
+
+
+def _pending_from_snapshot(
+    library: OvertoneModLibrary,
+    current: dict[str, SnapshotItem],
+    previous: dict[str, SnapshotItem] | None,
+    state_path: Path | None,
+) -> list[Path]:
+    from .overtone_import import load_intake_state
+
+    tried = load_intake_state(state_path)
+    pending: list[Path] = []
+    for key, item in current.items():
+        if item[3]:
+            continue
+        if previous is not None and previous.get(key) == item:
+            continue
+        path = Path(item[1])
+        try:
+            relative = path.relative_to(library.root).as_posix()
+        except ValueError:
+            continue
+        if tried.get(relative) == mod_fingerprint(path):
+            continue
+        pending.append(path)
+    return pending
+
+
+def describe_new_mods(
+    library: OvertoneModLibrary,
+    mods: list[Path],
+    options: BridgeOptions,
+    game_root: str,
+    runner: TimbreGuardRunner | None = None,
+) -> tuple[list[str], str]:
+    """Run Timbre in a shadow library; returns (described, error)."""
+    if not mods:
+        return [], ""
+    exe = find_timbre(
+        str(options.timbre_exe) if options.timbre_exe else None,
+        str(options.timbre_dir) if options.timbre_dir else None,
+    )
+    if exe is None:
+        return [], "找不到 timbre.exe（payload\\timbre 或设置里的路径）"
+    appdata = Path(os.environ.get("APPDATA", "")) / "Overtone"
+    try:
+        from .overtone_shadow import shadow_intake
+
+        report = shadow_intake(
+            None,
+            mods,
+            exe,
+            _stage_root(library),
+            Path(game_root) if game_root else library.root,
+            overtone_appdata=appdata if appdata.is_dir() else None,
+            timeout=options.intake_timeout,
+            runner=runner,
+        )
+    except Exception as exc:  # a failed import must never stop the bridge
+        return [], f"{type(exc).__name__}: {exc}"
+    if report.error:
+        _log(f"影子导入失败: {report.error}", "WARNING")
+    return report.described, report.error
+
+
+class IntakeWorker:
+    """Describe new Mods off the watch loop so toggles stay responsive."""
+
+    def __init__(
+        self,
+        library: OvertoneModLibrary,
+        options: BridgeOptions,
+        state_path: Path | None,
+        game_root: str,
+    ) -> None:
+        self.library = library
+        self.options = options
+        self.state_path = state_path
+        self.game_root = game_root
+        self._lock = threading.Lock()
+        self._batch: list[Path] = []
+        self._queued: set[str] = set()
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._runner: TimbreGuardRunner | None = None
+        self._dirty = False
+
+    def submit(self, paths: list[Path]) -> None:
+        with self._lock:
+            for path in paths:
+                key = str(path).lower()
+                if key in self._queued:
+                    continue
+                self._queued.add(key)
+                self._batch.append(path)
+            if not self._batch:
+                return
+            if self._thread is None or not self._thread.is_alive():
+                self._thread = threading.Thread(
+                    target=self._run, name="overtone-intake", daemon=True
+                )
+                self._thread.start()
+
+    def consume_dirty(self) -> bool:
+        with self._lock:
+            dirty, self._dirty = self._dirty, False
+            return dirty
+
+    def stop(self) -> None:
+        self._stop.set()
+        runner = self._runner
+        if runner is not None:
+            try:
+                runner.cancel()
+            except Exception:
+                pass
+        thread = self._thread
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=3.0)
+
+    def _run(self) -> None:
+        while not self._stop.is_set():
+            with self._lock:
+                batch, self._batch = self._batch, []
+            if not batch:
+                return
+            _log("后台导入开始: " + ", ".join(path.name for path in batch[:8]))
+            exe = find_timbre(
+                str(self.options.timbre_exe) if self.options.timbre_exe else None,
+                str(self.options.timbre_dir) if self.options.timbre_dir else None,
+            )
+            if exe is None:
+                _log("后台导入跳过：找不到 timbre.exe", "WARNING")
+                continue
+            runner = TimbreGuardRunner(exe)
+            self._runner = runner
+            try:
+                described, error = describe_new_mods(
+                    self.library,
+                    batch,
+                    self.options,
+                    self.game_root,
+                    runner=runner,
+                )
+            except Exception as exc:
+                described, error = [], f"{type(exc).__name__}: {exc}"
+            finally:
+                self._runner = None
+            if error:
+                # A transient failure (network, patch miss) must not be
+                # remembered as "Timbre cannot describe this Mod".
+                _log(f"后台导入失败: {error}", "WARNING")
+            else:
+                try:
+                    mark_intake_result(
+                        self.library.root,
+                        self.state_path,
+                        undescribed_mods(self.library.root),
+                    )
+                except Exception as exc:
+                    _log(f"记录导入状态失败: {exc}", "WARNING")
+                _log(
+                    "后台导入完成: "
+                    + (", ".join(Path(path).name for path in described[:8]) or "无新增描述")
+                )
+            with self._lock:
+                for path in batch:
+                    self._queued.discard(str(path).lower())
+                self._dirty = True
+
+
+# --------------------------------------------------------------------------- lifecycle
+def bridge_mutex_name(library: Path) -> str:
+    # Local\, not Global\: a standard user may not create a Global object, and
+    # the bridge and the game share one session anyway.
+    digest = hashlib.sha256(str(library).lower().encode("utf-8")).hexdigest()[:16]
+    return f"Local\\WuWaOvertoneBridge.{digest}"
+
+
+def _game_running(game_pid: int) -> bool:
+    if game_pid:
+        # The launcher passes the client's pid; checking it alone is cheap and
+        # avoids walking every process several times a second.
+        try:
+            process = psutil.Process(game_pid)
+            if not process.is_running():
+                return False
+            return process.status() != psutil.STATUS_ZOMBIE
+        except (psutil.Error, OSError):
+            return False
+    try:
+        for process in psutil.process_iter(["name"]):
+            try:
+                if (process.info.get("name") or "").lower() in _GAME_PROCESSES:
+                    return True
+            except (psutil.Error, OSError):
+                continue
+    except (psutil.Error, OSError):
+        pass
+    return False
+
+
+def _wait_stable(
+    library: OvertoneModLibrary,
+    current: dict[str, SnapshotItem],
+    interval: float,
+    settle: float = 0.8,
+    timeout: float = 5.0,
+) -> dict[str, SnapshotItem]:
+    """Wait until the tree has not moved for *settle* seconds.
+
+    JASM extracts an archive before it appears as a Mod root, but a slow copy
+    can still be running when the first snapshot lands; describing a half
+    copied Mod would vault a wrong description.  Toggles are two renames in
+    quick succession and settle into one profile write here too.
+    """
+    deadline = time.monotonic() + timeout
+    last = current
+    stable_since = time.monotonic()
+    settle = max(0.2, float(settle))
+    while time.monotonic() < deadline:
+        time.sleep(interval)
+        latest = snapshot(library)
+        now = time.monotonic()
+        if latest is None:
+            return last
+        if latest == last:
+            if now - stable_since >= settle:
+                return latest
+            continue
+        last = latest
+        stable_since = now
+    return last
+
+
+def run_bridge(options: BridgeOptions) -> int:
+    from .win32 import SingleInstance
+
+    library = OvertoneModLibrary(options.library)
+    _log(
+        f"启动 library={library.root} pid={options.game_pid} "
+        f"interval={options.interval():.2f}s"
+    )
+    mutex = bridge_mutex_name(library.root)
+    instance = SingleInstance(mutex)
+    if instance.already_running:
+        # A crashed game's bridge needs a moment to notice the exit; give it
+        # one rather than leaving the fresh session without a bridge.
+        instance.close()
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline:
+            time.sleep(0.5)
+            instance = SingleInstance(mutex)
+            if not instance.already_running:
+                break
+            instance.close()
+        else:
+            _log("同一库已有桥接进程，退出")
+            return 0
+
+    interval = options.interval()
+    state_path = options.state_path
+    if state_path is None:
+        state_path = _stage_root(library) / "overtone-intake.json"
+    vault_root = options.cache_root or (_stage_root(library) / "vault")
+    try:
+        vault_root.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        vault_root = Path(os.environ.get("TEMP", ".")) / "wuwa-overtone-vault"
+
+    # Wait for the game if the bridge was started a moment before it appeared.
+    deadline = time.monotonic() + 120.0
+    while not _game_running(options.game_pid):
+        if time.monotonic() >= deadline:
+            _log("120 秒内没有检测到游戏进程，退出", "WARNING")
+            instance.close()
+            return 0
+        time.sleep(0.5)
+    _log("游戏进程已在运行")
+
+    # Treat the first snapshot as a change: Mods already installed when the
+    # bridge starts still need their profile sync (and a description if the
+    # launch-time intake could not finish).
+    previous = None
+    last_activity = time.monotonic()
+    idle_seconds = max(900.0, options.idle_hours * 3600.0)
+    ticks = 0
+    worker = (
+        IntakeWorker(library, options, state_path, options.game_root)
+        if options.shadow_intake
+        else None
+    )
+    try:
+        while True:
+            if not _game_running(options.game_pid):
+                _log("游戏已退出，做最后一次同步")
+                _process(
+                    library,
+                    snapshot(library),
+                    previous,
+                    options,
+                    state_path,
+                    vault_root,
+                    options.game_root,
+                    allow_intake=False,
+                )
+                return 0
+            time.sleep(interval)
+            ticks += 1
+            current = snapshot(library)
+            dirty = bool(worker and worker.consume_dirty())
+            if current is None:
+                continue
+            if previous is not None and current == previous and not dirty:
+                if ticks % 10 == 1:
+                    try:
+                        vault_pass(vault_root, library)
+                    except Exception as exc:
+                        _log(f"描述仓库检查失败: {exc}", "WARNING")
+                if time.monotonic() - last_activity > idle_seconds:
+                    _log("长时间无变更，桥接退出")
+                    return 0
+                continue
+            stable = _wait_stable(library, current, interval)
+            if stable == previous and not dirty:
+                continue
+            _process(
+                library,
+                stable,
+                previous,
+                options,
+                state_path,
+                vault_root,
+                options.game_root,
+                worker=worker,
+            )
+            # Do NOT absorb the post-process snapshot here: the user may have
+            # renamed another Mod while this change was being written, and
+            # swallowing that state would delay it until some later event.
+            # Intake writes cost one extra idempotent tick instead.
+            previous = stable
+            last_activity = time.monotonic()
+    finally:
+        if worker is not None:
+            worker.stop()
+        instance.close()
+        _log("桥接结束")
+
+
+def _process(
+    library: OvertoneModLibrary,
+    current: dict[str, SnapshotItem] | None,
+    previous: dict[str, SnapshotItem] | None,
+    options: BridgeOptions,
+    state_path: Path | None,
+    vault_root: Path,
+    game_root: str,
+    worker: IntakeWorker | None = None,
+    allow_intake: bool = True,
+) -> ChangeReport:
+    started = time.monotonic()
+    report = ChangeReport()
+    if current is None:
+        return report
+    added, removed, changed = diff(previous, current)
+    report.added, report.removed, report.changed = added, removed, changed
+    _log(f"检测到变化 +{len(added)} -{len(removed)} ~{len(changed)}")
+
+    try:
+        vault_pass(vault_root, library)
+    except Exception as exc:
+        _log(f"描述仓库处理失败: {exc}", "WARNING")
+
+    if options.shadow_intake and allow_intake:
+        pending = _pending_from_snapshot(library, current, previous, state_path)
+        if pending:
+            _log(
+                "新增/变化的未描述 Mod: " + ", ".join(path.name for path in pending[:8])
+            )
+            if worker is not None:
+                # Timbre can take many seconds; keep this loop free so a
+                # toggle during the import still lands within two seconds.
+                worker.submit(pending)
+                report.queued = [path.name for path in pending]
+            else:
+                described, error = describe_new_mods(
+                    library, pending, options, game_root
+                )
+                report.described = described
+                report.intake_error = error
+                if described:
+                    _log("影子导入写回: " + ", ".join(Path(p).name for p in described[:8]))
+                if not error:
+                    try:
+                        mark_intake_result(
+                            library.root, state_path, undescribed_mods(library.root)
+                        )
+                    except Exception as exc:
+                        _log(f"记录导入状态失败: {exc}", "WARNING")
+
+    try:
+        sync = library.sync_from_prefix()
+        report.profile_written = sync.written
+        report.serial_before = sync.serial_before
+        report.serial_after = sync.serial_after
+    except Exception as exc:
+        _log(f"profile 同步失败: {exc}", "WARNING")
+        report.intake_error = report.intake_error or str(exc)
+
+    report.elapsed_ms = int((time.monotonic() - started) * 1000)
+    _log(report.summary())
+    return report
+
+
+# --------------------------------------------------------------------------- spawn
+def _self_command() -> list[str]:
+    executable = str(sys.executable)
+    compiled = bool(
+        globals().get("__compiled__")
+        or getattr(sys, "frozen", False)
+        or getattr(sys, "_nuitka_binary_dir", None)
+        or hasattr(sys, "compiled")
+    )
+    if compiled:
+        return [executable]
+    root = Path(__file__).resolve().parents[2]
+    return [executable, str(root / "run.py")]
+
+
+def bridge_command(
+    library: Path,
+    game_pid: int,
+    game_root: str,
+    state_path: Path | None,
+    cache_root: Path | None,
+    timbre_dir: Path | None,
+    interval_ms: int,
+    intake_timeout: float,
+    idle_hours: float,
+) -> list[str]:
+    command = _self_command() + [
+        "--overtone-bridge",
+        "--bridge-library",
+        str(library),
+        "--bridge-game-pid",
+        str(game_pid),
+        "--bridge-game-root",
+        game_root,
+        "--bridge-interval-ms",
+        str(interval_ms),
+        "--bridge-intake-timeout",
+        str(intake_timeout),
+        "--bridge-idle-hours",
+        str(idle_hours),
+    ]
+    if state_path is not None:
+        command += ["--bridge-state", str(state_path)]
+    if cache_root is not None:
+        command += ["--bridge-cache", str(cache_root)]
+    if timbre_dir is not None:
+        command += ["--bridge-timbre", str(timbre_dir)]
+    return command
+
+
+def spawn_bridge(
+    library: Path,
+    game_pid: int,
+    game_root: str,
+    state_path: Path | None = None,
+    cache_root: Path | None = None,
+    timbre_dir: Path | None = None,
+    interval_ms: int = 400,
+    intake_timeout: float = 180.0,
+    idle_hours: float = 12.0,
+) -> int | None:
+    """Start the detached bridge; returns its PID or ``None``."""
+    command = bridge_command(
+        library,
+        game_pid,
+        game_root,
+        state_path,
+        cache_root,
+        timbre_dir,
+        interval_ms,
+        intake_timeout,
+        idle_hours,
+    )
+    flags = 0
+    for name in ("DETACHED_PROCESS", "CREATE_NEW_PROCESS_GROUP", "CREATE_NO_WINDOW"):
+        flags |= int(getattr(subprocess, name, 0))
+    try:
+        process = subprocess.Popen(
+            command,
+            cwd=str(Path(command[0]).parent),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            close_fds=True,
+            creationflags=flags,
+        )
+    except OSError as exc:
+        _log(f"启动桥接进程失败: {exc}", "WARNING")
+        return None
+    _log(f"桥接进程已启动 pid={process.pid}")
+    return process.pid
