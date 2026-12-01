@@ -210,11 +210,13 @@ overtone_bridge（隐藏子命令）
 
 ### 4.6 启动器侧改动
 
-- `OvertoneLauncher.launch()` 在确认 `client-win64-shipping.exe` 已启动（拿到 pid）后调用 `spawn_overtone_bridge()`：
+- **界面一打开就拉起桥接**（`Application.ensure_overtone_bridge`，`window.after(900)`），不再等 `launch()`：
   - 冻结版：`[sys.executable, "--overtone-bridge", ...]`；
   - 源码版：`[sys.executable, run.py, "--overtone-bridge", ...]`；
   - `CREATE_NO_WINDOW | DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP`，不接管 stdout。
-- 原有 GUI 内 `OvertoneModWatcher` 保留，但只在桥接进程未能启动时作为降级路径；两者同时存在时由单实例锁保证只有一个在写 profile（或 GUI 在 Overtone 模式下不再启动该 watcher）。
+- 桥接启动时 `game_pid=0`，用 Toolhelp 快照按名字找 `Client-Win64-Shipping.exe` / `Wuthering Waves.exe`，找到后锁住 pid；最长等 12 小时。这样游戏无论是本启动器、官方启动器还是 JASM 启动的都能接上。
+- `OvertoneLauncher.launch()` 仍会调用一次，但先检查 `bridge_is_running()`，已在运行就跳过。
+- GUI 内 `OvertoneModWatcher` 在 Overtone 模式停用（桥接独占 profile）。
 - 启动前的一次性 `sync_overtone_mods()` 与 Timbre 自动导入保留（用于「游戏未运行」时的快速路径）。
 
 ### 4.7 配置与命令行

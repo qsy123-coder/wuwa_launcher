@@ -773,8 +773,11 @@ class OvertoneLauncher:
             startup_log.log("overtone: 热更新桥接跳过（没有库目录）", "WARNING")
             return None
         try:
-            from .overtone_bridge import spawn_bridge
+            from .overtone_bridge import bridge_is_running, spawn_bridge
 
+            if bridge_is_running(Path(library)):
+                startup_log.log("overtone: 热更新桥接已在运行，跳过重复启动")
+                return None
             bridge_pid = spawn_bridge(
                 Path(library),
                 int(pid or 0),

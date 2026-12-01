@@ -474,6 +474,69 @@ class Application:
                     startup_log.log(f"app: 描述仓库清理 {pruned} 个已删除 Mod")
         return restored
 
+    def ensure_overtone_bridge(self) -> None:
+        """Start the detached hot-reload bridge as soon as the UI opens.
+
+        The bridge waits for the game and latches its pid, so it also covers a
+        game started through Kuro's official launcher, not only a launch from
+        this window.  That is what makes "add a Mod, no restart" work for the
+        whole session instead of only the session this launcher started.
+        """
+        if getattr(self.config, "mode", "") != "overtone":
+            return
+        if not bool(getattr(self.config, "overtone_bridge", True)):
+            return
+        if not self.overtone_deployed():
+            return
+        try:
+            from .core.overtone_bridge import bridge_is_running, spawn_bridge
+            from .core.overtone_import import jasm_mods_dir
+            from .core.overtone_mods import iter_mod_roots
+
+            candidate = jasm_mods_dir()
+            if candidate is not None and not iter_mod_roots(candidate):
+                candidate = None
+            wwmi_mods = (
+                Path(self.config.wwmi_dir) / "Mods"
+                if self.config.wwmi_dir
+                else None
+            )
+            library = candidate or wwmi_mods
+            if library is None:
+                configured = getattr(self.config, "overtone_library", "") or ""
+                library = Path(configured) if configured else None
+            if library is None or not Path(library).is_dir():
+                startup_log.log("app: 热更新桥接跳过（没有库目录）", "WARNING")
+                return
+            if bridge_is_running(Path(library)):
+                startup_log.log("app: 热更新桥接已在运行")
+                return
+            pid = spawn_bridge(
+                Path(library),
+                0,
+                str(self.config.game_root),
+                state_path=Path(self.paths.base) / "overtone-intake.json",
+                cache_root=self.paths.cache,
+                timbre_dir=self.timbre_bundle,
+                interval_ms=int(
+                    getattr(self.config, "overtone_bridge_interval_ms", 400) or 400
+                ),
+                intake_timeout=float(
+                    getattr(self.config, "overtone_intake_timeout_s", 180) or 180
+                ),
+                idle_hours=float(
+                    getattr(self.config, "overtone_bridge_idle_hours", 12.0) or 12.0
+                ),
+            )
+            if pid:
+                startup_log.log(
+                    f"app: 热更新桥接已启动 pid={pid} library={library}"
+                )
+            else:
+                startup_log.log("app: 热更新桥接启动失败", "WARNING")
+        except Exception as exc:
+            startup_log.log(f"app: 热更新桥接启动异常: {exc}", "WARNING")
+
     def live_overtone_intake(self, library) -> None:
         """Describe Mods installed while the launcher is open.
 
@@ -657,6 +720,7 @@ class Application:
         # DX11 mode.
         window.after(600, self.enable_key_menu_if_overtone)
         window.after(700, self.sync_overtone_library_on_start)
+        window.after(900, self.ensure_overtone_bridge)
 
         # JASM's desktop overlay only renames mod folders; Overtone reloads its
         # profile on F10.  Watch the library while the launcher window is open

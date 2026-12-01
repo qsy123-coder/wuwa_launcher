@@ -21,12 +21,14 @@ It exits when the game exits, or after a long idle period.
 
 from __future__ import annotations
 
+import ctypes
 import hashlib
 import os
 import subprocess
 import sys
 import threading
 import time
+from ctypes import wintypes
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -400,27 +402,99 @@ def bridge_mutex_name(library: Path) -> str:
     return f"Local\\WuWaOvertoneBridge.{digest}"
 
 
-def _game_running(game_pid: int) -> bool:
-    if game_pid:
-        # The launcher passes the client's pid; checking it alone is cheap and
-        # avoids walking every process several times a second.
-        try:
-            process = psutil.Process(game_pid)
-            if not process.is_running():
-                return False
-            return process.status() != psutil.STATUS_ZOMBIE
-        except (psutil.Error, OSError):
-            return False
+def bridge_is_running(library: Path) -> bool:
+    from .win32 import SingleInstance
+
+    instance = SingleInstance(bridge_mutex_name(library))
+    running = instance.already_running
+    instance.close()
+    return running
+
+
+class _PROCESSENTRY32W(ctypes.Structure):
+    _fields_ = [
+        ("dwSize", wintypes.DWORD),
+        ("cntUsage", wintypes.DWORD),
+        ("th32ProcessID", wintypes.DWORD),
+        ("th32DefaultHeapID", ctypes.c_size_t),
+        ("th32ModuleID", wintypes.DWORD),
+        ("cntThreads", wintypes.DWORD),
+        ("th32ParentProcessID", wintypes.DWORD),
+        ("pcPriClassBase", ctypes.c_long),
+        ("dwFlags", wintypes.DWORD),
+        ("szExeFile", ctypes.c_wchar * 260),
+    ]
+
+
+def _toolhelp_processes() -> dict[int, str]:
+    """pid -> executable name without opening the target.
+
+    The bridge may run unelevated while the game runs elevated; opening the
+    game to read its name then fails with access denied, but Toolhelp's
+    process snapshot carries the name without any handle to the process.
+    """
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    k32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    k32.Process32FirstW.argtypes = [
+        wintypes.HANDLE, ctypes.POINTER(_PROCESSENTRY32W)
+    ]
+    k32.Process32NextW.argtypes = [
+        wintypes.HANDLE, ctypes.POINTER(_PROCESSENTRY32W)
+    ]
+    snapshot = k32.CreateToolhelp32Snapshot(0x2, 0)  # TH32CS_SNAPPROCESS
+    if snapshot == wintypes.HANDLE(-1).value:
+        return {}
+    entry = _PROCESSENTRY32W()
+    entry.dwSize = ctypes.sizeof(entry)
+    found: dict[int, str] = {}
     try:
-        for process in psutil.process_iter(["name"]):
+        ok = k32.Process32FirstW(snapshot, ctypes.byref(entry))
+        while ok:
+            found[int(entry.th32ProcessID)] = entry.szExeFile
+            ok = k32.Process32NextW(snapshot, ctypes.byref(entry))
+    finally:
+        k32.CloseHandle(snapshot)
+    return found
+
+
+def _find_game_pid() -> int:
+    """The running client's pid, or 0.  Prefers the client over the wrapper."""
+    processes = _toolhelp_processes()
+    by_name: dict[str, int] = {}
+    for pid, name in processes.items():
+        by_name.setdefault(name.lower(), pid)
+    client = by_name.get(_GAME_PROCESSES[0])
+    if client:
+        return client
+    wrapper = by_name.get(_GAME_PROCESSES[1])
+    if wrapper:
+        return wrapper
+    # Fallback for exotic cases where Toolhelp is filtered.
+    try:
+        for process in psutil.process_iter(["name", "pid"]):
             try:
                 if (process.info.get("name") or "").lower() in _GAME_PROCESSES:
-                    return True
-            except (psutil.Error, OSError):
+                    return int(process.info.get("pid") or 0)
+            except (psutil.Error, OSError, TypeError, ValueError):
                 continue
     except (psutil.Error, OSError):
         pass
-    return False
+    return 0
+
+
+def _game_running(game_pid: int) -> bool:
+    if game_pid:
+        try:
+            if game_pid in _toolhelp_processes():
+                return True
+        except OSError:
+            pass
+        try:
+            return bool(psutil.pid_exists(game_pid))
+        except (psutil.Error, OSError):
+            return False
+    return bool(_find_game_pid())
 
 
 def _wait_stable(
@@ -491,15 +565,24 @@ def run_bridge(options: BridgeOptions) -> int:
     except OSError:
         vault_root = Path(os.environ.get("TEMP", ".")) / "wuwa-overtone-vault"
 
-    # Wait for the game if the bridge was started a moment before it appeared.
-    deadline = time.monotonic() + 120.0
-    while not _game_running(options.game_pid):
-        if time.monotonic() >= deadline:
-            _log("120 秒内没有检测到游戏进程，退出", "WARNING")
+    # A bridge started with the launcher (not with the game) waits for the
+    # game to appear.  Latch the pid once found so the watch loop is cheap and
+    # a game started by any route is covered.
+    game_pid = int(options.game_pid or 0)
+    wait_deadline = time.monotonic() + max(3600.0, options.idle_hours * 3600.0)
+    while True:
+        if game_pid and _game_running(game_pid):
+            break
+        found = _find_game_pid()
+        if found:
+            game_pid = found
+            break
+        if time.monotonic() >= wait_deadline:
+            _log("长时间没有检测到游戏进程，桥接退出", "WARNING")
             instance.close()
             return 0
-        time.sleep(0.5)
-    _log("游戏进程已在运行")
+        time.sleep(2.0)
+    _log(f"游戏进程已在运行 pid={game_pid}")
 
     # Treat the first snapshot as a change: Mods already installed when the
     # bridge starts still need their profile sync (and a description if the
@@ -515,7 +598,7 @@ def run_bridge(options: BridgeOptions) -> int:
     )
     try:
         while True:
-            if not _game_running(options.game_pid):
+            if not _game_running(game_pid):
                 _log("游戏已退出，做最后一次同步")
                 _process(
                     library,

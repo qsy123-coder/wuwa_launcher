@@ -6,6 +6,8 @@ from pathlib import Path
 
 from wuwa_dx12_launcher.core.overtone_bridge import (
     BridgeOptions,
+    _find_game_pid,
+    _toolhelp_processes,
     diff,
     snapshot,
     vault_pass,
@@ -82,6 +84,21 @@ class VaultTests(unittest.TestCase):
             restored = vault_pass(cache, library)
             self.assertEqual(restored, 1)
             self.assertTrue((mod / "overtone.mod.toml").is_file())
+
+
+class AttachTests(unittest.TestCase):
+    def test_toolhelp_lists_this_process(self) -> None:
+        import os
+
+        processes = _toolhelp_processes()
+        self.assertGreater(len(processes), 10)
+        self.assertIn(os.getpid(), processes)
+
+    def test_find_game_pid_is_zero_without_the_game(self) -> None:
+        pid = _find_game_pid()
+        if pid:
+            self.skipTest("a real game is running")
+        self.assertEqual(pid, 0)
 
 
 class OptionsTests(unittest.TestCase):
