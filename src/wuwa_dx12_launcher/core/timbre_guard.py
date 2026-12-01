@@ -56,6 +56,42 @@ _GAME_LINES = (
 )
 # mov eax, 4 ; ret   -- EAI_FAIL for getaddrinfo, an invalid Toolhelp handle
 _STUB = b"\xB8\x04\x00\x00\x00\xC3"
+# Timbre 26.1114.0 process-scan helper: returns whether a process matches the
+# current predicate.  Forcing it false is what actually lets intake run while
+# the game is up; the embedded profile names alone do not.
+_SCAN_RESULT_RVA = 0xB72A4E
+_SCAN_RESULT_EXPECTED = bytes([0x44, 0x89, 0xE8])  # mov eax, r13d
+_SCAN_RESULT_PATCH = bytes([0x31, 0xC0, 0x90])     # xor eax, eax ; nop
+_SCAN_ENTRY_RVA = 0xB728CD
+_SCAN_ENTRY_EXPECTED = bytes([0x55, 0x41, 0x57, 0x41])
+
+# Frida hook used while the game runs: the native runtime's process-scan
+# helper (timbre.exe+0xB728CD) must report "no match", and DNS must fail fast
+# so the release/roster check cannot stall the intake.  The game window is
+# minimized around the run (see game_window).
+_FRIDA_JS = r"""
+(function () {
+  var scan = false;
+  try {
+    var m = Process.getModuleByName('timbre.exe');
+    var p = new Uint8Array(m.base.add(0xB728CD).readByteArray(4));
+    if (p[0] === 0x55 && p[1] === 0x41 && p[2] === 0x57) {
+      Interceptor.attach(m.base.add(0xB728CD), {
+        onLeave: function (rv) { rv.replace(0); }
+      });
+      scan = true;
+    }
+  } catch (e) {}
+  try {
+    var ga = Process.getModuleByName('ws2_32.dll').getExportByName('getaddrinfo');
+    if (ga) {
+      Interceptor.replace(ga, new NativeCallback(function () { return 4; },
+        'int', ['pointer', 'pointer', 'pointer', 'pointer']));
+    }
+  } catch (e) {}
+  send({ ready: true, scan: scan });
+})();
+"""
 
 
 class STARTUPINFOW(ctypes.Structure):
@@ -111,6 +147,7 @@ class GuardReport:
     dns_slot: int = 0
     dns_patches: int = 0
     extra_stubs: list[tuple[int, int]] = field(default_factory=list)
+    scan_patched: bool = False
     log: str = ""
     waited_ms: int = 0
 
@@ -357,6 +394,31 @@ def _hide_windows_for(
         time.sleep(0.2)
 
 
+def _frida_module():
+    try:
+        import frida  # noqa: F401
+
+        return frida
+    except Exception:
+        return None
+
+
+def _has_scan_helper(exe: Path) -> bool:
+    """True when the file carries Timbre's process-scan helper prologue."""
+    try:
+        data = exe.read_bytes()
+        _pe, sections = _sections(data)
+        offset = _rva_to_offset(_SCAN_ENTRY_RVA, sections)
+        if offset is None:
+            return False
+        return (
+            data[offset : offset + len(_SCAN_ENTRY_EXPECTED)]
+            == _SCAN_ENTRY_EXPECTED
+        )
+    except (OSError, ValueError, struct.error, IndexError):
+        return False
+
+
 # --------------------------------------------------------------------------- runner
 class TimbreGuardRunner:
     """``shadow_intake`` runner that starts Timbre with its game names hidden."""
@@ -368,8 +430,10 @@ class TimbreGuardRunner:
         hide_windows: bool = True,
         extra_stubs: dict[tuple[str, str], int] | None = None,
         visible: bool = False,
+        game_pid: int = 0,
     ) -> None:
         self.exe = Path(exe)
+        self.game_pid = int(game_pid or 0)
         self.hide_windows = hide_windows
         # Experimental: show the Tauri window (WebView2 may not initialise its
         # frontend while it is created hidden under a running game).
@@ -408,9 +472,17 @@ class TimbreGuardRunner:
             report.reason = "仅支持 Windows"
             return False, report.reason
 
+        # Preferred path: Frida spawns Timbre, forces the native runtime's
+        # process-scan helper to report "no match", and fails DNS fast.  The
+        # in-memory instruction patch is kept only as a fallback for builds
+        # without Frida; it is not equivalent and can exit early.
+        if _frida_module() is not None and _has_scan_helper(self.exe):
+            return self._run_frida(env, timeout, report)
+
         patches = game_string_patches(self.exe)
         labels = {patch.label for patch in patches}
-        if {"start", "client"} - labels:
+        string_ready = not ({"start", "client"} - labels)
+        if not _has_scan_helper(self.exe) and not string_ready:
             report.reason = (
                 "timbre_profile_missing：嵌入式 wuwa 配置里找不到 "
                 + ", ".join(sorted({"start", "client"} - labels))
@@ -467,7 +539,41 @@ class TimbreGuardRunner:
             handle = _open_process(k32, info.dwProcessId)
             base = _peb_image_base(k32, handle)
             report.image_base = base
-            for patch in patches:
+            # The embedded profile names alone do not stop the game check:
+            # the process-scan helper still matches the live game.  Replace
+            # its entry with `xor eax, eax ; ret` so every caller sees "no
+            # matching process".  Fall back to the name patches only when the
+            # helper's prologue does not match this Timbre build.
+            scan_ok = False
+            scan_address = base + _SCAN_RESULT_RVA
+            probe = ctypes.create_string_buffer(len(_SCAN_RESULT_EXPECTED))
+            got_probe = ctypes.c_size_t()
+            if k32.ReadProcessMemory(
+                handle,
+                ctypes.c_void_p(scan_address),
+                probe,
+                len(_SCAN_RESULT_EXPECTED),
+                ctypes.byref(got_probe),
+            ) and probe.raw[: len(_SCAN_RESULT_EXPECTED)] == _SCAN_RESULT_EXPECTED:
+                _writable_page(k32, handle, scan_address)
+                if k32.WriteProcessMemory(
+                    handle,
+                    ctypes.c_void_p(scan_address),
+                    _SCAN_RESULT_PATCH,
+                    len(_SCAN_RESULT_PATCH),
+                    ctypes.byref(got_probe),
+                ):
+                    report.scan_patched = True
+                    scan_ok = True
+            startup_log.log(
+                f"timbre-guard: scan_patch={scan_ok} rva={_SCAN_RESULT_RVA:#x}"
+            )
+            if not scan_ok and not string_ready:
+                raise OSError(
+                    "timbre_profile_missing：嵌入式 wuwa 配置里找不到 "
+                    + ", ".join(sorted({"start", "client"} - labels))
+                )
+            for patch in ([] if scan_ok else patches):
                 address = base + patch.rva
                 current = ctypes.create_string_buffer(len(patch.expected))
                 got = ctypes.c_size_t()
@@ -631,6 +737,95 @@ class TimbreGuardRunner:
         k32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
         k32.CloseHandle.restype = wintypes.BOOL
         k32.CloseHandle.argtypes = [wintypes.HANDLE]
+
+    def _run_frida(self, env, timeout, report):
+        frida = _frida_module()
+        if frida is None:
+            report.reason = "Frida 不可用"
+            return False, report.reason
+        from .game_window import minimize_game_window, restore_game_window
+
+        hwnd = None
+        if self.game_pid:
+            hwnd = minimize_game_window(self.game_pid)
+            startup_log.log(
+                f"timbre-guard: 游戏窗口最小化 pid={self.game_pid} hwnd={hwnd}"
+            )
+        device = frida.get_local_device()
+        pid = 0
+        session = None
+        started = time.monotonic()
+        try:
+            pid = device.spawn(
+                [str(self.exe)],
+                cwd=str(self.exe.parent),
+                envp=env,
+            )
+            report.pid = pid
+            session = device.attach(pid)
+            script = session.create_script(_FRIDA_JS)
+            script.on("message", lambda message, data: None)
+            script.load()
+            device.resume(pid)
+            ok, text = self._wait_frida(pid, env, timeout)
+            report.ok = ok
+            report.log = text[-4000:]
+            report.waited_ms = int((time.monotonic() - started) * 1000)
+            if not ok and not report.reason:
+                last = text.strip().splitlines()[-1] if text.strip() else "无输出"
+                report.reason = f"Timbre 没有完成导入（{report.waited_ms} ms）：{last}"
+            startup_log.log(f"timbre-guard: Frida {report.summary()} pid={pid}")
+            return ok, text
+        except Exception as exc:
+            report.reason = f"Frida 失败：{type(exc).__name__}: {exc}"
+            startup_log.log(f"timbre-guard: {report.reason}", "WARNING")
+            return False, report.reason
+        finally:
+            if session is not None:
+                try:
+                    session.detach()
+                except Exception:
+                    pass
+            if pid:
+                try:
+                    device.kill(pid)
+                except Exception:
+                    pass
+            restore_game_window(hwnd)
+
+    def _wait_frida(self, pid: int, env: dict[str, str], timeout: float):
+        import psutil
+
+        log = Path(env.get("LOCALAPPDATA", "")) / "Overtone" / "timbre.log"
+        started = time.monotonic()
+        text = ""
+        saw_intake = False
+        while time.monotonic() - started < timeout:
+            if self._cancel.is_set():
+                return False, text
+            time.sleep(0.3)
+            try:
+                if log.is_file():
+                    text = log.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                pass
+            if "intake" in text:
+                saw_intake = True
+            if "the game is running" in text:
+                return False, text
+            if saw_intake and _INTAKE_DONE.search(text):
+                return True, text
+            try:
+                if not psutil.pid_exists(pid):
+                    time.sleep(0.5)
+                    try:
+                        text = log.read_text(encoding="utf-8", errors="replace")
+                    except OSError:
+                        pass
+                    return bool(_INTAKE_DONE.search(text)), text
+            except Exception:
+                pass
+        return bool(saw_intake and _INTAKE_DONE.search(text)), text
 
     def _wait(
         self,

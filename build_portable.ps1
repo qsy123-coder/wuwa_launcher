@@ -50,6 +50,7 @@ python -m nuitka `
     --include-package=darkdetect `
     --include-package=PIL `
     --include-package=psutil `
+    --include-package=frida `
     --include-package=cryptography `
     --include-package=wuwa_dx12_launcher `
     --output-dir=$buildDir `

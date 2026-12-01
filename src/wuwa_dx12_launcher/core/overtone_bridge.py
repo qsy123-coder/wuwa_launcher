@@ -361,7 +361,7 @@ class IntakeWorker:
             if exe is None:
                 _log("后台导入跳过：找不到 timbre.exe", "WARNING")
                 continue
-            runner = TimbreGuardRunner(exe)
+            runner = TimbreGuardRunner(exe, game_pid=self.options.game_pid)
             self._runner = runner
             try:
                 described, error = describe_new_mods(
@@ -586,6 +586,9 @@ def run_bridge(options: BridgeOptions) -> int:
             instance.close()
             return 0
         time.sleep(2.0)
+    # The intake worker minimizes this process's window and runs Frida
+    # against Timbre, so it needs the pid that was actually latched.
+    options.game_pid = game_pid
     _log(f"游戏进程已在运行 pid={game_pid}")
 
     # Treat the first snapshot as a change: Mods already installed when the
