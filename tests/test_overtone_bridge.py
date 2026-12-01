@@ -86,6 +86,31 @@ class VaultTests(unittest.TestCase):
             self.assertTrue((mod / "overtone.mod.toml").is_file())
 
 
+class SelfCommandTests(unittest.TestCase):
+    def test_frozen_exe_is_used_without_run_py(self) -> None:
+        import sys
+        from unittest import mock
+
+        from wuwa_dx12_launcher.core.overtone_bridge import _self_command
+
+        fake = r"C:\dist\WuWaLauncher\WuWaLauncher-Standard.exe"
+        with mock.patch.object(sys, "executable", fake):
+            command = _self_command()
+        self.assertEqual(command, [fake])
+
+    def test_source_python_keeps_run_py(self) -> None:
+        import sys
+        from unittest import mock
+
+        from wuwa_dx12_launcher.core.overtone_bridge import _self_command
+
+        with mock.patch.object(sys, "executable", r"C:\Python312\python.exe"):
+            command = _self_command()
+        self.assertEqual(len(command), 2)
+        self.assertTrue(command[0].lower().endswith("python.exe"))
+        self.assertTrue(command[1].lower().endswith("run.py"))
+
+
 class AttachTests(unittest.TestCase):
     def test_toolhelp_lists_this_process(self) -> None:
         import os

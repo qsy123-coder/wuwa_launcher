@@ -351,6 +351,24 @@ class Application:
         except Exception:
             return None
 
+    def overtone_installed(self) -> bool:
+        """True when Win64 currently carries Overtone's host.
+
+        Unlike :meth:`overtone_deployed` this ignores the saved mode: a game
+        can run Overtone while the launcher sits in another mode (for example
+        when the player launches it from Kuro's launcher).  The bridge needs
+        this because it must attach whenever Overtone is actually running.
+        """
+        win64 = self._deployed_win64()
+        if win64 is None:
+            return False
+        try:
+            from .core.overtone_mode import is_overtone_dxgi
+
+            return is_overtone_dxgi(win64 / "dxgi.dll")
+        except Exception:
+            return False
+
     def overtone_deployed(self) -> bool:
         """True when Overtone is the active mode and Win64 runs its host.
 
@@ -361,15 +379,7 @@ class Application:
         """
         if self.config.mode != "overtone":
             return False
-        win64 = self._deployed_win64()
-        if win64 is None:
-            return False
-        try:
-            from .core.overtone_mode import is_overtone_dxgi
-
-            return is_overtone_dxgi(win64 / "dxgi.dll")
-        except Exception:
-            return False
+        return self.overtone_installed()
 
     def sync_overtone_library_on_start(self) -> None:
         """Point Overtone at JASM's own Mods folder as soon as the UI opens.
@@ -474,20 +484,19 @@ class Application:
                     startup_log.log(f"app: 描述仓库清理 {pruned} 个已删除 Mod")
         return restored
 
-    def ensure_overtone_bridge(self) -> None:
+    def ensure_overtone_bridge(self) -> bool:
         """Start the detached hot-reload bridge as soon as the UI opens.
 
         The bridge waits for the game and latches its pid, so it also covers a
         game started through Kuro's official launcher, not only a launch from
-        this window.  That is what makes "add a Mod, no restart" work for the
-        whole session instead of only the session this launcher started.
+        this window.  It is gated on Overtone's host being present in Win64,
+        not on the saved mode, because a player can run Overtone while the
+        launcher is left in DX11/DX12.  Returns True when the bridge is up.
         """
-        if getattr(self.config, "mode", "") != "overtone":
-            return
         if not bool(getattr(self.config, "overtone_bridge", True)):
-            return
-        if not self.overtone_deployed():
-            return
+            return False
+        if not self.overtone_installed():
+            return False
         try:
             from .core.overtone_bridge import bridge_is_running, spawn_bridge
             from .core.overtone_import import jasm_mods_dir
@@ -507,10 +516,10 @@ class Application:
                 library = Path(configured) if configured else None
             if library is None or not Path(library).is_dir():
                 startup_log.log("app: 热更新桥接跳过（没有库目录）", "WARNING")
-                return
+                return False
             if bridge_is_running(Path(library)):
                 startup_log.log("app: 热更新桥接已在运行")
-                return
+                return True
             pid = spawn_bridge(
                 Path(library),
                 0,
@@ -532,10 +541,11 @@ class Application:
                 startup_log.log(
                     f"app: 热更新桥接已启动 pid={pid} library={library}"
                 )
-            else:
-                startup_log.log("app: 热更新桥接启动失败", "WARNING")
+                return True
+            startup_log.log("app: 热更新桥接启动失败", "WARNING")
         except Exception as exc:
             startup_log.log(f"app: 热更新桥接启动异常: {exc}", "WARNING")
+        return False
 
     def live_overtone_intake(self, library) -> None:
         """Describe Mods installed while the launcher is open.
@@ -720,19 +730,18 @@ class Application:
         # DX11 mode.
         window.after(600, self.enable_key_menu_if_overtone)
         window.after(700, self.sync_overtone_library_on_start)
-        window.after(900, self.ensure_overtone_bridge)
+        # Start the detached bridge before deciding on the in-window watcher.
+        # When the bridge is up it owns the profile and the old watcher (which
+        # refuses intake while the game runs) must not compete with it.
+        bridge_ready = self.ensure_overtone_bridge()
 
         # JASM's desktop overlay only renames mod folders; Overtone reloads its
         # profile on F10.  Watch the library while the launcher window is open
         # so a tick in JASM lands in Overtone within a couple of seconds.
         watcher = None
-        # In Overtone mode the detached bridge owns the profile once the game
-        # starts; a second watcher here would write the same file from the
-        # launcher process after the window closes anyway.  Keep it for DX11/
-        # DX12 modes, where it is the only sync path.
         if (
             bool(getattr(self.config, "overtone_sync_mods", True))
-            and getattr(self.config, "mode", "") != "overtone"
+            and not bridge_ready
         ):
             try:
                 from .core.overtone_mods import OvertoneModLibrary, OvertoneModWatcher

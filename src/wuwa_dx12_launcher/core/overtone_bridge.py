@@ -721,8 +721,13 @@ def _process(
 # --------------------------------------------------------------------------- spawn
 def _self_command() -> list[str]:
     executable = str(sys.executable)
+    name = Path(executable).name.lower()
+    interpreter = name in ("python.exe", "pythonw.exe")
+    # Nuitka's __compiled__ is not guaranteed in every module; a non-python
+    # executable is the reliable signal that run.py is not shipped beside it.
     compiled = bool(
-        globals().get("__compiled__")
+        not interpreter
+        or globals().get("__compiled__")
         or getattr(sys, "frozen", False)
         or getattr(sys, "_nuitka_binary_dir", None)
         or hasattr(sys, "compiled")
