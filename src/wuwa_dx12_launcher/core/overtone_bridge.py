@@ -238,6 +238,10 @@ def _pending_from_snapshot(
     for key, item in current.items():
         if item[3]:
             continue
+        # A JASM-disabled Mod is not drawn; describing it while the game runs
+        # only costs a Timbre run and would never reach the Home panel.
+        if item[2].upper().startswith("DISABLED"):
+            continue
         if previous is not None and previous.get(key) == item:
             continue
         path = Path(item[1])
@@ -720,11 +724,24 @@ def _process(
 
 # --------------------------------------------------------------------------- spawn
 def _self_command() -> list[str]:
+    # Nuitka standalone reports sys.executable as the bundled python.exe while
+    # sys.argv[0] stays the launcher exe.  Trust argv[0] when it is a real
+    # .exe: spawning python.exe would start an interpreter with no script.
+    if sys.argv and sys.argv[0]:
+        argv0 = Path(sys.argv[0])
+        try:
+            resolved = argv0.resolve()
+        except OSError:
+            resolved = argv0
+        if (
+            resolved.suffix.lower() == ".exe"
+            and resolved.name.lower() not in ("python.exe", "pythonw.exe")
+            and resolved.is_file()
+        ):
+            return [str(resolved)]
     executable = str(sys.executable)
     name = Path(executable).name.lower()
     interpreter = name in ("python.exe", "pythonw.exe")
-    # Nuitka's __compiled__ is not guaranteed in every module; a non-python
-    # executable is the reliable signal that run.py is not shipped beside it.
     compiled = bool(
         not interpreter
         or globals().get("__compiled__")

@@ -54,6 +54,8 @@ _GAME_LINES = (
     b'start = "Wuthering Waves.exe"',
     b'client = "Client/Binaries/Win64/Client-Win64-Shipping.exe"',
 )
+# mov eax, 4 ; ret   -- EAI_FAIL for getaddrinfo, an invalid Toolhelp handle
+_STUB = b"\xB8\x04\x00\x00\x00\xC3"
 
 
 class STARTUPINFOW(ctypes.Structure):
@@ -106,6 +108,9 @@ class GuardReport:
     pid: int = 0
     image_base: int = 0
     patched: list[str] = field(default_factory=list)
+    dns_slot: int = 0
+    dns_patches: int = 0
+    extra_stubs: list[tuple[int, int]] = field(default_factory=list)
     log: str = ""
     waited_ms: int = 0
 
@@ -137,6 +142,67 @@ def _file_to_rva(
         if raw <= offset < raw + rsize:
             return va + (offset - raw)
     return None
+
+
+def _rva_to_offset(
+    rva: int, sections: list[tuple[str, int, int, int, int]]
+) -> int | None:
+    for _name, va, _vsize, raw, rsize in sections:
+        if va <= rva < va + rsize:
+            return raw + (rva - va)
+    return None
+
+
+def iat_rva(exe: Path, dll_name: str, function: str) -> int | None:
+    """IAT slot of ``dll_name!function`` in *exe*, or ``None``."""
+    try:
+        data = exe.read_bytes()
+    except OSError:
+        return None
+    try:
+        pe, sections = _sections(data)
+        opt = pe + 24
+        magic = struct.unpack_from("<H", data, opt)[0]
+        directories = opt + (112 if magic == 0x20B else 96)
+        import_rva, import_size = struct.unpack_from("<II", data, directories + 8)
+        offset = _rva_to_offset(import_rva, sections)
+        if offset is None:
+            return None
+        target = dll_name.lower()
+        while True:
+            ilt, _stamp, _forward, name_rva, iat = struct.unpack_from(
+                "<IIIII", data, offset
+            )
+            if not name_rva:
+                return None
+            name_offset = _rva_to_offset(name_rva, sections)
+            if name_offset is None:
+                return None
+            end = data.index(b"\0", name_offset)
+            dll = data[name_offset:end].decode(errors="replace").lower()
+            if dll == target:
+                thunk_offset = _rva_to_offset(ilt or iat, sections)
+                if thunk_offset is None:
+                    return None
+                index = 0
+                while True:
+                    value = struct.unpack_from(
+                        "<Q", data, thunk_offset + index * 8
+                    )[0]
+                    if value == 0:
+                        break
+                    if not value >> 63:
+                        entry = _rva_to_offset((value & 0x7FFFFFFF) + 2, sections)
+                        if entry is not None:
+                            stop = data.index(b"\0", entry)
+                            name = data[entry:stop].decode(errors="replace")
+                            if name == function:
+                                return iat + index * 8
+                    index += 1
+                return None
+            offset += 20
+    except (ValueError, struct.error, IndexError):
+        return None
 
 
 @dataclass
@@ -224,6 +290,39 @@ def _peb_image_base(k32, handle: int) -> int:
     return address.value or 0
 
 
+def _read_u64(k32, handle: int, address: int) -> int:
+    value = ctypes.c_uint64()
+    got = ctypes.c_size_t()
+    if not k32.ReadProcessMemory(
+        handle, ctypes.c_void_p(address), ctypes.byref(value), 8, ctypes.byref(got)
+    ):
+        raise ctypes.WinError(ctypes.get_last_error())
+    return value.value
+
+
+def _write_u64(k32, handle: int, address: int, value: int) -> None:
+    _writable_page(k32, handle, address)
+    payload = ctypes.c_uint64(value)
+    got = ctypes.c_size_t()
+    if not k32.WriteProcessMemory(
+        handle, ctypes.c_void_p(address), ctypes.byref(payload), 8, ctypes.byref(got)
+    ):
+        raise ctypes.WinError(ctypes.get_last_error())
+
+
+def _enforce_iat(k32, handle: int, address: int, stub: int, stop, counter) -> None:
+    """Keep one IAT slot pointed at *stub* once the loader resolves it."""
+    while not stop.is_set():
+        try:
+            value = _read_u64(k32, handle, address)
+            if value >= 0x10000 and value != stub:
+                _write_u64(k32, handle, address, stub)
+                counter[0] += 1
+        except OSError:
+            pass
+        stop.wait(0.002)
+
+
 def _writable_page(k32, handle: int, address: int) -> None:
     old = wintypes.DWORD()
     page = address & ~0xFFF
@@ -262,9 +361,22 @@ def _hide_windows_for(
 class TimbreGuardRunner:
     """``shadow_intake`` runner that starts Timbre with its game names hidden."""
 
-    def __init__(self, exe: Path | str, *, hide_windows: bool = True) -> None:
+    def __init__(
+        self,
+        exe: Path | str,
+        *,
+        hide_windows: bool = True,
+        extra_stubs: dict[tuple[str, str], int] | None = None,
+        visible: bool = False,
+    ) -> None:
         self.exe = Path(exe)
         self.hide_windows = hide_windows
+        # Experimental: show the Tauri window (WebView2 may not initialise its
+        # frontend while it is created hidden under a running game).
+        self.visible = visible
+        # Experimental: (dll, function) -> value returned by a tiny stub.
+        # Used to probe which session check keeps intake from starting.
+        self.extra_stubs = dict(extra_stubs or {})
         self.last = GuardReport(exe=str(self.exe))
         self._cancel = threading.Event()
         self._process_handle = 0
@@ -306,21 +418,38 @@ class TimbreGuardRunner:
             startup_log.log(f"timbre-guard: {report.reason}", "WARNING")
             return False, report.reason
 
+        # The release check runs before intake and can sit on a slow GitHub
+        # route for minutes.  Failing getaddrinfo turns that into the same
+        # immediate "release index could not be fetched" warning an offline
+        # machine gets, and intake continues.  The slot is unresolved while
+        # suspended, so it is enforced from a thread after ResumeThread.
+        dns_slot = iat_rva(self.exe, "ws2_32.dll", "getaddrinfo")
+        report.dns_slot = dns_slot or 0
+        extra_slots: list[tuple[int, int]] = []
+        for (dll, function), value in self.extra_stubs.items():
+            slot = iat_rva(self.exe, dll, function)
+            if slot:
+                extra_slots.append((slot, value))
+        report.extra_stubs = extra_slots
+
         k32 = _kernel32()
         self._configure(k32)
         env_block = _environment_block(env)
         startup = STARTUPINFOW()
         startup.cb = ctypes.sizeof(startup)
         startup.dwFlags = 0x1
-        startup.wShowWindow = 0
+        startup.wShowWindow = 1 if self.visible else 0
         info = PROCESS_INFORMATION()
+        flags = _CREATE_SUSPENDED | _CREATE_UNICODE_ENVIRONMENT
+        if not self.visible:
+            flags |= _CREATE_NO_WINDOW
         created = k32.CreateProcessW(
             str(self.exe),
             None,
             None,
             None,
             False,
-            _CREATE_SUSPENDED | _CREATE_NO_WINDOW | _CREATE_UNICODE_ENVIRONMENT,
+            flags,
             ctypes.byref(env_block),
             str(self.exe.parent),
             ctypes.byref(startup),
@@ -366,19 +495,57 @@ class TimbreGuardRunner:
                 report.patched.append(patch.label)
 
             k32.ResumeThread(info.hThread)
-            if self.hide_windows:
+            if self.hide_windows and not self.visible:
                 threading.Thread(
                     target=_hide_windows_for,
                     args=(info.dwProcessId, 6.0, stop),
                     name="timbre-guard-hide",
                     daemon=True,
                 ).start()
+            dns_counter = [0]
+            if dns_slot or extra_slots:
+                stub_page = k32.VirtualAllocEx(
+                    handle, None, 0x1000, 0x3000, 0x40
+                )
+                if stub_page:
+                    written = ctypes.c_size_t()
+                    if dns_slot:
+                        k32.WriteProcessMemory(
+                            handle,
+                            ctypes.c_void_p(stub_page),
+                            _STUB,
+                            len(_STUB),
+                            ctypes.byref(written),
+                        )
+                        threading.Thread(
+                            target=_enforce_iat,
+                            args=(k32, handle, base + dns_slot, int(stub_page), stop, dns_counter),
+                            name="timbre-guard-dns",
+                            daemon=True,
+                        ).start()
+                    for index, (slot, value) in enumerate(extra_slots, start=1):
+                        code = b"\xB8" + struct.pack("<I", value & 0xFFFFFFFF) + b"\xC3"
+                        address = int(stub_page) + index * 16
+                        k32.WriteProcessMemory(
+                            handle,
+                            ctypes.c_void_p(address),
+                            code,
+                            len(code),
+                            ctypes.byref(written),
+                        )
+                        threading.Thread(
+                            target=_enforce_iat,
+                            args=(k32, handle, base + slot, address, stop, dns_counter),
+                            name="timbre-guard-extra",
+                            daemon=True,
+                        ).start()
             startup_log.log(
                 "timbre-guard: Timbre 已启动 "
                 f"pid={info.dwProcessId} base={base:#x} "
-                f"patched={report.patched}"
+                f"patched={report.patched} dns_slot={dns_slot and hex(dns_slot)}"
             )
             ok, text = self._wait(k32, info, env, timeout)
+            report.dns_patches = dns_counter[0]
             report.ok = ok
             report.log = text[-4000:]
             report.waited_ms = int((time.monotonic() - started) * 1000)
@@ -447,6 +614,14 @@ class TimbreGuardRunner:
             ctypes.c_size_t,
             wintypes.DWORD,
             ctypes.POINTER(wintypes.DWORD),
+        ]
+        k32.VirtualAllocEx.restype = ctypes.c_void_p
+        k32.VirtualAllocEx.argtypes = [
+            wintypes.HANDLE,
+            wintypes.LPVOID,
+            ctypes.c_size_t,
+            wintypes.DWORD,
+            wintypes.DWORD,
         ]
         k32.ResumeThread.restype = wintypes.DWORD
         k32.ResumeThread.argtypes = [wintypes.HANDLE]

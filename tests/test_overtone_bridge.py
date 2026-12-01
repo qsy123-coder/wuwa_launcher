@@ -87,16 +87,23 @@ class VaultTests(unittest.TestCase):
 
 
 class SelfCommandTests(unittest.TestCase):
-    def test_frozen_exe_is_used_without_run_py(self) -> None:
+    def test_frozen_argv0_wins_over_bundled_python(self) -> None:
         import sys
+        import tempfile
         from unittest import mock
 
         from wuwa_dx12_launcher.core.overtone_bridge import _self_command
 
-        fake = r"C:\dist\WuWaLauncher\WuWaLauncher-Standard.exe"
-        with mock.patch.object(sys, "executable", fake):
-            command = _self_command()
-        self.assertEqual(command, [fake])
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "WuWaLauncher-Standard.exe"
+            exe.write_bytes(b"MZ")
+            # Nuitka standalone: sys.executable is the bundled python.exe,
+            # sys.argv[0] is the launcher exe.
+            with mock.patch.object(sys, "argv", [str(exe)]), mock.patch.object(
+                sys, "executable", str(Path(tmp) / "python.exe")
+            ):
+                command = _self_command()
+        self.assertEqual(command, [str(exe.resolve())])
 
     def test_source_python_keeps_run_py(self) -> None:
         import sys
@@ -104,7 +111,9 @@ class SelfCommandTests(unittest.TestCase):
 
         from wuwa_dx12_launcher.core.overtone_bridge import _self_command
 
-        with mock.patch.object(sys, "executable", r"C:\Python312\python.exe"):
+        with mock.patch.object(sys, "argv", ["run.py"]), mock.patch.object(
+            sys, "executable", r"C:\Python312\python.exe"
+        ):
             command = _self_command()
         self.assertEqual(len(command), 2)
         self.assertTrue(command[0].lower().endswith("python.exe"))
