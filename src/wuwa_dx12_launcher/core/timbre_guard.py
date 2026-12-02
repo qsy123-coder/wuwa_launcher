@@ -746,11 +746,27 @@ class TimbreGuardRunner:
         from .game_window import minimize_game_window, restore_game_window
 
         hwnd = None
+        stop_min = threading.Event()
         if self.game_pid:
             hwnd = minimize_game_window(self.game_pid)
             startup_log.log(
                 f"timbre-guard: 游戏窗口最小化 pid={self.game_pid} hwnd={hwnd}"
             )
+
+            # The game restores its own window as soon as it loads or is
+            # focused; one ShowWindow is not enough.  Keep it minimized until
+            # the intake finishes, then restore it.
+            def _keep_minimized():
+                while not stop_min.is_set():
+                    try:
+                        minimize_game_window(self.game_pid)
+                    except Exception:
+                        pass
+                    stop_min.wait(0.4)
+
+            threading.Thread(
+                target=_keep_minimized, name="timbre-guard-min", daemon=True
+            ).start()
         device = frida.get_local_device()
         pid = 0
         session = None
@@ -764,10 +780,22 @@ class TimbreGuardRunner:
             report.pid = pid
             session = device.attach(pid)
             script = session.create_script(_FRIDA_JS)
-            script.on("message", lambda message, data: None)
+            messages = []
+            script.on("message", lambda message, data: messages.append(message))
             script.load()
+            scan_flag = None
+            for message in messages:
+                payload = message.get("payload") if isinstance(message, dict) else None
+                if isinstance(payload, dict) and payload.get("ready"):
+                    scan_flag = payload.get("scan")
+            startup_log.log(
+                f"timbre-guard: Frida ready scan={scan_flag} pid={pid}"
+            )
             device.resume(pid)
-            ok, text = self._wait_frida(pid, env, timeout)
+            # A minimized game must not stay hidden forever if the intake
+            # wedges; give it a bounded window.
+            effective_timeout = min(timeout, 45.0) if self.game_pid else timeout
+            ok, text = self._wait_frida(pid, env, effective_timeout)
             report.ok = ok
             report.log = text[-4000:]
             report.waited_ms = int((time.monotonic() - started) * 1000)
@@ -781,6 +809,7 @@ class TimbreGuardRunner:
             startup_log.log(f"timbre-guard: {report.reason}", "WARNING")
             return False, report.reason
         finally:
+            stop_min.set()
             if session is not None:
                 try:
                     session.detach()
@@ -791,7 +820,12 @@ class TimbreGuardRunner:
                     device.kill(pid)
                 except Exception:
                     pass
-            restore_game_window(hwnd)
+            if self.game_pid:
+                from .game_window import find_game_window
+
+                restore_game_window(find_game_window(self.game_pid) or hwnd)
+            else:
+                restore_game_window(hwnd)
 
     def _wait_frida(self, pid: int, env: dict[str, str], timeout: float):
         import psutil
