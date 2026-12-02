@@ -40,6 +40,25 @@ class ProfilePatchTests(unittest.TestCase):
             self.assertEqual(timbre_guard.game_string_patches(path), [])
 
 
+class GatePatchTests(unittest.TestCase):
+    def test_bundled_timbre_carries_the_gate_call(self) -> None:
+        if not TIMBRE.is_file():
+            self.skipTest("bundled timbre.exe not present")
+        self.assertTrue(timbre_guard._has_gate_call(TIMBRE))
+
+    def test_fake_exe_has_no_gate_call(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "fake.exe"
+            path.write_bytes(b"MZ" + b"\0" * 128)
+            self.assertFalse(timbre_guard._has_gate_call(path))
+
+    def test_gate_patch_is_a_three_byte_skip(self) -> None:
+        self.assertEqual(len(timbre_guard._GATE_CALL_EXPECTED), 3)
+        self.assertEqual(len(timbre_guard._GATE_CALL_PATCH), 3)
+        # xor eax, eax ; nop
+        self.assertEqual(timbre_guard._GATE_CALL_PATCH, b"\x31\xc0\x90")
+
+
 class EnvironmentBlockTests(unittest.TestCase):
     def test_block_is_utf16_double_null_terminated(self) -> None:
         buffer = timbre_guard._environment_block({"A": "1", "B": "2"})

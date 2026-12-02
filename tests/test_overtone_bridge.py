@@ -7,6 +7,7 @@ from pathlib import Path
 from wuwa_dx12_launcher.core.overtone_bridge import (
     BridgeOptions,
     _find_game_pid,
+    _pending_from_snapshot,
     _toolhelp_processes,
     diff,
     snapshot,
@@ -38,6 +39,17 @@ def make_library(base: Path) -> OvertoneModLibrary:
 
 
 class SnapshotTests(unittest.TestCase):
+    def test_pending_trusts_toml_restored_after_snapshot(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            library = make_library(Path(tmp))
+            mod = make_mod(library.root, "character/lily/Gamma")
+            current = snapshot(library)
+            self.assertIsNotNone(current)
+            # The vault pass runs after the snapshot and restores a toml.
+            (mod / "overtone.mod.toml").write_text('id = "aaa"\n', encoding="utf-8")
+            pending = _pending_from_snapshot(library, current, None, None)
+            self.assertNotIn(mod, pending)
+
     def test_snapshot_diff_new_removed_changed(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             library = make_library(Path(tmp))

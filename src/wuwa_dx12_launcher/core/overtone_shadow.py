@@ -114,6 +114,15 @@ def _stage_mods(
     return mapping, linked, copied
 
 
+def _same_file(first: Path, second: Path) -> bool:
+    try:
+        if first.stat().st_size != second.stat().st_size:
+            return False
+        return first.read_bytes() == second.read_bytes()
+    except OSError:
+        return False
+
+
 def _stage_appdata(real_overtone: Path, appdata_root: Path) -> None:
     """Give the isolated Timbre the pinned payload it needs offline."""
     target = appdata_root / "Overtone"
@@ -329,10 +338,36 @@ def shadow_intake(
                 if len(nested) != 1:
                     continue
                 toml = nested[0]
-            try:
-                shutil.copy2(toml, live / MOD_TOML)
-            except OSError as exc:
-                startup_log.log(f"overtone-shadow: 写回 {live} 失败: {exc}", "WARNING")
+            target = live / MOD_TOML
+            last_error: OSError | None = None
+            if target.is_file() and _same_file(toml, target):
+                # The vault or an earlier pass already put the same
+                # description there; a rewrite only risks a sharing error.
+                copied = True
+            else:
+                copied = False
+                for delay in (0.0, 0.15, 0.4, 0.8):
+                    if delay:
+                        time.sleep(delay)
+                    try:
+                        shutil.copy2(toml, target)
+                        copied = True
+                        break
+                    except OSError as exc:
+                        last_error = exc
+                if not copied and target.is_file():
+                    # A running Overtone can hold the live file open.  The
+                    # description is present, which is what the profile needs.
+                    startup_log.log(
+                        "overtone-shadow: 保留现有描述 "
+                        f"{target}（{last_error}）",
+                        "WARNING",
+                    )
+                    copied = True
+            if not copied:
+                startup_log.log(
+                    f"overtone-shadow: 写回 {live} 失败: {last_error}", "WARNING"
+                )
                 continue
             staged_meta = toml.parent / ".overtone"
             if staged_meta.is_dir():

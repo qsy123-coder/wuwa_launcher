@@ -20,6 +20,15 @@ instruction, and touches neither the process list nor the network.
 
 Nothing on disk is modified: the write lands in the child's private copy of
 the mapped image, so the pinned timbre.exe and its hash stay valid.
+
+A second gate sits after Timbre locates the install and before the intake
+proper starts: a virtual "is the game running" call whose bool result becomes
+``Not taken: <path>: the game is running. Close it first.``  Hooking the scan
+helper is not enough for it once the game's window and renderer are up.  The
+call site (``call qword ptr [rax+0x28]`` at ``timbre.exe+0x192B18A``) is
+rewritten to ``xor eax, eax ; nop`` in the suspended child, so the detector
+never runs and the intake proceeds.  The result is used only for that error
+branch, so skipping it changes nothing else.
 """
 
 from __future__ import annotations
@@ -47,6 +56,7 @@ _PROCESS_VM_WRITE = 0x0020
 _PROCESS_VM_OPERATION = 0x0008
 _PROCESS_QUERY_INFORMATION = 0x0400
 _PAGE_READWRITE = 0x04
+_PAGE_EXECUTE_READWRITE = 0x40
 
 # The two profile lines the game check reads.  The value between the quotes is
 # replaced in the suspended child.
@@ -64,14 +74,24 @@ _SCAN_RESULT_EXPECTED = bytes([0x44, 0x89, 0xE8])  # mov eax, r13d
 _SCAN_RESULT_PATCH = bytes([0x31, 0xC0, 0x90])     # xor eax, eax ; nop
 _SCAN_ENTRY_RVA = 0xB728CD
 _SCAN_ENTRY_EXPECTED = bytes([0x55, 0x41, 0x57, 0x41])
+# Timbre 26.1114.0 in-world gate: `call qword ptr [rax+0x28]` asks the game
+# detector whether the game holds the install.  Its result feeds only the
+# "Not taken: ... the game is running. Close it first." error, so replacing
+# the call with `xor eax, eax ; nop` both skips the detector (which can block
+# or crash in-world) and makes the gate answer "not running".
+_GATE_CALL_RVA = 0x192B18A
+_GATE_CALL_EXPECTED = bytes([0xFF, 0x50, 0x28])  # call qword ptr [rax+0x28]
+_GATE_CALL_PATCH = bytes([0x31, 0xC0, 0x90])    # xor eax, eax ; nop
 
 # Frida hook used while the game runs: the native runtime's process-scan
-# helper (timbre.exe+0xB728CD) must report "no match", and DNS must fail fast
-# so the release/roster check cannot stall the intake.  The game window is
-# minimized around the run (see game_window).
+# helper (timbre.exe+0xB728CD) must report "no match", the in-world gate call
+# must be skipped, and DNS must fail fast so the release/roster check cannot
+# stall the intake.  The game window is minimized around the run (see
+# game_window).
 _FRIDA_JS = r"""
 (function () {
   var scan = false;
+  var gate = false;
   try {
     var m = Process.getModuleByName('timbre.exe');
     var p = new Uint8Array(m.base.add(0xB728CD).readByteArray(4));
@@ -83,13 +103,26 @@ _FRIDA_JS = r"""
     }
   } catch (e) {}
   try {
+    var m2 = Process.getModuleByName('timbre.exe');
+    var g = m2.base.add(0x192B18A);
+    var b = new Uint8Array(g.readByteArray(3));
+    if (b[0] === 0xFF && b[1] === 0x50 && b[2] === 0x28) {
+      var page = g.and(ptr('0xFFFFFFFFFFFFF000'));
+      Memory.protect(page, 0x1000, 'rwx');
+      g.writeByteArray([0x31, 0xC0, 0x90]);
+      Memory.protect(page, 0x1000, 'r-x');
+      var after = new Uint8Array(g.readByteArray(3));
+      gate = after[0] === 0x31 && after[1] === 0xC0 && after[2] === 0x90;
+    }
+  } catch (e) {}
+  try {
     var ga = Process.getModuleByName('ws2_32.dll').getExportByName('getaddrinfo');
     if (ga) {
       Interceptor.replace(ga, new NativeCallback(function () { return 4; },
         'int', ['pointer', 'pointer', 'pointer', 'pointer']));
     }
   } catch (e) {}
-  send({ ready: true, scan: scan });
+  send({ ready: true, scan: scan, gate: gate });
 })();
 """
 
@@ -148,6 +181,10 @@ class GuardReport:
     dns_patches: int = 0
     extra_stubs: list[tuple[int, int]] = field(default_factory=list)
     scan_patched: bool = False
+    gate_patched: bool = False
+    cdp_written: int = 0
+    cdp_already: int = 0
+    cdp_value: dict = field(default_factory=dict)
     log: str = ""
     waited_ms: int = 0
 
@@ -369,6 +406,20 @@ def _writable_page(k32, handle: int, address: int) -> None:
         raise ctypes.WinError(ctypes.get_last_error())
 
 
+def _writable_code_page(k32, handle: int, address: int) -> None:
+    """Make one code page writable *and executable* for an instruction patch."""
+    old = wintypes.DWORD()
+    page = address & ~0xFFF
+    if not k32.VirtualProtectEx(
+        handle,
+        ctypes.c_void_p(page),
+        0x2000,
+        _PAGE_EXECUTE_READWRITE,
+        ctypes.byref(old),
+    ):
+        raise ctypes.WinError(ctypes.get_last_error())
+
+
 def _hide_windows_for(
     pid: int, seconds: float = 6.0, stop: threading.Event | None = None
 ) -> None:
@@ -419,6 +470,22 @@ def _has_scan_helper(exe: Path) -> bool:
         return False
 
 
+def _has_gate_call(exe: Path) -> bool:
+    """True when the file carries the in-world gate call site."""
+    try:
+        data = exe.read_bytes()
+        _pe, sections = _sections(data)
+        offset = _rva_to_offset(_GATE_CALL_RVA, sections)
+        if offset is None:
+            return False
+        return (
+            data[offset : offset + len(_GATE_CALL_EXPECTED)]
+            == _GATE_CALL_EXPECTED
+        )
+    except (OSError, ValueError, struct.error, IndexError):
+        return False
+
+
 # --------------------------------------------------------------------------- runner
 class TimbreGuardRunner:
     """``shadow_intake`` runner that starts Timbre with its game names hidden."""
@@ -444,6 +511,9 @@ class TimbreGuardRunner:
         self.last = GuardReport(exe=str(self.exe))
         self._cancel = threading.Event()
         self._process_handle = 0
+        # Stage library handed to __call__; the CDP path checks it for
+        # overtone.mod.toml while a racing automatic intake settles.
+        self.stage: Path | None = None
 
     def cancel(self) -> None:
         """Stop waiting and end the Timbre this runner started."""
@@ -458,6 +528,10 @@ class TimbreGuardRunner:
     def __call__(
         self, work: Path, env: dict[str, str], timeout: float
     ) -> tuple[bool, str]:
+        try:
+            self.stage = Path(work)
+        except (TypeError, ValueError):
+            self.stage = None
         return self.run(work, env, timeout)
 
     # ------------------------------------------------------------------ run
@@ -555,7 +629,7 @@ class TimbreGuardRunner:
                 len(_SCAN_RESULT_EXPECTED),
                 ctypes.byref(got_probe),
             ) and probe.raw[: len(_SCAN_RESULT_EXPECTED)] == _SCAN_RESULT_EXPECTED:
-                _writable_page(k32, handle, scan_address)
+                _writable_code_page(k32, handle, scan_address)
                 if k32.WriteProcessMemory(
                     handle,
                     ctypes.c_void_p(scan_address),
@@ -567,6 +641,36 @@ class TimbreGuardRunner:
                     scan_ok = True
             startup_log.log(
                 f"timbre-guard: scan_patch={scan_ok} rva={_SCAN_RESULT_RVA:#x}"
+            )
+            # The detector call after "found its install" is skipped outright:
+            # in-world it answers true (or blocks), and its bool is only used
+            # for the "Not taken: ... game is running" error branch.
+            gate_ok = False
+            gate_address = base + _GATE_CALL_RVA
+            gate_probe = ctypes.create_string_buffer(len(_GATE_CALL_EXPECTED))
+            got_gate = ctypes.c_size_t()
+            if k32.ReadProcessMemory(
+                handle,
+                ctypes.c_void_p(gate_address),
+                gate_probe,
+                len(_GATE_CALL_EXPECTED),
+                ctypes.byref(got_gate),
+            ) and (
+                gate_probe.raw[: len(_GATE_CALL_EXPECTED)]
+                == _GATE_CALL_EXPECTED
+            ):
+                _writable_code_page(k32, handle, gate_address)
+                if k32.WriteProcessMemory(
+                    handle,
+                    ctypes.c_void_p(gate_address),
+                    _GATE_CALL_PATCH,
+                    len(_GATE_CALL_PATCH),
+                    ctypes.byref(got_gate),
+                ):
+                    gate_ok = True
+            report.gate_patched = gate_ok
+            startup_log.log(
+                f"timbre-guard: gate_patch={gate_ok} rva={_GATE_CALL_RVA:#x}"
             )
             if not scan_ok and not string_ready:
                 raise OSError(
@@ -771,11 +875,19 @@ class TimbreGuardRunner:
         pid = 0
         session = None
         started = time.monotonic()
+        from .timbre_cdp import describe_library, free_port
+
+        port = free_port()
+        child_env = dict(env)
+        existing = child_env.get("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "")
+        child_env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = (
+            f"{existing} --remote-debugging-port={port}".strip()
+        )
         try:
             pid = device.spawn(
                 [str(self.exe)],
                 cwd=str(self.exe.parent),
-                envp=env,
+                envp=child_env,
             )
             report.pid = pid
             session = device.attach(pid)
@@ -784,14 +896,98 @@ class TimbreGuardRunner:
             script.on("message", lambda message, data: messages.append(message))
             script.load()
             scan_flag = None
+            gate_flag = None
             for message in messages:
                 payload = message.get("payload") if isinstance(message, dict) else None
                 if isinstance(payload, dict) and payload.get("ready"):
                     scan_flag = payload.get("scan")
+                    gate_flag = payload.get("gate")
+            report.scan_patched = bool(scan_flag)
+            report.gate_patched = bool(gate_flag)
             startup_log.log(
-                f"timbre-guard: Frida ready scan={scan_flag} pid={pid}"
+                f"timbre-guard: Frida ready scan={scan_flag} gate={gate_flag} "
+                f"cdp_port={port} pid={pid}"
             )
             device.resume(pid)
+            # The automatic intake stops once the renderer is live.  The same
+            # backend still answers its own describe_library command, so drive
+            # that over the DevTools port instead of waiting on the log.
+            cdp_deadline = time.monotonic() + (
+                min(timeout, 240.0) if self.game_pid else timeout
+            )
+            cdp_value: dict | None = None
+            for _attempt in range(3):
+                remaining = cdp_deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                try:
+                    cdp = describe_library(port, timeout=remaining)
+                except Exception as exc:  # CDP is best effort; log and stop
+                    startup_log.log(
+                        "timbre-guard: CDP describe 异常 "
+                        f"{type(exc).__name__}: {exc}",
+                        "WARNING",
+                    )
+                    cdp = None
+                if (
+                    cdp is None
+                    or not cdp.get("ok")
+                    or not isinstance(cdp.get("v"), dict)
+                ):
+                    break
+                cdp_value = cdp["v"]
+                report.cdp_value = cdp_value
+                report.cdp_written = int(cdp_value.get("written") or 0)
+                report.cdp_already = int(cdp_value.get("already") or 0)
+                startup_log.log(
+                    "timbre-guard: CDP describe "
+                    f"written={report.cdp_written} already={report.cdp_already} "
+                    f"refused={cdp_value.get('refused')!r} pid={pid}"
+                )
+                # The startup intake can still be mid-write and answer "busy";
+                # let it settle and watch the stage for the file the copy-back
+                # needs before asking again.
+                settle = min(
+                    time.monotonic() + (10.0 if self.game_pid else 5.0),
+                    cdp_deadline,
+                )
+                while time.monotonic() < settle:
+                    if self._stage_tomls():
+                        break
+                    text = self._read_frida_log(env)
+                    if _INTAKE_DONE.search(text):
+                        break
+                    time.sleep(0.3)
+                if (
+                    self._stage_tomls()
+                    or report.cdp_written
+                    or report.cdp_already
+                ):
+                    break
+            text = self._read_frida_log(env)
+            if cdp_value is not None:
+                report.log = text[-4000:]
+                report.waited_ms = int((time.monotonic() - started) * 1000)
+                if (
+                    report.cdp_written
+                    or report.cdp_already
+                    or self._stage_tomls()
+                    or _INTAKE_DONE.search(text)
+                ):
+                    report.ok = True
+                    startup_log.log(
+                        f"timbre-guard: Frida {report.summary()} pid={pid}"
+                    )
+                    return True, text
+                report.reason = (
+                    "Timbre 没有生成 overtone.mod.toml（CDP describe 返回 0）"
+                )
+                startup_log.log(f"timbre-guard: {report.reason}", "WARNING")
+                return False, text
+            startup_log.log(
+                "timbre-guard: CDP describe 不可用，回退到日志等待",
+                "WARNING",
+            )
             # A minimized game must not stay hidden forever if the intake
             # wedges; give it a bounded window.
             effective_timeout = min(timeout, 45.0) if self.game_pid else timeout
@@ -826,6 +1022,24 @@ class TimbreGuardRunner:
                 restore_game_window(find_game_window(self.game_pid) or hwnd)
             else:
                 restore_game_window(hwnd)
+
+    @staticmethod
+    def _read_frida_log(env: dict[str, str]) -> str:
+        log = Path(env.get("LOCALAPPDATA", "")) / "Overtone" / "timbre.log"
+        try:
+            return log.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return ""
+
+    def _stage_tomls(self) -> int:
+        """Count the descriptions a running intake has already written."""
+        stage = self.stage
+        if stage is None:
+            return 0
+        try:
+            return sum(1 for _ in stage.rglob("overtone.mod.toml"))
+        except OSError:
+            return 0
 
     def _wait_frida(self, pid: int, env: dict[str, str], timeout: float):
         import psutil

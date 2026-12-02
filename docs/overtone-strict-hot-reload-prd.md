@@ -10,10 +10,11 @@
 
 | # | 决策 | 用户选择 |
 |---|---|---|
-| D1 | Timbre「游戏运行中拒绝入库」的处理 | **运行时内存 patch**：Timbre 以挂起方式启动，在它执行第一条指令前改写其映射镜像里嵌入式 wuwa 配置的 `start`/`client` 两个进程名；磁盘上的 timbre.exe 不动 |
+| D1 | Timbre「游戏运行中拒绝入库」的处理 | **运行时内存 patch**：Timbre 以挂起方式启动，hook 其进程扫描辅助函数（`+0xB728CD`）返回 0，并把入世界检测调用（`+0x192B18A`）改成 `xor eax,eax; nop`；磁盘上的 timbre.exe 不动 |
 | D2 | 后台热更新进程的生命周期 | **独立隐藏后台进程**：随 Overtone 启动拉起，游戏退出后自动结束；关闭启动器窗口不影响 |
 | D3 | 「严格热更新」时延口径 | **勾选/取消/删除 ≤ 2 秒；新增 ≤ 15 秒**（新增包含 Timbre 导入耗时） |
 | D4 | 是否修改 JASM 仓库 | **不改 JASM**：启动器侧监视 Mods 目录；JASM 浮窗继续独立发版 |
+| D5 | 入世界后 Timbre 自动 intake 停住 | **直接驱动 Timbre 自身 IPC**：用 WebView2 DevTools 端口调用 `describe_library`（带 `timbre-game: wuwa` 头）；日志等待仅作回退 |
 
 ---
 
@@ -186,27 +187,29 @@ overtone_bridge（隐藏子命令）
   - 每次写前重读并比较 mtime/size/serial，被抢先修改就基于新内容重算；
   - 2 秒仍失败：记录 `profile_busy`，保留旧 profile，下一轮继续，不抛出到 UI。
 
-### 4.5 新增 Mod（≤ 15 秒）：TimbreGuard
+### 4.5 新增 Mod（≤ 15 秒）：TimbreGuard + DevTools describe
 
-新增 `core/timbre_guard.py`，职责只有三件事：
+游戏进世界后，Timbre 的自动 intake 会停在 `found its install`：渲染线程已经在画，后端不再触发自动入库；但同一个后端仍然响应它自己的 IPC `describe_library`。因此把「等日志」换成「直接驱动后端」：
 
-1. **启动被挂起的 Timbre**：`CreateProcessW(CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT)`，环境变量指向影子库的 `APPDATA`/`LOCALAPPDATA`（宽字符环境块必须带 `CREATE_UNICODE_ENVIRONMENT`，否则 WinError 87）。
-2. **改写嵌入式游戏名**（`ResumeThread` 之前）：
-   - 在 timbre.exe 文件里按字节找到两行：
-     `start = "Wuthering Waves.exe"` 与
-     `client = "Client/Binaries/Win64/Client-Win64-Shipping.exe"`；
-   - 由 PE 段表把文件偏移换算成 RVA；找不到任意一行就报 `timbre_profile_missing`，不猜测偏移；
-   - 打开子进程，读 PEB 得到实际镜像基址，`ReadProcessMemory` 校验原值后 `VirtualProtectEx(PAGE_READWRITE)` + `WriteProcessMemory`，把引号内的值等长替换为 `zzz...`；
-   - 写入落在子进程私有映射页，磁盘上的 `timbre.exe` 与哈希不变；不存在时序竞争。
-3. **等待与收尾**：
-   - 监听影子 `timbre.log`，完成条件是 `intake\s+took`；出现 `the game is running` 视为失败并记录（patch 生效后不应出现）。
-   - 失败/超时/桥接退出：`TerminateProcess` 只杀本次启动的 Timbre，然后释放句柄；影子目录由 `overtone_shadow` 清理并把日志留到 launcher 日志目录。
+1. **启动被挂起的 Timbre**：Frida spawn（环境变量指向影子库的 `APPDATA`/`LOCALAPPDATA`），并在子进程内：
+   - hook `timbre.exe+0xB728CD` 的进程扫描辅助函数，强制返回 0；
+   - 把 `timbre.exe+0x192B18A` 的 `call qword ptr [rax+0x28]` 改成 `xor eax,eax; nop`，跳过入世界后的 "the game is running" 检测（返回值只用于错误分支）；
+   - 原「改写嵌入式 start/client 进程名」路径保留为 Frida 不可用时的回退。
+2. **打开 DevTools**：子进程环境追加
+   `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=<空闲端口>`；
+   轮询 `http://127.0.0.1:<port>/json`，找到 `http://tauri.localhost/` 页面。
+3. **调用 describe_library**：内置最小 RFC 6455 客户端连上页面 WS，`Runtime.evaluate` 执行
+   `window.__TAURI_INTERNALS__.invoke("describe_library", undefined, { headers: { "timbre-game": "wuwa" } })`
+   - 页面/执行上下文未就绪、或启动导航断开连接时重连重试；
+   - 结果 `{written, already, refused}`；`written | already > 0` 即可。
+4. **收尾**：影子库由 `overtone_shadow` 写回 `overtone.mod.toml` 与 `.overtone/`；live 已有同内容文件时跳过重写（避免运行中的 Overtone 持有文件导致 WinError 32）；桥接随后 `sync_from_prefix()` 写 profile，Overtone 观察文件变化并在 Present 里热换（实测 4.0 ms）。
+5. **回退**：DevTools 不可用（端口被占、Timbre 版本变化、页面未出）时，退回监听 `timbre.log` 的旧路径；游戏未运行时旧路径本来就快。
 
 其余沿用 `overtone_shadow.py`：
 
 - 只为「本次新增/变化且未描述」的 Mod 建影子库（硬链接优先、同卷失败再复制）；
-- 写回 `overtone.mod.toml` 与 `.overtone/`；
-- 写回后桥接进程再跑 `sync_from_prefix()`，Overtone 自动重载。
+- `vault_pass` 已经把同内容描述恢复出来的 Mod 不再排队（pending 以文件系统为准，不信旧快照）；
+- 写回后再同步 profile，Overtone 自动重载。
 
 ### 4.6 启动器侧改动
 

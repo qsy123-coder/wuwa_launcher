@@ -245,6 +245,10 @@ def _pending_from_snapshot(
         if previous is not None and previous.get(key) == item:
             continue
         path = Path(item[1])
+        # The vault pass above may have just restored the description; the
+        # snapshot was taken before it ran, so trust the filesystem.
+        if (path / MOD_TOML).is_file():
+            continue
         try:
             relative = path.relative_to(library.root).as_posix()
         except ValueError:
