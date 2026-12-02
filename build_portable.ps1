@@ -11,6 +11,15 @@ $Root = Split-Path -Parent $MyInvocation.MyCommand.Definition
 Set-Location $Root
 $env:PYTHONPATH = Join-Path $Root "src"
 
+# Nuitka lives in the launcher's 3.12 install here, while bare `python` may be
+# an older interpreter without it.  Let WUWA_PYTHON override the choice.
+$Python = $env:WUWA_PYTHON
+if (-not $Python) {
+    $candidate = Join-Path $env:LOCALAPPDATA "Programs\Python\Python312\python.exe"
+    $Python = if (Test-Path $candidate) { $candidate } else { "python" }
+}
+$env:WUWA_PYTHON = $Python
+
 Write-Host "==> Staging payload" -ForegroundColor Cyan
 $payloadArgs = @(
     "tools\build_payload.py",
@@ -23,7 +32,7 @@ if (Test-Path $Win64) {
 if ($WithShaders) {
     $payloadArgs += "--with-shaders"
 }
-python @payloadArgs
+& $Python @payloadArgs
 if ($LASTEXITCODE -ne 0) { throw "payload build failed" }
 
 $proxy = Join-Path $Root "tools\swapchain_proxy\WuWaSwapchainProxy.dll"
@@ -41,7 +50,7 @@ if ($PayloadOnly) {
 Write-Host "==> Building WuWaLauncher.exe (Nuitka standalone)" -ForegroundColor Cyan
 $buildDir = Join-Path $Root ".build\nuitka"
 if (Test-Path $buildDir) { Remove-Item -Recurse -Force $buildDir }
-python -m nuitka `
+& $Python -m nuitka `
     --standalone `
     --enable-plugin=tk-inter `
     --windows-console-mode=disable `

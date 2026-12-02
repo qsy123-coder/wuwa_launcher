@@ -11,6 +11,15 @@ $Root = Split-Path -Parent $MyInvocation.MyCommand.Definition
 Set-Location $Root
 $env:PYTHONPATH = Join-Path $Root "src"
 
+# Nuitka lives in the launcher's 3.12 install here, while bare `python` may be
+# an older interpreter without it.  Let WUWA_PYTHON override the choice.
+$Python = $env:WUWA_PYTHON
+if (-not $Python) {
+    $candidate = Join-Path $env:LOCALAPPDATA "Programs\Python\Python312\python.exe"
+    $Python = if (Test-Path $candidate) { $candidate } else { "python" }
+}
+$env:WUWA_PYTHON = $Python
+
 $Version = (Select-String -Path (Join-Path $Root "pyproject.toml") -Pattern '^version\s*=\s*"(.+)"').Matches[0].Groups[1].Value
 $Stamp = Get-Date -Format "yyyyMMdd"
 $Portable = Join-Path $Root "dist\WuWaLauncher"
@@ -28,7 +37,7 @@ if (-not $SkipAdminBuild) {
 if (-not $SkipStandardBuild) {
     Write-Host "==> Building WuWaLauncher-Standard.exe" -ForegroundColor Cyan
     if (Test-Path $StandardDir) { Remove-Item -Recurse -Force $StandardDir }
-    python -m nuitka `
+    & $Python -m nuitka `
         --standalone `
         --enable-plugin=tk-inter `
         --windows-console-mode=disable `
@@ -83,7 +92,7 @@ $zip = Join-Path $Root "dist\WuWaLauncher-portable-$Version-$Stamp.zip"
 if (Test-Path $zip) { Remove-Item $zip -Force }
 Write-Host "==> Compressing $zip" -ForegroundColor Cyan
 # Python writes UTF-8 names; Compress-Archive mangles 使用说明.txt on non-UTF locales.
-python (Join-Path $Root "tools\zip_release.py") $Portable $zip
+& $Python (Join-Path $Root "tools\zip_release.py") $Portable $zip
 if ($LASTEXITCODE -ne 0) { throw "zip_release.py failed" }
 
 $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
