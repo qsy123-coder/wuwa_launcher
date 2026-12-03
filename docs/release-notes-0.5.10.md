@@ -54,9 +54,14 @@ DevTools 页面 **0.55 秒**就绪。窗口可见/最小化只是次要因素—
 ## 验证
 
 - 单元测试：`test_game_window` 用真实 Tk 窗口验证 hide → 不可见 → show → 可见；
-  worker 结果、CDP 客户端、影子库写回等测试全部通过。
+  worker 结果、CDP 客户端、影子库写回等测试全部通过（267 项）。
 - 打包版 + 无游戏窗口：CDP 描述 3.3 秒完成，写回 2 个 Mod。
-- 打包版 + 真游戏（提权桥接、进世界、窗口可见）：按上表复测。
+- **打包版 + 真游戏（`WuWaLauncher.exe` 提权、进世界、窗口可见）**：
+  `游戏窗口隐藏 hwnd=79367802` → `/grant:r rc=0`、`/setintegritylevel rc=0` →
+  中完整性 worker（`WuWaLauncher-Standard.exe --timbre-worker`）→
+  `DevTools 页面已就绪 port=64883 用时=2.28s` → `CDP describe written=1 already=2`
+  → `非提权 worker Timbre 热导入完成（6000 ms）` → `已写回 ...\pkg-final-test-1`
+  → `profile 42->43` → 宿主 `event=load serial=43`，窗口恢复。
 
 ## 说明
 
