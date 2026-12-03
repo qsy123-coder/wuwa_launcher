@@ -34,9 +34,12 @@ branch, so skipping it changes nothing else.
 from __future__ import annotations
 
 import ctypes
+import json
 import os
 import re
 import struct
+import subprocess
+import sys
 import threading
 import time
 from ctypes import wintypes
@@ -454,6 +457,41 @@ def _frida_module():
         return None
 
 
+def _is_elevated() -> bool:
+    """True when this process runs with an elevated token."""
+    if os.name != "nt":
+        return False
+    try:
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        return False
+
+
+def _launcher_command() -> list[str]:
+    """Command that starts a medium copy of this launcher."""
+    argv0 = Path(sys.argv[0])
+    try:
+        is_exe = (
+            argv0.is_file()
+            and argv0.suffix.lower() == ".exe"
+            and "python" not in argv0.name.lower()
+        )
+    except OSError:
+        is_exe = False
+    if is_exe:
+        standard = argv0.parent / "WuWaLauncher-Standard.exe"
+        if standard.is_file():
+            # The Standard build has no requireAdministrator manifest, so the
+            # medium token keeps it medium.
+            return [str(standard)]
+        return [str(argv0)]
+    root = Path(__file__).resolve().parents[3]
+    run_py = root / "run.py"
+    if run_py.is_file():
+        return [sys.executable, str(run_py)]
+    return [sys.executable, "-m", "wuwa_dx12_launcher"]
+
+
 def _has_scan_helper(exe: Path) -> bool:
     """True when the file carries Timbre's process-scan helper prologue."""
     try:
@@ -545,6 +583,13 @@ class TimbreGuardRunner:
         if os.name != "nt":
             report.reason = "仅支持 Windows"
             return False, report.reason
+        try:
+            self.stage = Path(work)
+        except (TypeError, ValueError):
+            self.stage = None
+        if _is_elevated():
+            # WebView2 refuses to run elevated; delegate to a medium copy.
+            return self._run_delegated(work, env, timeout, report)
 
         # Preferred path: Frida spawns Timbre, forces the native runtime's
         # process-scan helper to report "no match", and fails DNS fast.  The
@@ -1046,6 +1091,173 @@ class TimbreGuardRunner:
                     restore_game_window(find_game_window(self.game_pid) or hwnd)
             else:
                 restore_game_window(hwnd)
+
+    def _run_delegated(self, work, env, timeout, report):
+        """Hide the game here, run Timbre in a medium-integrity worker."""
+        from .game_window import (
+            find_game_window,
+            hide_game_window,
+            keep_hidden,
+            restore_game_window,
+            show_game_window,
+            window_visible,
+        )
+        from .medium_process import spawn_medium
+
+        hwnd = None
+        hidden = False
+        stop_hide = threading.Event()
+        if self.game_pid:
+            hwnd = hide_game_window(self.game_pid)
+            hidden = hwnd is not None and not window_visible(hwnd)
+            startup_log.log(
+                "timbre-guard: 游戏窗口"
+                + ("隐藏" if hidden else "隐藏失败")
+                + f" pid={self.game_pid} hwnd={hwnd}",
+                "INFO" if hidden else "WARNING",
+            )
+
+            def _keep_hidden():
+                while not stop_hide.is_set():
+                    try:
+                        keep_hidden(hwnd)
+                    except Exception:
+                        pass
+                    stop_hide.wait(0.4)
+
+            threading.Thread(
+                target=_keep_hidden, name="timbre-guard-hide", daemon=True
+            ).start()
+
+        stage = Path(work)
+        base = stage.parent if stage.parent.is_dir() else Path(
+            os.environ.get("TEMP", ".")
+        )
+        token = str(os.getpid())
+        request = base / f"timbre-worker-{token}.json"
+        result_path = base / f"timbre-worker-{token}.result.json"
+        command = subprocess.list2cmdline(
+            [*_launcher_command(), "--timbre-worker", str(request)]
+        )
+        try:
+            # The elevated bridge creates the stage with a high integrity
+            # label; the medium worker (and Timbre) cannot write into it.
+            # Relabel the throw-away stage tree as medium first.  Hardlinks
+            # mean the live Mod files get the same (normal) label.
+            try:
+                domain = os.environ.get("USERDOMAIN", "").strip()
+                user = os.environ.get("USERNAME", "").strip()
+                account = f"{domain}\\{user}" if domain and user else user
+                if account:
+                    commands = [
+                        [
+                            "icacls",
+                            str(stage),
+                            "/grant:r",
+                            f"{account}:(OI)(CI)F",
+                            "/T",
+                            "/C",
+                            "/Q",
+                        ],
+                        [
+                            "icacls",
+                            str(stage),
+                            "/setintegritylevel",
+                            "(OI)(CI)M",
+                            "/T",
+                            "/C",
+                            "/Q",
+                        ],
+                    ]
+                    for relabel_command in commands:
+                        try:
+                            relabel = subprocess.run(
+                                relabel_command,
+                                capture_output=True,
+                                timeout=60,
+                                creationflags=getattr(
+                                    subprocess, "CREATE_NO_WINDOW", 0
+                                ),
+                            )
+                            startup_log.log(
+                                "timbre-guard: 影子库权限 "
+                                f"step={relabel_command[2]} rc={relabel.returncode}"
+                            )
+                            if relabel.returncode != 0:
+                                startup_log.log(
+                                    "timbre-guard: 放宽影子库失败 "
+                                    f"code={relabel.returncode} "
+                                    f"{relabel.stderr[-200:]!r}",
+                                    "WARNING",
+                                )
+                        except Exception as exc:
+                            startup_log.log(
+                                f"timbre-guard: 放宽影子库异常：{exc}",
+                                "WARNING",
+                            )
+            except Exception as exc:
+                startup_log.log(
+                    f"timbre-guard: 放宽影子库异常：{exc}", "WARNING"
+                )
+            request.write_text(
+                json.dumps(
+                    {
+                        "exe": str(self.exe),
+                        "work": str(stage),
+                        "env": env,
+                        "timeout": float(timeout),
+                        "result": str(result_path),
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            started, code, error = spawn_medium(
+                command,
+                cwd=Path(sys.argv[0]).resolve().parent,
+                env=dict(os.environ),
+                timeout=float(timeout) + 30.0,
+            )
+            if not started or not result_path.is_file():
+                raise OSError(error or f"worker 没有写结果（exit={code}）")
+            data = json.loads(result_path.read_text(encoding="utf-8"))
+            report.ok = bool(data.get("ok"))
+            report.reason = str(data.get("reason") or "")
+            report.log = str(data.get("text") or "")[-4000:]
+            report.waited_ms = int(data.get("waited_ms") or 0)
+            report.cdp_written = int(data.get("cdp_written") or 0)
+            report.cdp_already = int(data.get("cdp_already") or 0)
+            report.gate_patched = bool(data.get("gate"))
+            report.scan_patched = bool(data.get("scan"))
+            startup_log.log(
+                "timbre-guard: 非提权 worker "
+                f"{report.summary()} cdp={report.cdp_written}/"
+                f"{report.cdp_already} exit={code}"
+            )
+            return report.ok, report.log
+        except Exception as exc:
+            startup_log.log(
+                "timbre-guard: 非提权 worker 失败："
+                f"{type(exc).__name__}: {exc!r}",
+                "WARNING",
+            )
+            # The in-process path still handles the game-closed case; WebView2
+            # is unavailable while this process is elevated.
+            return self._run_frida(env, timeout, report)
+        finally:
+            stop_hide.set()
+            for path in (request, result_path):
+                try:
+                    path.unlink()
+                except OSError:
+                    pass
+            if self.game_pid:
+                if hidden:
+                    show_game_window(hwnd)
+                else:
+                    restore_game_window(
+                        find_game_window(self.game_pid) or hwnd
+                    )
 
     @staticmethod
     def _read_frida_log(env: dict[str, str]) -> str:

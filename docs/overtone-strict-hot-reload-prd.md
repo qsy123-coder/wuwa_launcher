@@ -191,21 +191,19 @@ overtone_bridge（隐藏子命令）
 
 游戏进世界后，Timbre 的自动 intake 会停在 `found its install`：渲染线程已经在画，后端不再触发自动入库；但同一个后端仍然响应它自己的 IPC `describe_library`。因此把「等日志」换成「直接驱动后端」：
 
-1. **启动被挂起的 Timbre**：Frida spawn（环境变量指向影子库的 `APPDATA`/`LOCALAPPDATA`），并在子进程内：
-   - hook `timbre.exe+0xB728CD` 的进程扫描辅助函数，强制返回 0；
-   - 把 `timbre.exe+0x192B18A` 的 `call qword ptr [rax+0x28]` 改成 `xor eax,eax; nop`，跳过入世界后的 "the game is running" 检测（返回值只用于错误分支）；
+1. **隐藏游戏窗口**：提权桥接用 `ShowWindow(SW_HIDE)` 真正隐藏游戏主窗口（按面积选最大的可见窗口，排除 `MainDialog` 这类小对话框；最小化仍带 `WS_VISIBLE`，游戏还会自己恢复），每 0.4 秒重新隐藏；描述结束后 `SW_SHOW + SW_RESTORE` 恢复。
+2. **在中完整性 worker 里启动 Timbre**：WebView2 不支持提权进程，提权桥接 spawn 出的 Timbre 不会创建浏览器进程/DevTools 端口。桥接复制 `explorer.exe` 的中完整性令牌，用 `CreateProcessWithTokenW` 启动 `launcher --timbre-worker <request.json>`；worker 在非提权进程里：
+   - 对提权桥接创建的一次性影子库执行 `icacls /grant:r <user>:(OI)(CI)F` 与 `/setintegritylevel (OI)(CI)M`（否则中完整性进程写不进影子库）；
+   - Frida spawn Timbre（环境变量指向影子库的 `APPDATA`/`LOCALAPPDATA`），hook `timbre.exe+0xB728CD` 进程扫描返回 0，把 `timbre.exe+0x192B18A` 的 `call qword ptr [rax+0x28]` 改成 `xor eax,eax; nop`；
    - 原「改写嵌入式 start/client 进程名」路径保留为 Frida 不可用时的回退。
-2. **隐藏游戏窗口并打开 DevTools**：先用 `ShowWindow(SW_HIDE)` 真正隐藏游戏主窗口
-   （最小化仍带 `WS_VISIBLE`，游戏还会自己恢复；实测窗口可见时 Timbre 的 DevTools
-   页面 30 秒内不出现），并每 0.4 秒重新隐藏；然后给子进程环境追加
+3. **打开 DevTools / 调用 describe_library**：子进程环境追加
    `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=<空闲端口>`；
-   轮询 `http://127.0.0.1:<port>/json`（上限 90 秒），找到 `http://tauri.localhost/` 页面。
-3. **调用 describe_library**：内置最小 RFC 6455 客户端连上页面 WS，`Runtime.evaluate` 执行
-   `window.__TAURI_INTERNALS__.invoke("describe_library", undefined, { headers: { "timbre-game": "wuwa" } })`
+   轮询 `http://127.0.0.1:<port>/json`（上限 90 秒），找到 `http://tauri.localhost/` 页面；用内置最小 RFC 6455 客户端连上页面 WS，`Runtime.evaluate` 执行
+   `window.__TAURI_INTERNALS__.invoke("describe_library", undefined, { headers: { "timbre-game": "wuwa" } })`。
    - 页面/执行上下文未就绪、或启动导航断开连接时重连重试；
-   - 结果 `{written, already, refused}`；`written | already > 0` 即可。
-4. **收尾**：影子库由 `overtone_shadow` 写回 `overtone.mod.toml` 与 `.overtone/`；live 已有同内容文件时跳过重写（避免运行中的 Overtone 持有文件导致 WinError 32）；桥接随后 `sync_from_prefix()` 写 profile，Overtone 观察文件变化并在 Present 里热换（实测 4.0 ms）。随后 `SW_SHOW + SW_RESTORE` 恢复游戏窗口。
-5. **回退**：隐藏游戏窗口失败（桥接权限不足）时记录明确警告并回退最小化；DevTools 不可用（端口被占、Timbre 版本变化、页面未出）时，退回监听 `timbre.log` 的旧路径；游戏未运行时旧路径本来就快。
+   - 结果 `{written, already, refused}`；`written | already > 0` 即可；worker 把结果写回 request 的 result 文件。
+4. **收尾**：提权桥接读取 worker 结果；影子库由 `overtone_shadow` 写回 `overtone.mod.toml` 与 `.overtone/`；live 已有同内容文件时跳过重写（避免运行中的 Overtone 持有文件导致 WinError 32）；桥接随后 `sync_from_prefix()` 写 profile，Overtone 观察文件变化并在 Present 里热换（实测 4.0 ms）。随后恢复游戏窗口。
+5. **回退**：隐藏游戏窗口失败（桥接权限不足）时记录明确警告并回退最小化；中完整性 worker 启动失败（explorer 令牌不可用等）时退回进程内路径；DevTools 不可用（端口被占、Timbre 版本变化、页面未出）时，退回监听 `timbre.log` 的旧路径；游戏未运行时旧路径本来就快。
 
 其余沿用 `overtone_shadow.py`：
 

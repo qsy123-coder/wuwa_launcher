@@ -23,12 +23,19 @@ SW_SHOW = 5
 SW_MINIMIZE = 6
 SW_RESTORE = 9
 
+# The game's main window is full-screen-ish; dialogs such as MainDialog are
+# much smaller and must not be mistaken for it.
+_MIN_WIDTH = 640
+_MIN_HEIGHT = 360
+
 _user32 = ctypes.WinDLL("user32", use_last_error=True)
 _enum_proc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 
 
-def _windows_for(pid: int, visible_only: bool = True) -> list[tuple[int, str]]:
-    found: list[tuple[int, str]] = []
+def _windows_for(
+    pid: int, visible_only: bool = True
+) -> list[tuple[int, str, int, int]]:
+    found: list[tuple[int, str, int, int]] = []
     user32 = _user32
 
     def callback(hwnd, _lparam):
@@ -41,7 +48,16 @@ def _windows_for(pid: int, visible_only: bool = True) -> list[tuple[int, str]]:
         length = user32.GetWindowTextLengthW(hwnd)
         buffer = ctypes.create_unicode_buffer(length + 1)
         user32.GetWindowTextW(hwnd, buffer, length + 1)
-        found.append((int(hwnd), buffer.value))
+        rect = wintypes.RECT()
+        user32.GetWindowRect(hwnd, ctypes.byref(rect))
+        found.append(
+            (
+                int(hwnd),
+                buffer.value,
+                int(rect.right - rect.left),
+                int(rect.bottom - rect.top),
+            )
+        )
         return True
 
     user32.EnumWindows(_enum_proc(callback), 0)
@@ -49,14 +65,21 @@ def _windows_for(pid: int, visible_only: bool = True) -> list[tuple[int, str]]:
 
 
 def find_game_window(pid: int) -> int | None:
-    """The game's visible top-level window, preferring one with a title."""
+    """The game's largest visible top-level window, preferring a titled one."""
     if not pid:
         return None
     windows = _windows_for(pid)
     if not windows:
         return None
-    titled = [item for item in windows if item[1].strip()]
-    return (titled or windows)[0][0]
+    large = [
+        item
+        for item in windows
+        if item[2] >= _MIN_WIDTH and item[3] >= _MIN_HEIGHT
+    ]
+    candidates = large or windows
+    candidates.sort(key=lambda item: (item[2] * item[3]), reverse=True)
+    titled = [item for item in candidates if item[1].strip()]
+    return (titled or candidates)[0][0]
 
 
 def window_visible(hwnd: int | None) -> bool:

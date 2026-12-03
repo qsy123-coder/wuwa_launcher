@@ -17,7 +17,7 @@ class HideShowTests(unittest.TestCase):
         except Exception:  # pragma: no cover - no display
             self.skipTest("no display")
         root.title("WuWaGameWindowTest")
-        root.geometry("320x200+40+40")
+        root.geometry("800x500+40+40")
         try:
             root.update()
             pid = os.getpid()

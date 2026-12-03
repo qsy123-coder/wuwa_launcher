@@ -142,6 +142,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--bridge-interval-ms", type=int, default=400, help=argparse.SUPPRESS)
     parser.add_argument("--bridge-intake-timeout", type=float, default=180.0, help=argparse.SUPPRESS)
     parser.add_argument("--bridge-idle-hours", type=float, default=12.0, help=argparse.SUPPRESS)
+    # Hidden worker entry: the elevated bridge starts this with explorer's
+    # medium token so Timbre's WebView2 can create its browser process.
+    parser.add_argument("--timbre-worker", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--tier", choices=["uhd", "hd", "sd"], help="画质档位")
     parser.add_argument("--zip", type=Path, help="使用本地 wwmi-dx12 zip")
     parser.add_argument("--game-root", type=Path, help="覆盖游戏根目录")
@@ -618,6 +621,13 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     startup_log.log(f"cli: 参数 {vars(args)!r}")
     startup_log.mark_phase("cli-args", command=_command_name(args))
+
+    # Medium-integrity Timbre worker: started by an elevated bridge with the
+    # explorer token.  It must not construct Application or run the bridge.
+    if getattr(args, "timbre_worker", None):
+        from .core.timbre_worker import run_worker
+
+        return run_worker(Path(args.timbre_worker))
 
     # The background bridge must not construct Application (that would take
     # the single-instance mutex and try to relaunch elevated).  It is spawned
