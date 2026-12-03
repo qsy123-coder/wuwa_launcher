@@ -847,29 +847,52 @@ class TimbreGuardRunner:
         if frida is None:
             report.reason = "Frida 不可用"
             return False, report.reason
-        from .game_window import minimize_game_window, restore_game_window
+        from .game_window import (
+            find_game_window,
+            hide_game_window,
+            keep_hidden,
+            minimize_game_window,
+            restore_game_window,
+            show_game_window,
+            window_visible,
+        )
 
         hwnd = None
+        hidden = False
         stop_min = threading.Event()
         if self.game_pid:
-            hwnd = minimize_game_window(self.game_pid)
-            startup_log.log(
-                f"timbre-guard: 游戏窗口最小化 pid={self.game_pid} hwnd={hwnd}"
-            )
+            hwnd = hide_game_window(self.game_pid)
+            hidden = hwnd is not None and not window_visible(hwnd)
+            if hidden:
+                startup_log.log(
+                    f"timbre-guard: 游戏窗口隐藏 pid={self.game_pid} hwnd={hwnd}"
+                )
+            else:
+                # A non-elevated bridge cannot hide the elevated game; a
+                # minimized window is still visible and usually not enough.
+                hwnd = minimize_game_window(self.game_pid) or hwnd
+                startup_log.log(
+                    "timbre-guard: 隐藏游戏窗口失败，回退最小化 "
+                    f"pid={self.game_pid} hwnd={hwnd}",
+                    "WARNING",
+                )
 
             # The game restores its own window as soon as it loads or is
-            # focused; one ShowWindow is not enough.  Keep it minimized until
-            # the intake finishes, then restore it.
-            def _keep_minimized():
+            # focused; one ShowWindow is not enough.  Keep it hidden until
+            # the intake finishes, then show and restore it.
+            def _keep_hidden():
                 while not stop_min.is_set():
                     try:
-                        minimize_game_window(self.game_pid)
+                        if hidden:
+                            keep_hidden(hwnd)
+                        else:
+                            minimize_game_window(self.game_pid)
                     except Exception:
                         pass
                     stop_min.wait(0.4)
 
             threading.Thread(
-                target=_keep_minimized, name="timbre-guard-min", daemon=True
+                target=_keep_hidden, name="timbre-guard-min", daemon=True
             ).start()
         device = frida.get_local_device()
         pid = 0
@@ -1017,9 +1040,10 @@ class TimbreGuardRunner:
                 except Exception:
                     pass
             if self.game_pid:
-                from .game_window import find_game_window
-
-                restore_game_window(find_game_window(self.game_pid) or hwnd)
+                if hidden:
+                    show_game_window(hwnd)
+                else:
+                    restore_game_window(find_game_window(self.game_pid) or hwnd)
             else:
                 restore_game_window(hwnd)
 

@@ -23,6 +23,8 @@ import time
 import urllib.request
 from urllib.parse import urlparse
 
+from . import startup_log
+
 # Timbre's frontend names its game in this header; without it every command
 # fails with ``GameClosed: the request names no game``.
 GAME_HEADER = "timbre-game"
@@ -256,9 +258,20 @@ def describe_library(
     DevTools endpoint or the command is unavailable.
     """
     deadline = time.time() + timeout
-    target = wait_for_page(port, min(deadline, time.time() + 30.0))
+    page_started = time.monotonic()
+    target = wait_for_page(port, min(deadline, time.time() + 90.0))
     if target is None:
+        startup_log.log(
+            "timbre-cdp: "
+            f"{time.monotonic() - page_started:.1f}s 内没有 DevTools 页面 "
+            f"port={port}",
+            "WARNING",
+        )
         return None
+    startup_log.log(
+        "timbre-cdp: DevTools 页面已就绪 "
+        f"port={port} 用时={time.monotonic() - page_started:.2f}s"
+    )
     expression = _expression(game)
     for _connection in range(4):
         if time.time() >= deadline:
