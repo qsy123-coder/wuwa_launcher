@@ -31,6 +31,29 @@ def _compiled() -> bool:
     )
 
 
+def _enable_dpi_awareness() -> None:
+    """Make the packaged exe DPI-aware before Tk starts.
+
+    Without this, Windows virtualizes the window to ~96 DPI while
+    CustomTkinter still scales widgets for the 150% display: the window ends
+    up 634x546 with ~819 px of content and the bottom of the window is cut.
+    python.exe carries this manifest; the Nuitka exe did not.
+    """
+    if os.name != "nt":
+        return
+    import ctypes
+
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)  # per-monitor
+        return
+    except Exception:
+        pass
+    try:
+        ctypes.windll.user32.SetProcessDPIAware()
+    except Exception:
+        pass
+
+
 def _start():
     root = Path(__file__).resolve().parent
     src = root / "src"
@@ -46,6 +69,7 @@ def _start():
 
 
 def main() -> int:
+    _enable_dpi_awareness()
     try:
         startup_log = _start()
     except BaseException as exc:  # pragma: no cover - environment broken
