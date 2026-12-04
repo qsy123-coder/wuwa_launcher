@@ -68,33 +68,14 @@ class SimpleWindow(ctk.CTk):
         ctk.set_appearance_mode("dark")
         ctk.set_default_color_theme("blue")
         self.title(f"{APP_NAME}  v{__version__}")
-        self.geometry("620x540")
-        self.minsize(560, 500)
+        self.geometry("700x920")
+        self.minsize(660, 820)
         self.grid_columnconfigure(0, weight=1)
         self._build()
-        self.after(80, self._fit_to_screen)
         self.protocol("WM_DELETE_WINDOW", self._close)
         if app.startup_error:
             self.after(400, lambda: show_error(self, app.startup_error))
         self.after(200, self._prepare)
-
-    def _fit_to_screen(self) -> None:
-        """Size to the cards, then clamp to the work area.
-
-        CustomTkinter multiplies geometry() by the display scaling; a tall
-        window for three cards went past the screen on 150% DPI.  Asking Tk
-        for the content's requested size keeps every row (and the footer)
-        on-screen.
-        """
-        try:
-            self.update_idletasks()
-            screen_w = self.winfo_screenwidth()
-            screen_h = self.winfo_screenheight()
-            width = min(max(self.winfo_reqwidth(), 680), screen_w - 80)
-            height = min(max(self.winfo_reqheight(), 800), screen_h - 120)
-            self.tk.call("wm", "geometry", self._w, f"{width}x{height}+40+40")
-        except Exception:
-            pass
 
     # ------------------------------------------------------------------ ui
     def _build(self) -> None:
@@ -338,9 +319,6 @@ class SimpleWindow(ctk.CTk):
         self._highlight_mode(saved)
         self.primary.configure(text="开始游戏", state="normal", command=self._on_start)
         self._refresh_values()
-        # The first fit ran while the rows still said "检测中"; size again now
-        # that the cards, the button and the footer are populated.
-        self.after(120, self._fit_to_screen)
         if self._overtone_only:
             self.status.configure(text="Overtone 便携包已就绪：点“开始游戏”进入衣柜。")
 
