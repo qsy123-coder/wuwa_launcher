@@ -90,8 +90,8 @@ class SimpleWindow(ctk.CTk):
             self.update_idletasks()
             screen_w = self.winfo_screenwidth()
             screen_h = self.winfo_screenheight()
-            width = min(max(self.winfo_reqwidth(), 560), screen_w - 80)
-            height = min(max(self.winfo_reqheight(), 520), screen_h - 120)
+            width = min(max(self.winfo_reqwidth(), 680), screen_w - 80)
+            height = min(max(self.winfo_reqheight(), 800), screen_h - 120)
             self.tk.call("wm", "geometry", self._w, f"{width}x{height}+40+40")
         except Exception:
             pass
@@ -338,6 +338,9 @@ class SimpleWindow(ctk.CTk):
         self._highlight_mode(saved)
         self.primary.configure(text="开始游戏", state="normal", command=self._on_start)
         self._refresh_values()
+        # The first fit ran while the rows still said "检测中"; size again now
+        # that the cards, the button and the footer are populated.
+        self.after(120, self._fit_to_screen)
         if self._overtone_only:
             self.status.configure(text="Overtone 便携包已就绪：点“开始游戏”进入衣柜。")
 
