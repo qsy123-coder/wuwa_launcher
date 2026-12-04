@@ -45,11 +45,17 @@ BACKUP_KEEP = 30
 
 # Overtone 26.1130.2 reads and writes description format 63.  The library
 # records the newest writer of each subsystem in ``.overtone/library.toml``;
-# a newer Overtone/Timbre leaves ``description = 66`` there and then the
-# pinned zh-CN runtime goes read-only ("a newer build wrote this library"),
-# so Home toggles revert and face saves fail.  See normalize_library_marker().
+# a newer Overtone/Timbre leaves e.g. ``description = 66`` or ``derive = 374``
+# there and then the pinned zh-CN runtime goes read-only ("a newer build
+# wrote this library"), so Home toggles revert and face saves fail.  The
+# runtime names one offending subsystem per launch, hence the table.
+# ``derive`` 361 is this build's import derive version (the warning says so).
 MIN_DESCRIPTION_FORMAT = 63
 LIBRARY_MARKER = "library.toml"
+LIBRARY_MARKER_SUPPORT = {
+    "description": MIN_DESCRIPTION_FORMAT,
+    "derive": 361,
+}
 
 
 # --------------------------------------------------------------------------- names
@@ -427,9 +433,9 @@ def _atomic_write(path: Path, text: str) -> None:
                 pass
 
 
-def _mod_description_format(path: Path) -> int | None:
+def _toml_format(path: Path) -> int | None:
     try:
-        with (path / MOD_TOML).open("r", encoding="utf-8", errors="replace") as handle:
+        with path.open("r", encoding="utf-8", errors="replace") as handle:
             head = handle.read(2048)
     except OSError:
         return None
@@ -437,38 +443,88 @@ def _mod_description_format(path: Path) -> int | None:
     return int(match.group(1)) if match else None
 
 
+def _mod_description_format(path: Path) -> int | None:
+    return _toml_format(path / MOD_TOML)
+
+
+def _import_derives(root: Path) -> list[int]:
+    """Every ``derive`` a Mod's ``.overtone/import.toml`` declares.
+
+    Walks the whole library because a Mod can sit nested (``Mods/<char>/
+    <installer>/Mods/<char>/``): the runtime reads that nested state, and a
+    single newer ``derive`` there keeps the whole library read-only.
+    """
+    found: list[int] = []
+    for path in Path(root).rglob("import.toml"):
+        if path.parent.name != STATE_DIR:
+            continue
+        try:
+            head = path.read_text(encoding="utf-8", errors="replace")[:2048]
+        except OSError:
+            continue
+        match = re.search(r"^\s*derive\s*=\s*(\d+)", head, re.MULTILINE)
+        if match:
+            found.append(int(match.group(1)))
+    return found
+
+
+def _marker_is_supported(root: Path, key: str, support: int) -> bool:
+    """True when the library holds no data newer than *support* for *key*."""
+    if key == "description":
+        # Every description counts, including the ``.overtone/base`` copy and
+        # descriptions nested inside an installer folder; the runtime reads
+        # them all when it picks the library's newest writer.
+        for path in root.rglob(MOD_TOML):
+            found = _toml_format(path)
+            if found is not None and found > support:
+                return False
+        return True
+    if key == "derive":
+        return all(value <= support for value in _import_derives(root))
+    return False
+
+
 def normalize_library_marker(root: Path | str) -> str:
-    """Lower a newer build's ``description`` marker so this build may write.
+    """Lower newer build markers so this build may write the library.
 
     Overtone keeps ``<library>/.overtone/library.toml`` with one number per
     library subsystem ("the newest build that wrote this").  Our pinned zh-CN
-    runtime is 26.1130.2 and only writes description 63, so a marker left at
-    66 -- by an official Overtone/Timbre that ran once -- turns the whole
-    library read-only: Home toggles flip back and face/preset saves fail,
-    with nothing in the UI saying why.
+    runtime is 26.1130.2; a marker left by a newer Overtone/Timbre (26.1201
+    wrote ``description = 66`` and ``derive = 374``) turns the whole library
+    read-only: Home toggles flip back, face/preset saves fail, and Mods that
+    still need a native import never finish it -- with nothing in the UI
+    saying why.
 
-    The marker is lowered only when every described Mod is still at 63 or
-    older; a library that really holds newer descriptions is left alone so a
-    future runtime upgrade is not corrupted.  A timestamped copy of the old
-    marker is kept beside it.  Returns the lowered stanza ("" when unchanged).
+    A number is lowered only when the library's own data for that subsystem
+    is still readable (all Mod descriptions at 63 or older, every
+    ``import.toml`` derive at 361 or older), so a genuinely newer library is
+    left alone.  A timestamped copy of the old marker is kept beside it.
+    Returns the lowered stanzas ("" when unchanged).
     """
     marker = Path(root) / STATE_DIR / LIBRARY_MARKER
     try:
         text = marker.read_text(encoding="utf-8")
     except OSError:
         return ""
-    match = re.search(r"(?m)^[ \t]*description[ \t]*=[ \t]*(\d+)", text)
-    if not match or int(match.group(1)) <= MIN_DESCRIPTION_FORMAT:
-        return ""
-    for mod in iter_mod_roots(Path(root)):
-        found = _mod_description_format(mod)
-        if found is not None and found > MIN_DESCRIPTION_FORMAT:
+    targets: list[tuple[re.Match[str], int]] = []
+    for key, support in LIBRARY_MARKER_SUPPORT.items():
+        match = re.search(rf"(?m)^[ \t]*{key}[ \t]*=[ \t]*(\d+)", text)
+        if not match or int(match.group(1)) <= support:
+            continue
+        if not _marker_is_supported(Path(root), key, support):
             return ""
-    lowered = (
-        text[: match.start()]
-        + f"description = {MIN_DESCRIPTION_FORMAT}"
-        + text[match.end() :]
-    )
+        targets.append((match, support))
+    if not targets:
+        return ""
+    lowered = text
+    # Replace from the end so earlier match offsets stay valid.
+    for match, support in sorted(targets, key=lambda item: item[0].start(), reverse=True):
+        key = match.group(0).split("=", 1)[0].strip()
+        lowered = (
+            lowered[: match.start()]
+            + f"{key} = {support}"
+            + lowered[match.end() :]
+        )
     stamp = time.strftime("%Y%m%d-%H%M%S")
     backup = marker.with_name(f"{LIBRARY_MARKER}.before-{stamp}.bak")
     try:
@@ -476,7 +532,7 @@ def normalize_library_marker(root: Path | str) -> str:
         _atomic_write(marker, lowered)
     except OSError:
         return ""
-    return match.group(0).strip()
+    return "; ".join(match.group(0).strip() for match, _ in targets)
 
 
 # --------------------------------------------------------------------------- reports

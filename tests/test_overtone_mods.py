@@ -478,24 +478,32 @@ export = 26
 import = 20
 state = 1
 profile = 2
+derive = {derive}
 """
 
 
-def marker_mod(root: Path, relative: str, fmt: int) -> Path:
+def marker_mod(root: Path, relative: str, fmt: int, derive: int = 361) -> Path:
     path = root / relative
     path.mkdir(parents=True)
     (path / ".JASM_ModConfig.json").write_text("{}", encoding="utf-8")
     (path / "overtone.mod.toml").write_text(
         f'format = {fmt}\nid = "x"\n', encoding="utf-8"
     )
+    state = path / ".overtone"
+    state.mkdir()
+    (state / "import.toml").write_text(
+        f"version = 13\nderive  = {derive}\n", encoding="utf-8"
+    )
     return path
 
 
-def write_marker(root: Path, description: int) -> Path:
+def write_marker(root: Path, description: int, derive: int = 361) -> Path:
     state = root / ".overtone"
     state.mkdir(parents=True, exist_ok=True)
     path = state / "library.toml"
-    path.write_text(MARKER.format(description=description), encoding="utf-8")
+    path.write_text(
+        MARKER.format(description=description, derive=derive), encoding="utf-8"
+    )
     return path
 
 
@@ -530,6 +538,42 @@ class LibraryMarkerTests(unittest.TestCase):
             marker = write_marker(root, 66)
             self.assertEqual(normalize_library_marker(root), "")
             self.assertIn("description = 66", marker.read_text(encoding="utf-8"))
+
+    def test_newer_derive_is_lowered_when_imports_are_readable(self) -> None:
+        """26.1201 also leaves derive 374; the runtime then names it next."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_profile(root)
+            marker_mod(root, "character/lily/Alpha", MIN_DESCRIPTION_FORMAT)
+            marker = write_marker(root, MIN_DESCRIPTION_FORMAT, derive=374)
+            lowered = normalize_library_marker(root)
+            self.assertIn("derive", lowered)
+            text = marker.read_text(encoding="utf-8")
+            self.assertIn("derive = 361", text)
+            self.assertNotIn("derive = 374", text)
+
+    def test_nested_stale_import_keeps_the_marker(self) -> None:
+        """A nested installer Mod's import.toml is read by the runtime too."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_profile(root)
+            marker_mod(root, "character/lily/Alpha", MIN_DESCRIPTION_FORMAT)
+            nested = (
+                root
+                / "character"
+                / "lily"
+                / "DISABLED_Installer"
+                / "Mods"
+                / "lily"
+            )
+            nested.mkdir(parents=True)
+            (nested / ".overtone").mkdir()
+            (nested / ".overtone" / "import.toml").write_text(
+                "version = 13\nderive  = 374\n", encoding="utf-8"
+            )
+            marker = write_marker(root, MIN_DESCRIPTION_FORMAT, derive=374)
+            self.assertEqual(normalize_library_marker(root), "")
+            self.assertIn("derive = 374", marker.read_text(encoding="utf-8"))
 
     def test_current_or_older_marker_is_left_alone(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
