@@ -73,8 +73,8 @@ class MainWindow(ctk.CTk):
         ctk.set_appearance_mode("dark")
         ctk.set_default_color_theme("blue")
         self.title(f"{APP_NAME}  v{__version__}")
-        self.geometry("840x780+30+30")
-        self.minsize(780, 720)
+        self.geometry("1000x820+20+20")
+        self.minsize(900, 700)
         self.after(60, self._fit_to_screen)
         self.grid_columnconfigure(0, weight=1)
         self.grid_rowconfigure(2, weight=1)
@@ -96,8 +96,8 @@ class MainWindow(ctk.CTk):
             self.update_idletasks()
             screen_w = self.winfo_screenwidth()
             screen_h = self.winfo_screenheight()
-            width = min(max(self.winfo_reqwidth(), 760), screen_w - 60)
-            height = min(max(self.winfo_reqheight(), 520), screen_h - 100)
+            width = min(max(self.winfo_reqwidth(), 900), screen_w - 60)
+            height = min(max(self.winfo_reqheight(), 640), screen_h - 80)
             self.tk.call("wm", "geometry", self._w, f"{width}x{height}+30+30")
         except Exception:
             pass
@@ -153,31 +153,24 @@ class MainWindow(ctk.CTk):
             text_color=("gray30", "gray70"),
         ).grid(row=0, column=1, padx=(8, 0))
 
-        hero_right = ctk.CTkFrame(hero, fg_color="transparent")
-        hero_right.grid(row=0, column=1, padx=(0, 24), pady=(16, 14), sticky="e")
+        # The banner and the utility button sit on their own full-width rows.
+        # A second hero column overflowed the window once the work area was
+        # smaller than the content's requested width.
         self.banner = ctk.CTkLabel(
-            hero_right,
+            hero,
             text="正在检测环境 ...",
-            anchor="e",
-            justify="right",
-            wraplength=430,
+            anchor="w",
+            justify="left",
+            wraplength=760,
             font=ctk.CTkFont(size=12),
             text_color=("gray35", "gray70"),
         )
-        self.banner.grid(row=0, column=0, sticky="e", pady=(0, 10))
-
-        self.launch_button = ctk.CTkButton(
-            hero_right,
-            text="开始游戏",
-            height=52,
-            width=250,
-            corner_radius=12,
-            font=ctk.CTkFont(size=17, weight="bold"),
-            command=self.on_launch,
+        self.banner.grid(
+            row=1, column=0, columnspan=2, padx=24, pady=(0, 6), sticky="ew"
         )
-        self.launch_button.grid(row=1, column=0, sticky="e")
+
         self.deploy_button = ctk.CTkButton(
-            hero_right,
+            hero,
             text="部署 / 修复",
             height=30,
             width=130,
@@ -187,7 +180,7 @@ class MainWindow(ctk.CTk):
             hover_color=("gray85", "gray28"),
             command=self.on_deploy,
         )
-        self.deploy_button.grid(row=2, column=0, sticky="e", pady=(8, 0))
+        self.deploy_button.grid(row=2, column=0, padx=24, pady=(0, 14), sticky="w")
 
         options = ctk.CTkFrame(self, corner_radius=14, fg_color=("gray92", "gray17"))
         options.grid(row=1, column=0, padx=18, pady=(6, 6), sticky="ew")
@@ -237,6 +230,24 @@ class MainWindow(ctk.CTk):
             padx=(0, 18),
             pady=(6, 10),
             sticky="w",
+        )
+        # One full-width start button under the mode cards: the hero column is
+        # too narrow for it once the window is clamped to a small work area.
+        self.launch_button = ctk.CTkButton(
+            options,
+            text="开始游戏",
+            height=52,
+            corner_radius=12,
+            font=ctk.CTkFont(size=17, weight="bold"),
+            command=self.on_launch,
+        )
+        self.launch_button.grid(
+            row=tier_row + 1,
+            column=0,
+            columnspan=5,
+            padx=(18, 18),
+            pady=(2, 14),
+            sticky="ew",
         )
 
         env = ctk.CTkFrame(self, fg_color="transparent")
@@ -395,7 +406,9 @@ class MainWindow(ctk.CTk):
                 fix_command=self.open_settings,
             )
 
-        if report.wwmi.ok and report.wwmi.path is not None:
+        if self._overtone_only:
+            self.card_wwmi.set(True, "Overtone 专用版不需要 XXMI")
+        elif report.wwmi.ok and report.wwmi.path is not None:
             detail = str(report.wwmi.path)
             if report.wwmi.version:
                 detail += f"  (WWMI {report.wwmi.version})"
@@ -414,16 +427,19 @@ class MainWindow(ctk.CTk):
         dx12_prepared = (self.app.paths.modes / "dx12" / "dxgi.dll").is_file()
         overtone_prepared = (self.app.paths.modes / "overtone" / "dxgi.dll").is_file()
         if overtone_mode:
+            ready = overtone_prepared or self._overtone_only
+            if self._overtone_only:
+                detail = "DX12 Overtone：点开始游戏时部署汉化运行时"
+            elif overtone_prepared:
+                detail = "DX12 Overtone：dxgi.dll + d3d12.dll 已准备"
+            else:
+                detail = "未找到 Overtone payload（%APPDATA%\\Overtone\\payload）"
             self.card_reshade.set(
-                overtone_prepared,
-                (
-                    "DX12 Overtone：dxgi.dll + d3d12.dll 已准备"
-                    if overtone_prepared
-                    else "未找到 Overtone payload（%APPDATA%\\Overtone\\payload）"
-                ),
-                fix_text="" if overtone_prepared else "设置",
-                fix_command=None if overtone_prepared else self.open_settings,
-                warn=not overtone_prepared,
+                ready,
+                detail,
+                fix_text="" if ready else "设置",
+                fix_command=None if ready else self.open_settings,
+                warn=not ready,
             )
             self.card_addon.set(
                 True, "Overtone 模式不使用 ReShade / wwmi_dx12；启动时部署 4 个文件"
@@ -521,7 +537,12 @@ class MainWindow(ctk.CTk):
         )
 
         dx11_ready = bool(report.game is not None and report.wwmi.ok)
-        if overtone_mode and overtone_prepared and report.game is not None:
+        if self._overtone_only and report.game is not None:
+            self._set_banner(
+                "Overtone 专用版就绪：点下方开始游戏，部署汉化运行时并启动。",
+                "#4ade80",
+            )
+        elif overtone_mode and overtone_prepared and report.game is not None:
             self._set_banner(
                 "DX12 Overtone 就绪：复制 Overtone 运行时并以 -dx12 -d3d12 -krqlv=<档位> 启动。",
                 "#4ade80",
@@ -632,7 +653,7 @@ class MainWindow(ctk.CTk):
             text=desc,
             anchor="w",
             justify="left",
-            wraplength=640,
+            wraplength=520,
             font=ctk.CTkFont(size=11),
             text_color=("gray40", "gray65"),
         )
