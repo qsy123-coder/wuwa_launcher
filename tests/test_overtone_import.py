@@ -21,7 +21,8 @@ def add_mod(root: Path, relative: str, converted: bool) -> Path:
     (path / ".JASM_ModConfig.json").write_text("{}", encoding="utf-8")
     if converted:
         (path / "overtone.mod.toml").write_text(
-            'id = "x"\nname = "x"\nobject = "lily"\n', encoding="utf-8"
+            'format = 63\nid = "x"\nname = "x"\nobject = "lily"\n',
+            encoding="utf-8",
         )
     return path
 
@@ -84,8 +85,24 @@ class CustomIniTests(unittest.TestCase):
             mod = root / "Alpha"
             mod.mkdir()
             (mod / "Alpha.ini").write_text("[TextureOverrideA]\n", encoding="utf-8")
-            (mod / "overtone.mod.toml").write_text('id = "x"\n', encoding="utf-8")
+            (mod / "overtone.mod.toml").write_text(
+                'format = 63\nid = "x"\n', encoding="utf-8"
+            )
             self.assertEqual(undescribed_mods(root), [])
+
+    def test_old_format_description_is_pending_again(self) -> None:
+        """A 26.1114 description (format 43) is refused by the 26.1130 runtime."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "Mods"
+            root.mkdir()
+            old = add_mod(root, "character/lily/Old", converted=False)
+            (old / "overtone.mod.toml").write_text(
+                'format = 43\nid = "x"\n', encoding="utf-8"
+            )
+            new = add_mod(root, "character/lily/New", converted=True)
+            self.assertEqual(undescribed_mods(root), [old])
+            self.assertEqual(pending_undescribed(root, None), [old])
+            self.assertNotIn(new, undescribed_mods(root))
 
 
 class IntakeLockTests(unittest.TestCase):

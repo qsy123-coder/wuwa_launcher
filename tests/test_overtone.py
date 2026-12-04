@@ -350,7 +350,8 @@ class EnsureOvertoneLibraryTests(unittest.TestCase):
         (path / ".JASM_ModConfig.json").write_text("{}", encoding="utf-8")
         if described:
             (path / "overtone.mod.toml").write_text(
-                chr(10).join(['id = "x"', 'name = "x"', ""]), encoding="utf-8"
+                chr(10).join(['format = 63', 'id = "x"', 'name = "x"', ""]),
+                encoding="utf-8",
             )
 
     def test_creates_settings_and_profile(self) -> None:

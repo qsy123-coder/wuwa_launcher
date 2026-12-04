@@ -91,3 +91,48 @@ Language=zh-CN
 - `--status`：`detected_mode=overtone`、`overtone_problems=[]`、
   `overtone_deployed=true`。
 - 部署后 `Win64` 四个文件的 SHA-256 与 pin 完全一致。
+
+## 模组显示不了（"打开 Timbre 更新"）：描述格式 43 vs 63
+
+换到 Overtone 26.1130.2 后，旧库里由 Timbre 26.1114.0 写的
+`overtone.mod.toml` 全是 `format = 43`，而 26.1130.2 运行时读
+`description = 63 / export = 26`，于是每张图都报：
+
+```
+its overtone.mod.toml would not read: the description states format 43,
+older than this build reads; this runtime reads format 63 and export 26
+```
+
+这是**版本配对**问题，不是汉化问题：DLL 与描述必须同一代。
+
+### 修复
+
+1. **Timbre 升到 26.1130.2**（官方 `tonewright/overtone-releases`，
+   `Timbre_26.1130.2_x64-setup.exe`）。安装包 SHA-256
+   `79b34058…5635` 与签名索引 `index.toml` 的条目一致；索引里 26.1130.2
+   的契约为 `description = 63, export = 26`。
+2. Timbre 26.1130.2 首次运行会把整个库重写成 `format = 63`（本例 22 个
+   描述全部升级）。之后最新一次游戏内日志为
+   `10 mods drawn ...`，不再有 format 43 拒绝；之前被拒的达妮娅也
+   `arrived` 绘制。
+3. 便携包的 `payload\timbre` 同步换成 26.1130.2。
+
+### 启动器侧的两处配套
+
+- **旧格式视为未描述**：`undescribed_mods()` 现在把
+  `format < 63` 的描述也算作需要 Timbre，这样用户升级运行时后，
+  下次启动会自动跑一次 Timbre 把旧库升级，不会卡在
+  "打开 Timbre 更新"。
+- **Timbre 26.1130.2 的内存补丁偏移**：`timbre_guard.py` 里进程扫描
+  助手（`Process32FirstW/NextW`）与游戏运行时闸门的 RVA 重新定位：
+  - 扫描助手：`0xB728CD → 0xCDEF2F`，结果点 `0xB72A4E → 0xCDF0B7`
+  - 闸门调用：`0x192B18A → 0x1C69236`（仍为 `FF 50 28`）
+  - Frida 脚本里的偏移同步更新；`272` 个测试全部通过。
+
+### 注意
+
+- 现在 **Timbre 与 Overtone 必须同代**：26.1114 的 Timbre 拒绝写
+  26.1130 的库（日志 `this build leaves the library alone`），反之
+  26.1130 的运行时拒读 26.1114 的描述。便携包已自带匹配的 26.1130.2。
+- 回滚：`data\backups\timbre-261114\timbre.exe` 是旧 Timbre；但回滚
+  Timbre 时要连 Overtone 一起回滚到 26.1114，否则格式仍然不匹配。

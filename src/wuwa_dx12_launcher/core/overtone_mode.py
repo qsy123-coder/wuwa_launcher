@@ -410,7 +410,9 @@ def ensure_overtone_library(
             return info
 
     roots = iter_mod_roots(effective)
-    described = sum(1 for path in roots if (path / MOD_TOML).is_file())
+    from .overtone_import import description_is_current
+
+    described = sum(1 for path in roots if description_is_current(path))
     info["total"] = len(roots)
     info["described"] = described
     if not roots:

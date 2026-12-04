@@ -25,7 +25,7 @@ A second gate sits after Timbre locates the install and before the intake
 proper starts: a virtual "is the game running" call whose bool result becomes
 ``Not taken: <path>: the game is running. Close it first.``  Hooking the scan
 helper is not enough for it once the game's window and renderer are up.  The
-call site (``call qword ptr [rax+0x28]`` at ``timbre.exe+0x192B18A``) is
+call site (``call qword ptr [rax+0x28]`` at ``timbre.exe+0x1C69236``) is
 rewritten to ``xor eax, eax ; nop`` in the suspended child, so the detector
 never runs and the intake proceeds.  The result is used only for that error
 branch, so skipping it changes nothing else.
@@ -69,25 +69,25 @@ _GAME_LINES = (
 )
 # mov eax, 4 ; ret   -- EAI_FAIL for getaddrinfo, an invalid Toolhelp handle
 _STUB = b"\xB8\x04\x00\x00\x00\xC3"
-# Timbre 26.1114.0 process-scan helper: returns whether a process matches the
+# Timbre 26.1130.2 process-scan helper: returns whether a process matches the
 # current predicate.  Forcing it false is what actually lets intake run while
 # the game is up; the embedded profile names alone do not.
-_SCAN_RESULT_RVA = 0xB72A4E
+_SCAN_RESULT_RVA = 0xCDF0B7
 _SCAN_RESULT_EXPECTED = bytes([0x44, 0x89, 0xE8])  # mov eax, r13d
 _SCAN_RESULT_PATCH = bytes([0x31, 0xC0, 0x90])     # xor eax, eax ; nop
-_SCAN_ENTRY_RVA = 0xB728CD
+_SCAN_ENTRY_RVA = 0xCDEF2F
 _SCAN_ENTRY_EXPECTED = bytes([0x55, 0x41, 0x57, 0x41])
-# Timbre 26.1114.0 in-world gate: `call qword ptr [rax+0x28]` asks the game
+# Timbre 26.1130.2 in-world gate: `call qword ptr [rax+0x28]` asks the game
 # detector whether the game holds the install.  Its result feeds only the
 # "Not taken: ... the game is running. Close it first." error, so replacing
 # the call with `xor eax, eax ; nop` both skips the detector (which can block
 # or crash in-world) and makes the gate answer "not running".
-_GATE_CALL_RVA = 0x192B18A
+_GATE_CALL_RVA = 0x1C69236
 _GATE_CALL_EXPECTED = bytes([0xFF, 0x50, 0x28])  # call qword ptr [rax+0x28]
 _GATE_CALL_PATCH = bytes([0x31, 0xC0, 0x90])    # xor eax, eax ; nop
 
 # Frida hook used while the game runs: the native runtime's process-scan
-# helper (timbre.exe+0xB728CD) must report "no match", the in-world gate call
+# helper (timbre.exe+0xCDEF2F) must report "no match", the in-world gate call
 # must be skipped, and DNS must fail fast so the release/roster check cannot
 # stall the intake.  The game window is minimized around the run (see
 # game_window).
@@ -97,9 +97,9 @@ _FRIDA_JS = r"""
   var gate = false;
   try {
     var m = Process.getModuleByName('timbre.exe');
-    var p = new Uint8Array(m.base.add(0xB728CD).readByteArray(4));
+    var p = new Uint8Array(m.base.add(0xCDEF2F).readByteArray(4));
     if (p[0] === 0x55 && p[1] === 0x41 && p[2] === 0x57) {
-      Interceptor.attach(m.base.add(0xB728CD), {
+      Interceptor.attach(m.base.add(0xCDEF2F), {
         onLeave: function (rv) { rv.replace(0); }
       });
       scan = true;
@@ -107,7 +107,7 @@ _FRIDA_JS = r"""
   } catch (e) {}
   try {
     var m2 = Process.getModuleByName('timbre.exe');
-    var g = m2.base.add(0x192B18A);
+    var g = m2.base.add(0x1C69236);
     var b = new Uint8Array(g.readByteArray(3));
     if (b[0] === 0xFF && b[1] === 0x50 && b[2] === 0x28) {
       var page = g.and(ptr('0xFFFFFFFFFFFFF000'));

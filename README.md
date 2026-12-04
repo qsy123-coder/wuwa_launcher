@@ -122,6 +122,12 @@ intake（首次 10–60 秒），不需要另装 Timbre 或设置路径；状态
 用「Mod 管理 → Timbre 导入」手动执行。新 Mod 入库后，在 Overtone Home 点
 **Read the library again**，或重进游戏。
 
+Timbre 与 Overtone 必须同一代：`overtone.mod.toml` 的 `format` 就是描述契约，
+26.1130.2 运行时读 `format 63 / export 26`，26.1114 的 Timbre 写的是 `format 43`，
+混用会报“打开 Timbre 更新”。便携包已自带 **Timbre 26.1130.2**；启动器把
+`format < 63` 的描述也算作“未描述”，下次启动会自动让 Timbre 重写旧库，升级后
+不需要手动删 `overtone.mod.toml`。
+
 ```powershell
 # 只切换文件（不启动）
 wuwa-dx12-launcher --switch overtone --no-launch

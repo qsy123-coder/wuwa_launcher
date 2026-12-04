@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -160,19 +161,44 @@ def timbre_running() -> bool:
     return bool(timbre_processes())
 
 
+# Overtone 26.1130.2 reads description format 63 / export 26.  A library
+# written by Timbre 26.1114 is format 43 and the runtime refuses every one of
+# those mods ("open Timbre and update"), so an old-format description counts
+# as undescribed and the launcher asks Timbre to rewrite it.
+MIN_DESCRIPTION_FORMAT = 63
+
+
+def description_format(path: Path) -> int | None:
+    """The ``format = N`` a Mod's overtone.mod.toml declares, if any."""
+    try:
+        with (path / MOD_TOML).open("r", encoding="utf-8", errors="replace") as handle:
+            head = handle.read(2048)
+    except OSError:
+        return None
+    match = re.search(r"^\s*format\s*=\s*(\d+)", head, re.MULTILINE)
+    return int(match.group(1)) if match else None
+
+
+def description_is_current(path: Path) -> bool:
+    found = description_format(path)
+    return found is not None and found >= MIN_DESCRIPTION_FORMAT
+
+
 def undescribed_mods(root: Path | str) -> list[Path]:
-    """Mod folders Overtone has no description for yet.
+    """Mod folders Overtone cannot draw from their current description.
 
     Every root returned by :func:`iter_mod_roots` is a real mod folder (it has
     a ``mod.ini``/custom ``*.ini``, a JASM config or a description), so a root
     without ``overtone.mod.toml`` needs Timbre's intake.  Requiring ``mod.ini``
     here used to skip folders whose ini has another name, which left them
-    invisible to both Overtone and the auto-intake.
+    invisible to both Overtone and the auto-intake.  A description older than
+    the runtime's format counts too: replacing the runtime does not rewrite
+    the library, and only Timbre can.
     """
     return [
         path
         for path in iter_mod_roots(Path(root))
-        if not (path / MOD_TOML).is_file()
+        if not description_is_current(path)
     ]
 
 
