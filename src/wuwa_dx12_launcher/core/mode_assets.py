@@ -274,7 +274,12 @@ class ModeAssetStore:
         the portable build (``payload\\overtone``), then Overtone's own cache
         at ``%APPDATA%\\Overtone\\payload``.
         """
-        if self._overtone_staged():
+        # Presence is not enough: a staged copy from an older Overtone build
+        # stayed in place after a version bump (the 26.1114 runtimes next to a
+        # 26.1130 payload), so the deploy kept the old, English host.  Restage
+        # whenever the staged hashes no longer match the pins; allow_drift
+        # keeps the old behaviour of accepting whatever is already staged.
+        if self._overtone_staged() and not self.overtone_problems():
             return {
                 src: sha256_file(self.overtone / dst)
                 for src, (dst, _) in OVERTONE_FILES.items()

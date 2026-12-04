@@ -37,3 +37,8 @@ tools/swapchain_proxy/*.dll
 *.pfx
 private_key.*
 .env
+
+# Third-party Overtone localization patches (big zips; consumed by
+# tools/build_payload.py, never committed)
+overtone_汉化/
+.tmp_hanhua/

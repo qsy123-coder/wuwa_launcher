@@ -100,8 +100,9 @@ class AppConfig:
     swapchain_proxy: str = ""
     # Overtone DX12 mode (replicated from Timbre).  Payload defaults to
     # %APPDATA%\Overtone\payload; pin_drift allows a payload newer than the
-    # pinned Overtone 26.1114.0 hashes; direct starts Client-Win64-Shipping.exe
-    # instead of Kuro's wrapper (Timbre's start_client_directly option).
+    # pinned Overtone build hashes (26.1130.2 zh-CN); direct starts
+    # Client-Win64-Shipping.exe instead of Kuro's wrapper (Timbre's
+    # start_client_directly option).
     overtone_payload: str = ""
     overtone_allow_drift: bool = False
     overtone_start_client_directly: bool = False

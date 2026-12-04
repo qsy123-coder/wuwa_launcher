@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import tempfile
@@ -161,6 +162,46 @@ def _ini(*runtime_lines: str) -> str:
             "",
         ]
     )
+
+
+class OvertoneRestageTests(unittest.TestCase):
+    def test_stale_staged_copy_is_replaced(self) -> None:
+        """A version bump must replace the staged host, not keep the old one.
+
+        ``ensure_overtone`` used to return as soon as all four names existed,
+        so the 26.1114 English ``dxgi.dll`` stayed staged under a 26.1130
+        payload and every deploy copied it back into Win64.
+        """
+        from wuwa_dx12_launcher.core import mode_assets as assets
+        from wuwa_dx12_launcher.core import overtone_mode as runtime
+
+        new = b"zh-cn dxgi host" * 64
+        files = {
+            "overtone-dxgi.dll": ("dxgi.dll", hashlib.sha256(new).hexdigest())
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            root = make_game(base)
+            payload = base / "payload"
+            payload.mkdir()
+            (payload / "overtone-dxgi.dll").write_bytes(new)
+            game = build_game_paths(root)
+            with mock.patch.object(assets, "OVERTONE_FILES", files), mock.patch.object(
+                assets, "OVERTONE_WIN64_FILES", ("dxgi.dll",)
+            ), mock.patch.object(runtime, "OVERTONE_FILES", files):
+                store = ModeAssetStore(
+                    base / "appdata",
+                    game,
+                    base / "wwmi",
+                    require_legacy_proxy=False,
+                    overtone_payload=payload,
+                )
+                store.overtone.mkdir(parents=True, exist_ok=True)
+                (store.overtone / "dxgi.dll").write_bytes(b"old english host")
+                store.ensure_overtone()
+                self.assertEqual(
+                    (store.overtone / "dxgi.dll").read_bytes(), new
+                )
 
 
 class FadeKeyTests(unittest.TestCase):

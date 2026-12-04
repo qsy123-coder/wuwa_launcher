@@ -17,6 +17,7 @@ import json
 import os
 import shutil
 import sys
+import zipfile
 from datetime import datetime
 from pathlib import Path
 
@@ -26,6 +27,11 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 from wuwa_dx12_launcher.core.dlss5_config import seed_dlss5_config  # noqa: E402
+from wuwa_dx12_launcher.core.errors import AppError  # noqa: E402
+from wuwa_dx12_launcher.core.overtone_mode import (  # noqa: E402
+    OVERTONE_VERSION,
+    verify_payload,
+)
 from wuwa_dx12_launcher.core.reshade_config import sanitize_reshade_ini  # noqa: E402
 
 
@@ -36,6 +42,81 @@ def sha256_file(path: Path) -> str:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+ZH_ZIP_DIR = ROOT / "overtone_汉化"
+ZH_MARKERS = ("简中", "简体中文")
+
+
+def find_overtone_zh_zip(version: str = OVERTONE_VERSION) -> Path | None:
+    """Newest zh-CN Overtone patch zip for *version* in ``overtone_汉化``."""
+    if not ZH_ZIP_DIR.is_dir():
+        return None
+    found: list[Path] = []
+    for item in ZH_ZIP_DIR.glob("*.zip"):
+        name = item.name
+        if not any(marker in name for marker in ZH_MARKERS):
+            continue
+        if version not in name:
+            continue
+        found.append(item)
+    if not found:
+        return None
+    return max(found, key=lambda path: path.stat().st_mtime)
+
+
+def stage_overtone_zh(
+    target: Path, zip_path: Path, version: str = OVERTONE_VERSION
+) -> dict[str, object]:
+    """Swap the staged Overtone host and settings for the zh-CN build.
+
+    The patch zip holds the patched ``dxgi.dll`` (Chinese strings compiled
+    in; Overtone 26.1114.0 has no translation lookup at all) and the matching
+    ``overtone.settings.json`` with its ``translations`` table.  Only those
+    two files change: ``overtone-d3d12.dll`` and ``dxcompiler.dll`` are the
+    same across both builds.
+    """
+    with zipfile.ZipFile(zip_path) as archive:
+        members: dict[str, str] = {}
+        for name in archive.namelist():
+            if name.endswith("/"):
+                continue
+            members[Path(name).name] = name
+        dll_name = next((n for n in members if n.lower() == "dxgi.dll"), "")
+        json_name = next(
+            (n for n in members if n.lower() == "overtone.settings.json"), ""
+        )
+        if not dll_name or not json_name:
+            raise SystemExit(f"overtone: {zip_path.name} 缺少 dxgi.dll / overtone.settings.json")
+        dll = archive.read(members[dll_name])
+        settings = archive.read(members[json_name])
+
+    if b"zh-CN" not in dll:
+        raise SystemExit(f"overtone: {zip_path.name} 的 dxgi.dll 不含 zh-CN 字符串")
+    if version.encode("ascii") not in dll:
+        raise SystemExit(f"overtone: {zip_path.name} 的 dxgi.dll 不是 Overtone {version}")
+    try:
+        table = json.loads(settings.decode("utf-8-sig"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise SystemExit(f"overtone: {zip_path.name} 的 settings JSON 无法解析：{exc}") from exc
+    zh = (table.get("translations") or {}).get("zh-CN") or {}
+    if not isinstance(zh, dict) or not zh:
+        raise SystemExit(f"overtone: {zip_path.name} 的 settings 没有 translations.zh-CN")
+
+    target.mkdir(parents=True, exist_ok=True)
+    for name, data in (
+        ("overtone-dxgi.dll", dll),
+        ("overtone.settings.json", settings),
+    ):
+        temp = target / f".{name}.tmp"
+        temp.write_bytes(data)
+        os.replace(temp, target / name)
+    return {
+        "version": version,
+        "zh_keys": len(zh),
+        "dxgi_sha256": hashlib.sha256(dll).hexdigest(),
+        "settings_sha256": hashlib.sha256(settings).hexdigest(),
+    }
 
 
 STRAY_SUFFIXES = (".log", ".bak", ".tmp", ".dmp", ".mdmp", ".old", ".orig")
@@ -144,6 +225,7 @@ def build_payload(
     with_shaders: bool,
     overtone_payload: Path | None = None,
     timbre_dir: Path | None = None,
+    overtone_zh: Path | None = None,
 ) -> Path:
     if output.exists():
         shutil.rmtree(output)
@@ -270,10 +352,10 @@ def build_payload(
         "dxcompiler.dll",
         "overtone.settings.json",
     )
+    overtone_out = output / "overtone"
     if overtone_src.is_dir():
         present = [name for name in overtone_names if (overtone_src / name).is_file()]
         if present:
-            overtone_out = output / "overtone"
             overtone_out.mkdir(parents=True, exist_ok=True)
             for name in present:
                 shutil.copy2(overtone_src / name, overtone_out / name)
@@ -289,6 +371,27 @@ def build_payload(
             "the portable build will need Timbre for Overtone mode",
             file=sys.stderr,
         )
+
+    # The launcher pins the zh-CN Overtone build, so the bundled payload must
+    # be that build: the fan patch's dxgi.dll carries the Chinese overlay
+    # strings and its settings table carries the translations block.
+    zh_zip = Path(overtone_zh) if overtone_zh else find_overtone_zh_zip(OVERTONE_VERSION)
+    if overtone_out.is_dir() and zh_zip is not None:
+        info = stage_overtone_zh(overtone_out, zh_zip, OVERTONE_VERSION)
+        print(
+            f"overtone: zh-CN {info['version']} applied from {zh_zip.name} "
+            f"({info['zh_keys']} strings, dxgi {info['dxgi_sha256'][:12]}…)",
+            file=sys.stderr,
+        )
+    if overtone_out.is_dir():
+        try:
+            verify_payload(overtone_out)
+        except AppError as exc:
+            raise SystemExit(
+                f"overtone: 已暂存的 payload 不是 Overtone {OVERTONE_VERSION} zh-CN 汉化版"
+                f"（{exc.detail or exc.message}）。\n"
+                "把汉化 zip 放进 overtone_汉化\\，或用 --overtone-zh 指定它。"
+            ) from exc
 
     # Timbre is the only thing that writes overtone.mod.toml for JASM/XXMI
     # mods.  Ship it beside the runtime so a clean PC gets one-click import
@@ -352,6 +455,15 @@ def main() -> int:
         default=Path(r"F:\Timbre"),
         help="Timbre install folder staged into payload\\timbre (one-click import)",
     )
+    parser.add_argument(
+        "--overtone-zh",
+        type=Path,
+        default=None,
+        help=(
+            "zh-CN Overtone patch zip (default: newest matching "
+            "overtone_汉化\\*简中*Overtone <version>*.zip)"
+        ),
+    )
     args = parser.parse_args()
     if not (args.xxmi_root / "WWMI" / "d3dx.ini").is_file():
         raise SystemExit(f"not an XXMI root: {args.xxmi_root}")
@@ -362,6 +474,7 @@ def main() -> int:
         args.with_shaders,
         args.overtone_payload,
         args.timbre_dir,
+        args.overtone_zh,
     )
     manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
     print(f"payload: {out}")

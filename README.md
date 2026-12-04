@@ -70,14 +70,19 @@ DX11 不自行调用 `3dmloader.Inject`：XXMI 已经处理注入时机和 `extr
 
 `--switch overtone` 复刻 Timbre 26.1114 的 `overtone-launch`：
 
-1. 把 payload 拷进 `Client\Binaries\Win64`，四个文件与 Overtone 自己部署的字节一致：
+1. 把 payload 拷进 `Client\Binaries\Win64`，四个文件与 Overtone 自己部署的字节一致
+   （宿主与设置表是 **Overtone 26.1130.2 衣柜简中** 汉化版，托盘/设置页显示中文）：
 
    | payload | 落盘名 | 作用 |
    |---|---|---|
-   | `overtone-dxgi.dll` | `dxgi.dll` | DXGI/D3D12 Present 宿主 |
+   | `overtone-dxgi.dll` | `dxgi.dll` | DXGI/D3D12 Present 宿主（26.1130.2 zh-CN） |
    | `overtone-d3d12.dll` | `d3d12.dll` | `D3D12CreateDevice` 桩，转给宿主 |
    | `dxcompiler.dll` | `dxcompiler.dll` | DXC v1.9.2607（固定版本） |
-   | `overtone.settings.json` | `overtone.settings.json` | 版本 2 设置表 |
+   | `overtone.settings.json` | `overtone.settings.json` | 版本 2 设置表（含 `translations.zh-CN`） |
+
+   汉化只能在宿主里：26.1114.0 的 `dxgi.dll` 把英文标签编译进去、没有翻译查表，
+   单改 JSON 不会变中文；26.1130.2 的宿主内置 zh-CN 文案，系统语言为 `zh-CN`
+   时自动使用。
 
 2. 启动 Kuro 薄封装 `Wuthering Waves.exe`，参数 `-dx12 -d3d12 -krqlv=<档位>`。
    档位默认自动判断：`Client\Content\HD` 存在 → `hd`，否则 `UHD` → `uhd`，都没有 → `sd`。
@@ -88,6 +93,11 @@ DX11 不自行调用 `3dmloader.Inject`：XXMI 已经处理注入时机和 `extr
 payload 来源按顺序：设置里的 `overtone_payload` → 便携包 `payload\overtone` →
 `%APPDATA%\Overtone\payload`（Timbre 自己缓存的目录）。四个文件按 SHA-256 固定，
 版本更新时在 `core/overtone_mode.py` 里改 pin，或打开 `overtone_allow_drift`。
+
+构建 payload 时 `tools/build_payload.py` 会自动从 `overtone_汉化\` 里取与固定版本
+一致的汉化 zip（也可 `--overtone-zh <zip>` 指定）：把 zip 内的 `dxgi.dll` 落成
+`overtone-dxgi.dll`、`overtone.settings.json` 原样落盘，并在结束时按 pin 校验，
+版本对不上直接失败，避免打出仍然是英文的包。
 
 干净机器第一次切到 Overtone 时，启动器会自动写 `%APPDATA%\Overtone\settings.ini`
 （`[Game.wuwa] Library=<库>`、`Install=<游戏目录>`、`Organize=1`）并在库里建空

@@ -1,5 +1,13 @@
 """Overtone DX12 launch mode, replicated from Timbre 26.1114.
 
+The runtime this launcher ships is the localized Overtone 26.1130.2 build
+(``Overtone 衣柜简中``): its ``dxgi.dll`` carries the zh-CN overlay strings and
+its ``overtone.settings.json`` carries the matching ``translations`` table.
+Overtone 26.1114.0 could not be localized that way — its labels are compiled
+in English, with no translation lookup — so the overlay stayed English
+whatever the JSON said.  ``overtone-d3d12.dll`` and ``dxcompiler.dll`` are
+unchanged across the two builds.
+
 Timbre's ``overtone-launch`` starts Wuthering Waves on DirectX 12 like this:
 
 1. Deploy the Overtone payload into ``Client/Binaries/Win64``:
@@ -24,9 +32,9 @@ Timbre's ``overtone-launch`` starts Wuthering Waves on DirectX 12 like this:
    ``=== run started 2026-11-21 00:29:29 by overtone 26.1114.0 in Wuthering
    Waves, process 35872 ===``
 
-The payload is byte-identical to the files Overtone deploys itself (the
-SHA-256 pins below are the ones observed in Timbre's Overtone 26.1114.0
-payload under ``%APPDATA%\\Overtone\\payload``).
+The payload is byte-identical to the files Overtone deploys itself.  The pins
+below are the zh-CN 26.1130.2 build (``overtone_汉化`` patches); the other two
+files still match Timbre's Overtone 26.1114.0 payload.
 """
 
 from __future__ import annotations
@@ -44,11 +52,14 @@ import psutil
 from . import startup_log
 from .errors import AppError, ErrorCode
 
-# payload name -> (deployed name, SHA-256 of Overtone 26.1114.0)
+# payload name -> (deployed name, SHA-256)
+# dxgi/settings: Overtone 26.1130.2 zh-CN (衣柜简中) build, which renders the
+# overlay in Chinese on a zh-CN Windows.  d3d12/dxcompiler: unchanged from
+# Overtone 26.1114.0.
 OVERTONE_FILES: dict[str, tuple[str, str]] = {
     "overtone-dxgi.dll": (
         "dxgi.dll",
-        "b02108bcf244dd44012192a1c63f1c79c168ba61138cc61f5cbd0e2a5b02e5ab",
+        "613acaf37b755c4c3a9b9c5de9d5b0bbe5f532ec1eba05d220800909f879c8de",
     ),
     "overtone-d3d12.dll": (
         "d3d12.dll",
@@ -60,13 +71,13 @@ OVERTONE_FILES: dict[str, tuple[str, str]] = {
     ),
     "overtone.settings.json": (
         "overtone.settings.json",
-        "14ff4ea11f516c713b7aae0dbdc9196aad783cd446ff792802345c48c071a4b1",
+        "8a8c50abd84c8540ac08d379f905b3289501c5bfda2f36024d11952a678edc26",
     ),
 }
 
 OVERTONE_DEPLOYED = {src: dst for src, (dst, _) in OVERTONE_FILES.items()}
 OVERTONE_PINS = {src: digest for src, (_, digest) in OVERTONE_FILES.items()}
-OVERTONE_VERSION = "26.1114.0"
+OVERTONE_VERSION = "26.1130.2"
 
 # Overtone persists the Settings page in %APPDATA%\Overtone\settings.ini under
 # [Runtime.<game>] (NoProximityFade lands there when its hotkey is used).  The
@@ -478,7 +489,7 @@ def verify_payload(
     payload: Path | str,
     allow_drift: bool = False,
 ) -> dict[str, str]:
-    """Check a payload directory against the pinned Overtone 26.1114.0 hashes."""
+    """Check a payload directory against the pinned Overtone build hashes."""
     root = Path(payload)
     hashes: dict[str, str] = {}
     problems: list[str] = []
@@ -495,7 +506,7 @@ def verify_payload(
         raise AppError(
             ErrorCode.OVERTONE_PAYLOAD_MISSING,
             "Overtone payload 校验失败",
-            hint="换成与 Overtone 26.1114.0 一致的 payload，或允许版本漂移",
+            hint=f"换成与 Overtone {OVERTONE_VERSION} 一致的 payload，或允许版本漂移",
             detail="; ".join(problems),
             context={"payload": str(root)},
         )
