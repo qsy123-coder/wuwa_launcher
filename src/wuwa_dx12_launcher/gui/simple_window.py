@@ -68,8 +68,8 @@ class SimpleWindow(ctk.CTk):
         ctk.set_appearance_mode("dark")
         ctk.set_default_color_theme("blue")
         self.title(f"{APP_NAME}  v{__version__}")
-        self.geometry("700x980")
-        self.minsize(660, 880)
+        self.geometry("620x540")
+        self.minsize(600, 500)
         self.grid_columnconfigure(0, weight=1)
         self._build()
         self.protocol("WM_DELETE_WINDOW", self._close)
@@ -80,12 +80,12 @@ class SimpleWindow(ctk.CTk):
     # ------------------------------------------------------------------ ui
     def _build(self) -> None:
         header = ctk.CTkFrame(self, fg_color="transparent")
-        header.grid(row=0, column=0, padx=28, pady=(24, 8), sticky="ew")
+        header.grid(row=0, column=0, padx=26, pady=(16, 4), sticky="ew")
         header.grid_columnconfigure(0, weight=1)
         ctk.CTkLabel(
             header,
             text="鸣潮 Mod 一键启动",
-            font=ctk.CTkFont(size=26, weight="bold"),
+            font=ctk.CTkFont(size=23, weight="bold"),
             anchor="w",
         ).grid(row=0, column=0, sticky="w")
         ctk.CTkLabel(
@@ -94,10 +94,10 @@ class SimpleWindow(ctk.CTk):
             font=ctk.CTkFont(size=12),
             text_color=("gray40", "gray65"),
             anchor="w",
-        ).grid(row=1, column=0, sticky="w", pady=(4, 0))
+        ).grid(row=1, column=0, sticky="w", pady=(2, 0))
 
         card = ctk.CTkFrame(self, corner_radius=14, fg_color=("gray92", "gray17"))
-        card.grid(row=1, column=0, padx=24, pady=12, sticky="ew")
+        card.grid(row=1, column=0, padx=24, pady=(6, 8), sticky="ew")
         card.grid_columnconfigure(1, weight=1)
         self.game_value = self._row(card, 0, "游戏")
         self.mods_value = self._row(card, 1, "Mod")
@@ -112,12 +112,12 @@ class SimpleWindow(ctk.CTk):
         self.primary = ctk.CTkButton(
             self,
             text="正在准备 ...",
-            height=54,
-            font=ctk.CTkFont(size=17, weight="bold"),
+            height=46,
+            font=ctk.CTkFont(size=16, weight="bold"),
             command=self._on_start,
             state="disabled",
         )
-        self.primary.grid(row=base_row, column=0, padx=24, pady=(10, 6), sticky="ew")
+        self.primary.grid(row=base_row, column=0, padx=24, pady=(8, 4), sticky="ew")
 
         self.download = ctk.CTkButton(
             self,
@@ -141,10 +141,10 @@ class SimpleWindow(ctk.CTk):
             font=ctk.CTkFont(size=12),
             text_color=("gray35", "gray70"),
         )
-        self.status.grid(row=base_row + 2, column=0, padx=28, pady=(4, 6), sticky="ew")
+        self.status.grid(row=base_row + 2, column=0, padx=28, pady=(2, 4), sticky="ew")
 
         footer = ctk.CTkFrame(self, fg_color="transparent")
-        footer.grid(row=base_row + 3, column=0, padx=24, pady=(4, 18), sticky="ew")
+        footer.grid(row=base_row + 3, column=0, padx=24, pady=(2, 12), sticky="ew")
         for index in range(4):
             footer.grid_columnconfigure(index, weight=1)
         for index, (text, command) in enumerate(
@@ -158,7 +158,7 @@ class SimpleWindow(ctk.CTk):
             ctk.CTkButton(
                 footer,
                 text=text,
-                height=30,
+                height=28,
                 fg_color="transparent",
                 border_width=1,
                 text_color=("gray20", "gray80"),
@@ -174,10 +174,23 @@ class SimpleWindow(ctk.CTk):
             width=64,
             anchor="w",
             text_color=("gray40", "gray60"),
-        ).grid(row=row, column=0, padx=(18, 8), pady=8, sticky="w")
+        ).grid(row=row, column=0, padx=(18, 8), pady=5, sticky="w")
         value = ctk.CTkLabel(parent, text="检测中 ...", anchor="w")
-        value.grid(row=row, column=1, padx=(0, 18), pady=8, sticky="ew")
+        value.grid(row=row, column=1, padx=(0, 18), pady=5, sticky="ew")
         return value
+
+    def _fit_natural(self) -> None:
+        """Shrink/grow to the content's requested size.
+
+        A fixed height either clipped the footer or left a large blank band;
+        asking Tk for the natural size after the rows are populated keeps the
+        window tight at any DPI.  minsize() still enforces a usable floor.
+        """
+        try:
+            self.update_idletasks()
+            self.tk.call("wm", "geometry", self._w, "")
+        except Exception:
+            pass
 
     # ------------------------------------------------------------------ modes
     def _mode_card(self, row: int, index: int, key: str, title: str, desc: str) -> None:
@@ -188,7 +201,7 @@ class SimpleWindow(ctk.CTk):
             border_width=1,
             border_color=("gray78", "gray32"),
         )
-        frame.grid(row=row, column=0, padx=24, pady=(0, 6), sticky="ew")
+        frame.grid(row=row, column=0, padx=24, pady=(0, 4), sticky="ew")
         frame.grid_columnconfigure(1, weight=1)
         radio = ctk.CTkRadioButton(
             frame,
@@ -198,24 +211,24 @@ class SimpleWindow(ctk.CTk):
             value=key,
             command=lambda k=key: self._on_mode(k),
         )
-        radio.grid(row=0, column=0, rowspan=2, padx=(12, 6), pady=10, sticky="n")
+        radio.grid(row=0, column=0, rowspan=2, padx=(12, 6), pady=6, sticky="n")
         title_label = ctk.CTkLabel(
             frame,
             text=title,
             anchor="w",
-            font=ctk.CTkFont(size=14, weight="bold"),
+            font=ctk.CTkFont(size=13, weight="bold"),
         )
-        title_label.grid(row=0, column=1, sticky="w", pady=(8, 0))
+        title_label.grid(row=0, column=1, sticky="w", pady=(4, 0))
         desc_label = ctk.CTkLabel(
             frame,
             text=desc,
             anchor="w",
             justify="left",
-            wraplength=470,
-            font=ctk.CTkFont(size=11),
+            wraplength=430,
+            font=ctk.CTkFont(size=10),
             text_color=("gray40", "gray65"),
         )
-        desc_label.grid(row=1, column=1, sticky="w", pady=(0, 8), padx=(0, 10))
+        desc_label.grid(row=1, column=1, sticky="w", pady=(0, 4), padx=(0, 10))
         for widget in (frame, title_label, desc_label):
             widget.bind("<Button-1>", lambda _e, k=key: self._select_mode(k))
         self.mode_radios[key] = radio
@@ -319,6 +332,8 @@ class SimpleWindow(ctk.CTk):
         self._highlight_mode(saved)
         self.primary.configure(text="开始游戏", state="normal", command=self._on_start)
         self._refresh_values()
+        self.after(250, self._fit_natural)
+        self.after(900, self._fit_natural)
         if self._overtone_only:
             self.status.configure(text="Overtone 便携包已就绪：点“开始游戏”进入衣柜。")
 
