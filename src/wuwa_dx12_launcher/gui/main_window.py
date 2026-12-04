@@ -24,7 +24,7 @@ if TYPE_CHECKING:
 
 RESHADE_DOWNLOAD = "https://reshade.me/#download"
 
-MODE_LABELS = {"dx12": "DX12 ReShade", "overtone": "DX12 Overtone", "dx11": "DX11 XXMI"}
+MODE_LABELS = {"dx12": "DX12 WWMI", "overtone": "DX12 Overtone", "dx11": "DX11 XXMI"}
 
 # The three launch chains, described where the user picks one.
 MODE_OPTIONS = (
@@ -34,14 +34,14 @@ MODE_OPTIONS = (
         "XXMI / WWMI 3DMigoto · ReShade 滤镜 · RenoDX DLSS5 · 插帧",
     ),
     (
-        "dx12",
-        "DX12 ReShade",
-        "原生 DX12 · ReShade 滤镜 · RenoDX DLSS5 · 不含 Overtone",
-    ),
-    (
         "overtone",
         "DX12 Overtone",
-        "Overtone 衣柜（简体中文）· 模组按角色管理 · 不含 ReShade / DLSS5",
+        "Overtone 衣柜（简体中文）· 模组按角色管理 · 不含滤镜 / DLSS5",
+    ),
+    (
+        "dx12",
+        "DX12 WWMI 版本",
+        "原生 DX12 · WWMI 模组加载 · RenoDX DLSS5 · 不含 Overtone",
     ),
 )
 MODE_VALUES = list(MODE_LABELS.values())
@@ -124,7 +124,7 @@ class MainWindow(ctk.CTk):
 
         ctk.CTkLabel(
             hero_left,
-            text=("DX12 Overtone 专用版" if self._overtone_only else "DX11 XXMI  ·  DX12 ReShade  ·  DX12 Overtone"),
+            text=("DX12 Overtone 专用版" if self._overtone_only else "DX11 XXMI  ·  DX12 Overtone  ·  DX12 WWMI"),
             font=ctk.CTkFont(size=12),
             text_color=("gray40", "gray60"),
             anchor="w",
@@ -612,7 +612,7 @@ class MainWindow(ctk.CTk):
             return
         target = self.mode_var.get()
         if hasattr(self, "mode_chip"):
-            self.mode_chip.configure(text=MODE_LABELS.get(target, "DX12 ReShade"))
+            self.mode_chip.configure(text=MODE_LABELS.get(target, "DX12 WWMI"))
         ready = bool(
             self.report
             and self.report.game is not None

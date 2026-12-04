@@ -224,13 +224,13 @@ dist\WuWaLauncher-Overtone-0.5.11-<日期>.zip
 - 三张可点选的启动方式卡片，选中项高亮；
 - 每张卡片写清链路：
   - **DX11 XXMI（推荐）**：XXMI / WWMI 3DMigoto · ReShade 滤镜 · RenoDX DLSS5 · 插帧
-  - **DX12 ReShade**：原生 DX12 · ReShade 滤镜 · RenoDX DLSS5 · 不含 Overtone
-  - **DX12 Overtone**：Overtone 衣柜（简体中文）· 模组按角色管理 · 不含 ReShade / DLSS5
+  - **DX12 Overtone**：Overtone 衣柜（简体中文）· 模组按角色管理 · 不含滤镜 / DLSS5
+  - **DX12 WWMI 版本**：原生 DX12 · WWMI 模组加载 · RenoDX DLSS5 · 不含 Overtone
 - 底部只有一个“开始游戏”按钮，按当前选中的方式启动；启动失败/回滚后按钮会改成
   “用 DX11 开始游戏”或“一键修复”，选择卡片仍可切换。
 
 高级界面（非便携或打开高级设置）同样把原来的分段选择器换成三张说明卡片，
-右侧“开始游戏”按钮保持唯一。
+“开始游戏”按钮移到卡片正下方并保持唯一。
 
 另外修正：窗口标题、CLI 横幅与所有构建一直显示 **0.5.10**，因为版本号在
 `wuwa_dx12_launcher/__init__.py` 里硬编码，bump 只改了 `pyproject.toml`。

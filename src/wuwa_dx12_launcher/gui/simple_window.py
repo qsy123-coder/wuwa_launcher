@@ -31,14 +31,14 @@ MODE_OPTIONS = (
         "XXMI / WWMI 3DMigoto · ReShade 滤镜 · RenoDX DLSS5 · 插帧",
     ),
     (
-        "dx12",
-        "DX12 ReShade",
-        "原生 DX12 · ReShade 滤镜 · RenoDX DLSS5 · 不含 Overtone",
-    ),
-    (
         "overtone",
         "DX12 Overtone",
-        "Overtone 衣柜（简体中文）· 模组按角色管理 · 不含 ReShade / DLSS5",
+        "Overtone 衣柜（简体中文）· 模组按角色管理 · 不含滤镜 / DLSS5",
+    ),
+    (
+        "dx12",
+        "DX12 WWMI 版本",
+        "原生 DX12 · WWMI 模组加载 · RenoDX DLSS5 · 不含 Overtone",
     ),
 )
 
