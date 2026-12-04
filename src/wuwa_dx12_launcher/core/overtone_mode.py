@@ -89,6 +89,36 @@ FADE_KEY = "FadeKey"
 FADE_KEY_REPLACEMENT = "Shift+F7"
 RUNTIME_SECTION = "Runtime.wuwa"
 
+# Overtone picks its overlay language from ``[Overtone] Language=`` in
+# settings.ini.  It accepts the BCP-47 codes its own locale table lists
+# (en, zh-CN, ko, ja, de, fr, es); an absent key is English.  Without this the
+# 26.1130.2 zh-CN build still draws its rail in English on a Chinese Windows
+# ("names in English" in overtone.log), so the launcher writes it whenever the
+# file is created and fills it in on an existing file that leaves it unset.
+OVERTONE_LANGUAGES = {
+    0x04: "zh-CN",  # Chinese (any sublanguage)
+    0x11: "ja",
+    0x12: "ko",
+    0x07: "de",
+    0x0C: "fr",
+    0x0A: "es",
+}
+
+
+def system_overtone_language() -> str:
+    """The Overtone language code for this Windows UI language, or "".
+
+    Only the primary language ID is used: a zh-Hans/zh-Hant Windows both map
+    to Overtone's single ``zh-CN`` entry.
+    """
+    try:
+        import ctypes
+
+        langid = int(ctypes.windll.kernel32.GetUserDefaultUILanguage()) & 0xFFFF
+    except Exception:
+        return ""
+    return OVERTONE_LANGUAGES.get(langid & 0x3FF, "")
+
 
 def overtone_settings_ini() -> Path | None:
     appdata = os.environ.get("APPDATA")
@@ -266,6 +296,7 @@ def ensure_overtone_library(
         "library": str(mods),
         "created_settings": False,
         "created_profile": False,
+        "language": "",
         "total": 0,
         "described": 0,
         "note": "",
@@ -275,10 +306,13 @@ def ensure_overtone_library(
         info["note"] = "APPDATA 不可用，无法写 Overtone settings.ini"
         return info
     info["settings"] = str(ini)
+    language = system_overtone_language()
+    info["language"] = language
+    language_line = f"Language={language}\r\n" if language else ""
 
     if not ini.is_file():
         text = (
-            "[Overtone]\r\nSettings=2\r\nDefaults=2\r\n\r\n"
+            f"[Overtone]\r\nSettings=2\r\nDefaults=2\r\n{language_line}\r\n"
             "[Game.wuwa]\r\n"
             f"Library={mods}\r\n"
             f"Install={Path(install_dir)}\r\n"
@@ -305,6 +339,8 @@ def ensure_overtone_library(
         if _ini_section(lines, "Overtone") is None:
             lines[0:0] = ["[Overtone]", "Settings=2", "Defaults=2", ""]
             changed = True
+        if language and not _ini_get(lines, "Overtone", "Language"):
+            changed |= _ini_set(lines, "Overtone", "Language", language)
         current = _ini_get(lines, "Game.wuwa", "Library")
         current_path = Path(os.path.expandvars(current)) if current else None
         if isinstance(managed_mods, (list, tuple, set)):

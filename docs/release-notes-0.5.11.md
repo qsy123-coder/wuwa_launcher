@@ -23,6 +23,29 @@
 `translations` 查表、也没有任何中文文案，只改 JSON 只会显示英文——所以汉化必须
 换宿主。`overtone-d3d12.dll` 与 `dxcompiler.dll` 两个版本一致，不需要动。
 
+### 汉化的真正开关：`[Overtone] Language=`
+
+换完宿主后实测界面仍是英文（右侧 WARDROBE / LOADOUTS / SETTINGS / TOOLS），
+`overtone.log` 里 `settings: ...; names in English`。反汇编 26.1130.2 的
+`dxgi.dll` 找到运行时用 `Overtone` + `Language` / `Names` 两个键查自己的配置表，
+键就写在 `%APPDATA%\Overtone\settings.ini` 的 `[Overtone]` 段；缺省即英文。
+在 `settings.ini` 的 `[Overtone]` 下加一行：
+
+```ini
+[Overtone]
+Settings=2
+Defaults=2
+Language=zh-CN
+```
+
+再进游戏，日志变成 `names in zh-CN`，衣柜侧栏变成 **衣柜 / 穿搭方案 / 设置 / 工具**
+（截图对照：`data\overtone-zh-check\zhCN5-home.png`）。
+
+启动器现在会自动做这件事：创建 `settings.ini` 时按 Windows 界面语言写入
+`Language=`（中文系统写 `zh-CN`，日/韩/德/法/西同理，其他语言留空 = 英文）；
+已有文件里没有这个键时补上，用户自己选过的值不覆盖。这样干净机器上装完
+启动器直接就是中文，不需要手改 ini。
+
 ### 改了哪些东西
 
 - `core/overtone_mode.py`：`OVERTONE_VERSION` → `26.1130.2`；`overtone-dxgi.dll`
@@ -31,6 +54,9 @@
   里自动找与固定版本一致的 `*简中*.zip`。把包内 `dxgi.dll` 落成
   `overtone-dxgi.dll`、`settings.json` 原样落盘，然后按 pin 校验；拿不到汉化版
   或版本不一致时构建直接失败，不会打出“看着像汉化、其实是英文”的包。
+- `core/overtone_mode.py`：新增 `system_overtone_language()`（按
+  `GetUserDefaultUILanguage` 的主语言 ID 映射到 Overtone 的语言码），
+  `ensure_overtone_library()` 创建/补全 `[Overtone] Language=`。
 - `core/mode_assets.py`：修掉版本升级时的一个实际坑——`ensure_overtone()` 原来
   只要 `modes\overtone` 里四个文件名都在就直接返回，于是旧版英文宿主一直留在
   暂存目录，每次部署又被拷回 Win64。现在先比对 pin，发现暂存的是旧版就重新暂存。

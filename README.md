@@ -81,8 +81,10 @@ DX11 不自行调用 `3dmloader.Inject`：XXMI 已经处理注入时机和 `extr
    | `overtone.settings.json` | `overtone.settings.json` | 版本 2 设置表（含 `translations.zh-CN`） |
 
    汉化只能在宿主里：26.1114.0 的 `dxgi.dll` 把英文标签编译进去、没有翻译查表，
-   单改 JSON 不会变中文；26.1130.2 的宿主内置 zh-CN 文案，系统语言为 `zh-CN`
-   时自动使用。
+   单改 JSON 不会变中文；26.1130.2 的宿主内置 zh-CN 文案，由
+   `%APPDATA%\Overtone\settings.ini` 的 `[Overtone] Language=` 选择
+   （`en`/`zh-CN`/`ko`/`ja`/`de`/`fr`/`es`，缺省英文）。启动器按 Windows
+   界面语言写入该键（中文系统 `zh-CN`），已有文件只补空值、不覆盖用户选择。
 
 2. 启动 Kuro 薄封装 `Wuthering Waves.exe`，参数 `-dx12 -d3d12 -krqlv=<档位>`。
    档位默认自动判断：`Client\Content\HD` 存在 → `hd`，否则 `UHD` → `uhd`，都没有 → `sd`。

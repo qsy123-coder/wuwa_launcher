@@ -375,6 +375,54 @@ class EnsureOvertoneLibraryTests(unittest.TestCase):
             self.assertEqual(info["total"], 2)
             self.assertEqual(info["described"], 1)
 
+    def test_overlay_language_is_written_on_create(self) -> None:
+        """``[Overtone] Language=`` is what makes the zh-CN build draw Chinese."""
+        with tempfile.TemporaryDirectory() as tmp:
+            appdata = Path(tmp) / "appdata"
+            mods = Path(tmp) / "Mods"
+            install = Path(tmp) / "Game"
+            install.mkdir()
+            with mock.patch.dict(os.environ, {"APPDATA": str(appdata)}), mock.patch(
+                "wuwa_dx12_launcher.core.overtone_mode.system_overtone_language",
+                return_value="zh-CN",
+            ):
+                info = ensure_overtone_library(mods, install)
+            text = (appdata / "Overtone" / "settings.ini").read_text(encoding="utf-8")
+            self.assertIn("Language=zh-CN", text)
+            self.assertEqual(info["language"], "zh-CN")
+
+    def test_missing_language_is_filled_and_custom_kept(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            appdata = Path(tmp) / "appdata"
+            ini = appdata / "Overtone" / "settings.ini"
+            ini.parent.mkdir(parents=True)
+            nl = chr(13) + chr(10)
+            ini.write_text(
+                nl.join(["[Overtone]", "Settings=2", "Defaults=2", "",
+                         "[Game.wuwa]", "Library=X", ""]),
+                encoding="utf-8",
+                newline="",
+            )
+            mods = Path(tmp) / "Mods"
+            install = Path(tmp) / "Game"
+            install.mkdir()
+            with mock.patch.dict(os.environ, {"APPDATA": str(appdata)}), mock.patch(
+                "wuwa_dx12_launcher.core.overtone_mode.system_overtone_language",
+                return_value="zh-CN",
+            ):
+                ensure_overtone_library(mods, install)
+            self.assertIn("Language=zh-CN", ini.read_text(encoding="utf-8"))
+
+            # A language the user already chose is never overwritten.
+            text = ini.read_text(encoding="utf-8").replace("Language=zh-CN", "Language=ja")
+            ini.write_text(text, encoding="utf-8", newline="")
+            with mock.patch.dict(os.environ, {"APPDATA": str(appdata)}), mock.patch(
+                "wuwa_dx12_launcher.core.overtone_mode.system_overtone_language",
+                return_value="zh-CN",
+            ):
+                ensure_overtone_library(mods, install)
+            self.assertIn("Language=ja", ini.read_text(encoding="utf-8"))
+
     def test_existing_valid_library_is_kept(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             appdata = Path(tmp) / "appdata"
