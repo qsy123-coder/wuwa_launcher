@@ -942,15 +942,20 @@ class TimbreGuardRunner:
         device = frida.get_local_device()
         pid = 0
         session = None
+        window_guard = None
         started = time.monotonic()
         from .timbre_cdp import describe_library, free_port
+        from .timbre_window import TimbreWindowGuard
 
         port = free_port()
         child_env = dict(env)
         existing = child_env.get("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "")
         child_env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = (
-            f"{existing} --remote-debugging-port={port}".strip()
-        )
+            f"{existing} --remote-debugging-port={port} "
+            "--disable-background-timer-throttling "
+            "--disable-renderer-backgrounding "
+            "--disable-backgrounding-occluded-windows"
+        ).strip()
         try:
             pid = device.spawn(
                 [str(self.exe)],
@@ -977,6 +982,9 @@ class TimbreGuardRunner:
                 f"cdp_port={port} pid={pid}"
             )
             device.resume(pid)
+            # Frida spawns without a window hint, and Timbre creates its main
+            # window once WebView2 is up.  Hide it for the whole describe.
+            window_guard = TimbreWindowGuard(pid).start()
             # The automatic intake stops once the renderer is live.  The same
             # backend still answers its own describe_library command, so drive
             # that over the DevTools port instead of waiting on the log.
@@ -1084,6 +1092,8 @@ class TimbreGuardRunner:
                     device.kill(pid)
                 except Exception:
                     pass
+            if window_guard is not None:
+                window_guard.stop()
             if self.game_pid:
                 if hidden:
                     show_game_window(hwnd)

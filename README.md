@@ -122,6 +122,11 @@ intake（首次 10–60 秒），不需要另装 Timbre 或设置路径；状态
 用「Mod 管理 → Timbre 导入」手动执行。新 Mod 入库后，在 Overtone Home 点
 **Read the library again**，或重进游戏。
 
+自动导入全程不弹 Timbre 窗口：`core/timbre_window.py` 用 WinEvent
+`EVENT_OBJECT_CREATE/SHOW` 钩子 + 50 ms 兜底轮询，在窗口创建/显示的回调里立刻
+隐藏，并覆盖子进程与自我重启副本；三条启动路径（启动前导入、影子导入、游戏内
+Frida 守卫）都已接入。
+
 Timbre 与 Overtone 必须同一代：`overtone.mod.toml` 的 `format` 就是描述契约，
 26.1130.2 运行时读 `format 63 / export 26`，26.1114 的 Timbre 写的是 `format 43`，
 混用会报“打开 Timbre 更新”。便携包已自带 **Timbre 26.1130.2**；启动器把

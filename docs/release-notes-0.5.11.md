@@ -136,3 +136,24 @@ older than this build reads; this runtime reads format 63 and export 26
   26.1130 的运行时拒读 26.1114 的描述。便携包已自带匹配的 26.1130.2。
 - 回滚：`data\backups\timbre-261114\timbre.exe` 是旧 Timbre；但回滚
   Timbre 时要连 Overtone 一起回滚到 26.1114，否则格式仍然不匹配。
+
+## Timbre 窗口不再偶尔弹到桌面上
+
+自动导入有三条启动 Timbre 的路径，之前只有一条做了隐藏，而且只隐藏 6 秒：
+
+| 路径 | 旧行为 | 问题 |
+|---|---|---|
+| 启动前自动导入 `_start_timbre` | SW_HIDE + 6 秒轮询隐藏 | intake 常要 10–60 秒，WebView2 首帧/更新提示在 6 秒后才出现 |
+| 影子导入 `overtone_shadow._start_timbre` | 只有 SW_HIDE | 游戏运行中描述新 Mod 时完全没有隐藏 |
+| 游戏内 Frida 守卫 `_run_frida` | 只隐藏游戏窗口 | Timbre 主窗口在 describe 期间可见 |
+
+修复 `core/timbre_window.py`：每个进程一个 `TimbreWindowGuard`，
+
+- 安装 `EVENT_OBJECT_CREATE` / `EVENT_OBJECT_SHOW` 的 WinEvent 钩子，窗口一创建/显示就在回调里隐藏，**不留任务栏/Alt-Tab 闪现**；
+- 每 50 ms 兜底枚举一次顶层窗口；
+- 覆盖根进程、其子进程和同 exe 的自我重启副本，进程退出后自动结束；
+- 三条路径全部接入；启动时附带 WebView2
+  `--disable-background-timer-throttling --disable-renderer-backgrounding
+  --disable-backgrounding-occluded-windows`，隐藏窗口不会拖慢描述。
+
+实测（同一冒烟脚本，25 秒采样）：修复前抓到 1 次可见的 `Timbre` 窗口，修复后 **0 次**。`276` 个测试通过。

@@ -150,6 +150,8 @@ def _write_settings(appdata_root: Path, library: Path, install: Path) -> None:
 
 
 def _start_timbre(exe: Path, env: dict[str, str]) -> subprocess.Popen:
+    from .timbre_window import hide_timbre_windows
+
     startupinfo = subprocess.STARTUPINFO()
     startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
     startupinfo.wShowWindow = 0  # SW_HIDE
@@ -158,14 +160,28 @@ def _start_timbre(exe: Path, env: dict[str, str]) -> subprocess.Popen:
         flags |= subprocess.DETACHED_PROCESS
     if hasattr(subprocess, "CREATE_NEW_PROCESS_GROUP"):
         flags |= subprocess.CREATE_NEW_PROCESS_GROUP
-    return subprocess.Popen(
+    child_env = dict(env)
+    extra = (
+        "--disable-background-timer-throttling "
+        "--disable-renderer-backgrounding "
+        "--disable-backgrounding-occluded-windows"
+    )
+    existing = child_env.get("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "")
+    child_env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = (
+        f"{existing} {extra}".strip()
+    )
+    process = subprocess.Popen(
         [str(exe)],
         cwd=str(exe.parent),
         close_fds=True,
         startupinfo=startupinfo,
         creationflags=flags,
-        env=env,
+        env=child_env,
     )
+    # The shadow intake runs while the game is up; without this the Timbre
+    # window appears over the game for the length of the description.
+    hide_timbre_windows(process.pid)
+    return process
 
 
 def _run_timbre(

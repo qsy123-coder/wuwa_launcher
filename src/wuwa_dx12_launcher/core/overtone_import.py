@@ -360,49 +360,9 @@ def _log_since(path: Path | None, offset: int) -> str:
         return ""
 
 
-def _hide_timbre_windows(seconds: float = 6.0) -> None:
-    """Hide Timbre's top-level windows while it runs intake.
-
-    The automatic path must look like a normal game launch: no Timbre/Overtone
-    manager window in the taskbar or on screen.  TIMBRE has no CLI flag for a
-    headless intake, so it is started hidden and any window it creates (splash,
-    main window, child process) is hidden for the first few seconds.
-    """
-    try:
-        import ctypes
-        from ctypes import wintypes
-    except Exception:
-        return
-    try:
-        user32 = ctypes.windll.user32
-    except Exception:
-        return
-    enum_proc = ctypes.WINFUNCTYPE(
-        wintypes.BOOL, wintypes.HWND, wintypes.LPARAM
-    )
-
-    def hide_for(pids: set[int]) -> None:
-        if not pids:
-            return
-
-        def callback(hwnd, _lparam):
-            pid = wintypes.DWORD()
-            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-            if pid.value in pids:
-                user32.ShowWindow(hwnd, 0)  # SW_HIDE
-            return True
-
-        callback_ref = enum_proc(callback)
-        user32.EnumWindows(callback_ref, 0)
-
-    deadline = time.monotonic() + max(0.5, float(seconds))
-    while time.monotonic() < deadline:
-        pids = {proc.pid for proc in timbre_processes()}
-        hide_for(pids)
-        time.sleep(0.2)
-
-
 def _start_timbre(exe: Path) -> subprocess.Popen:
+    from .timbre_window import hide_timbre_windows
+
     startupinfo = subprocess.STARTUPINFO()
     startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
     startupinfo.wShowWindow = 0  # SW_HIDE
@@ -411,21 +371,29 @@ def _start_timbre(exe: Path) -> subprocess.Popen:
         flags |= subprocess.DETACHED_PROCESS
     if hasattr(subprocess, "CREATE_NEW_PROCESS_GROUP"):
         flags |= subprocess.CREATE_NEW_PROCESS_GROUP
+    env = dict(os.environ)
+    # The window stays hidden for the whole intake now; keep WebView2 timers
+    # running so hiding it does not slow the description down.
+    extra = (
+        "--disable-background-timer-throttling "
+        "--disable-renderer-backgrounding "
+        "--disable-backgrounding-occluded-windows"
+    )
+    existing = env.get("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "")
+    env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = f"{existing} {extra}".strip()
     process = subprocess.Popen(
         [str(exe)],
         cwd=str(exe.parent),
         close_fds=True,
         startupinfo=startupinfo,
         creationflags=flags,
+        env=env,
     )
     # A GUI framework can create its window after Popen returns, and it can
-    # ignore SW_HIDE.  Hide every top-level window owned by timbre.exe in the
-    # background so run_intake's log wait is not delayed.
-    threading.Thread(
-        target=_hide_timbre_windows,
-        name="timbre-hide-windows",
-        daemon=True,
-    ).start()
+    # ignore SW_HIDE — the old six-second hider missed everything that appears
+    # later (WebView2's first paint, update prompts).  The guard follows this
+    # process (and children) until it exits.
+    hide_timbre_windows(process.pid)
     return process
 
 
