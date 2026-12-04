@@ -22,6 +22,26 @@ if TYPE_CHECKING:
 
 GAME_DOWNLOAD = "https://mc.kurogames.com/"
 
+# One sentence each so the three launch chains are not a mystery.  Keep the
+# order of the cards: the left column is the recommended chain.
+MODE_OPTIONS = (
+    (
+        "dx11",
+        "DX11 XXMI（推荐）",
+        "XXMI / WWMI 3DMigoto · ReShade 滤镜 · RenoDX DLSS5 · 插帧",
+    ),
+    (
+        "dx12",
+        "DX12 ReShade",
+        "原生 DX12 · ReShade 滤镜 · RenoDX DLSS5 · 不含 Overtone",
+    ),
+    (
+        "overtone",
+        "DX12 Overtone",
+        "Overtone 衣柜（简体中文）· 模组按角色管理 · 不含 ReShade / DLSS5",
+    ),
+)
+
 
 class SimpleWindow(ctk.CTk):
     """One-button shell used by the portable build."""
@@ -38,12 +58,18 @@ class SimpleWindow(ctk.CTk):
             getattr(app, "portable", None)
             and app.portable.overtone_only
         )
+        self.mode_radios: dict[str, ctk.CTkRadioButton] = {}
+        self.mode_frames: dict[str, ctk.CTkFrame] = {}
+        initial = "overtone" if self._overtone_only else (
+            app.config.mode if app.config.mode in {"dx11", "dx12", "overtone"} else "dx11"
+        )
+        self.mode_var = ctk.StringVar(value=initial)
 
         ctk.set_appearance_mode("dark")
         ctk.set_default_color_theme("blue")
         self.title(f"{APP_NAME}  v{__version__}")
-        self.geometry("620x540")
-        self.minsize(560, 500)
+        self.geometry("640x760")
+        self.minsize(580, 700)
         self.grid_columnconfigure(0, weight=1)
         self._build()
         self.protocol("WM_DELETE_WINDOW", self._close)
@@ -78,41 +104,32 @@ class SimpleWindow(ctk.CTk):
         self.mode_value = self._row(card, 2, "模式")
         self.mode_value.configure(text="DX11（推荐）")
 
+        options = [item for item in MODE_OPTIONS if not self._overtone_only or item[0] == "overtone"]
+        for index, (key, title, desc) in enumerate(options):
+            self._mode_card(2, index, key, title, desc)
+
         self.primary = ctk.CTkButton(
             self,
             text="正在准备 ...",
             height=54,
             font=ctk.CTkFont(size=17, weight="bold"),
-            command=lambda: self.start("dx11"),
+            command=self._on_start,
             state="disabled",
         )
-        self.primary.grid(row=2, column=0, padx=24, pady=(14, 8), sticky="ew")
+        self.primary.grid(row=3, column=0, padx=24, pady=(10, 6), sticky="ew")
 
-        self.secondary = ctk.CTkButton(
+        self.download = ctk.CTkButton(
             self,
-            text="尝试 DX12（实验，失败自动回 DX11）",
-            height=36,
+            text="打开鸣潮官网下载",
+            height=32,
             fg_color="transparent",
             border_width=1,
             text_color=("gray20", "gray80"),
             hover_color=("gray85", "gray28"),
-            command=lambda: self.start("dx12"),
-            state="disabled",
+            command=lambda: webbrowser.open(GAME_DOWNLOAD),
         )
-        self.secondary.grid(row=3, column=0, padx=24, pady=(0, 8), sticky="ew")
-
-        self.tertiary = ctk.CTkButton(
-            self,
-            text="尝试 DX12 Overtone（实验，失败自动回 DX11）",
-            height=36,
-            fg_color="transparent",
-            border_width=1,
-            text_color=("gray20", "gray80"),
-            hover_color=("gray85", "gray28"),
-            command=lambda: self.start("overtone"),
-            state="disabled",
-        )
-        self.tertiary.grid(row=4, column=0, padx=24, pady=(0, 8), sticky="ew")
+        self.download.grid(row=4, column=0, padx=24, pady=(0, 6), sticky="ew")
+        self.download.grid_remove()
 
         self.status = ctk.CTkLabel(
             self,
@@ -161,6 +178,80 @@ class SimpleWindow(ctk.CTk):
         value.grid(row=row, column=1, padx=(0, 18), pady=8, sticky="ew")
         return value
 
+    # ------------------------------------------------------------------ modes
+    def _mode_card(self, row: int, index: int, key: str, title: str, desc: str) -> None:
+        frame = ctk.CTkFrame(
+            self,
+            corner_radius=10,
+            fg_color=("gray90", "gray22"),
+            border_width=1,
+            border_color=("gray78", "gray32"),
+        )
+        frame.grid(row=row, column=0, padx=24, pady=(0, 6), sticky="ew")
+        frame.grid_columnconfigure(1, weight=1)
+        radio = ctk.CTkRadioButton(
+            frame,
+            text="",
+            width=20,
+            variable=self.mode_var,
+            value=key,
+            command=lambda k=key: self._on_mode(k),
+        )
+        radio.grid(row=0, column=0, rowspan=2, padx=(12, 6), pady=10, sticky="n")
+        title_label = ctk.CTkLabel(
+            frame,
+            text=title,
+            anchor="w",
+            font=ctk.CTkFont(size=14, weight="bold"),
+        )
+        title_label.grid(row=0, column=1, sticky="w", pady=(8, 0))
+        desc_label = ctk.CTkLabel(
+            frame,
+            text=desc,
+            anchor="w",
+            justify="left",
+            wraplength=470,
+            font=ctk.CTkFont(size=11),
+            text_color=("gray40", "gray65"),
+        )
+        desc_label.grid(row=1, column=1, sticky="w", pady=(0, 8), padx=(0, 10))
+        for widget in (frame, title_label, desc_label):
+            widget.bind("<Button-1>", lambda _e, k=key: self._select_mode(k))
+        self.mode_radios[key] = radio
+        self.mode_frames[key] = frame
+        if self.mode_var.get() == key:
+            self._highlight_mode(key)
+
+    def _highlight_mode(self, key: str) -> None:
+        for name, frame in self.mode_frames.items():
+            frame.configure(
+                border_color=("#3b82f6", "#60a5fa") if name == key else ("gray78", "gray32")
+            )
+            radio = self.mode_radios.get(name)
+            if radio is not None:
+                if name == key:
+                    radio.select()
+                else:
+                    radio.deselect()
+
+    def _select_mode(self, key: str) -> None:
+        if self._overtone_only and key != "overtone":
+            return
+        self.mode_var.set(key)
+        self.app.config.mode = key
+        self.app.save_config()
+        self._highlight_mode(key)
+        self._refresh_values()
+
+    def _on_mode(self, key: str) -> None:
+        self._select_mode(key)
+
+    def _on_start(self) -> None:
+        if not self._ready:
+            self._prepare()
+            return
+        self.start(self.mode_var.get())
+
     # ------------------------------------------------------------------ async
     def _thread(self, fn: Callable, done: Callable, error: Callable) -> None:
         def worker() -> None:
@@ -202,8 +293,8 @@ class SimpleWindow(ctk.CTk):
         self._busy = busy
         state = "disabled" if busy else "normal"
         self.primary.configure(state=state)
-        self.secondary.configure(state=state)
-        self.tertiary.configure(state=state)
+        for radio in self.mode_radios.values():
+            radio.configure(state=state)
         if text is not None:
             self.status.configure(text=text)
 
@@ -222,32 +313,16 @@ class SimpleWindow(ctk.CTk):
         self._ready = True
         self._prepared_wwmi = self.app.config.wwmi_dir
         self._refresh_values()
-        self._set_busy(False, "准备好了。点下面的按钮开始游戏。")
+        self._set_busy(False, "准备好了。选择启动方式，点“开始游戏”。")
+        saved = "overtone" if self._overtone_only else self.app.config.mode
+        if saved not in self.mode_radios:
+            saved = "dx11" if "dx11" in self.mode_radios else next(iter(self.mode_radios), "overtone")
+        self.mode_var.set(saved)
+        self._highlight_mode(saved)
+        self.primary.configure(text="开始游戏", state="normal", command=self._on_start)
+        self._refresh_values()
         if self._overtone_only:
-            self.primary.configure(
-                text="启动 DX12 Overtone",
-                state="normal",
-                command=lambda: self.start("overtone"),
-            )
-            self.secondary.grid_remove()
-            self.tertiary.grid_remove()
-            self.status.configure(text="Overtone 便携包已就绪：点上面按钮进入衣柜。")
-            return
-        self.primary.configure(
-            text="开始游戏（推荐）",
-            state="normal",
-            command=lambda: self.start("dx11"),
-        )
-        self.secondary.configure(
-            text="尝试 DX12（实验，失败自动回 DX11）",
-            command=lambda: self.start("dx12"),
-            state="normal",
-        )
-        self.tertiary.configure(
-            text="尝试 DX12 Overtone（实验，失败自动回 DX11）",
-            command=lambda: self.start("overtone"),
-            state="normal",
-        )
+            self.status.configure(text="Overtone 便携包已就绪：点“开始游戏”进入衣柜。")
 
     def _prepare_failed(self, exc: Exception) -> None:
         self._set_busy(False)
@@ -257,11 +332,7 @@ class SimpleWindow(ctk.CTk):
                 self.game_value.configure(text="未找到，请选择目录")
                 self.primary.configure(text="选择游戏目录", state="normal")
                 self.primary.configure(command=self.choose_game)
-                self.secondary.configure(
-                    text="打开鸣潮官网下载",
-                    command=lambda: webbrowser.open(GAME_DOWNLOAD),
-                    state="normal",
-                )
+                self.download.grid()
                 self.status.configure(text="第一次使用：先告诉我鸣潮装在哪里。")
                 return
         self.status.configure(text=f"准备失败：{exc}")
@@ -284,14 +355,8 @@ class SimpleWindow(ctk.CTk):
             self.mods_value.configure(
                 text="未检测到 Mod（仍可启动）", text_color="#fbbf24"
             )
-        if self._overtone_only:
-            self.mode_value.configure(text="DX12 Overtone（仅此版本）")
-        elif wwmi and (wwmi / "reshade").is_dir() and any(
-            (wwmi / "reshade").glob("renodx*.addon64")
-        ):
-            self.mode_value.configure(text="DX11（推荐，RenoDX 已安装）")
-        else:
-            self.mode_value.configure(text="DX11（推荐）")
+        titles = {key: title for key, title, _desc in MODE_OPTIONS}
+        self.mode_value.configure(text=titles.get(self.mode_var.get(), "DX11 XXMI（推荐）"))
 
     # ------------------------------------------------------------------ actions
     def choose_game(self) -> None:
@@ -315,14 +380,14 @@ class SimpleWindow(ctk.CTk):
         self.app.config.game_root = str(normalized)
         self.app.config.bootstrapped = False
         self.app.save_config()
-        self.primary.configure(
-            command=lambda: self.start("overtone" if self._overtone_only else "dx11")
-        )
+        self.primary.configure(command=self._on_start)
         self._prepare()
 
     def start(self, target: str) -> None:
         if self._overtone_only:
             target = "overtone"
+        elif target not in {"dx11", "dx12", "overtone"}:
+            target = self.mode_var.get()
         if self._busy:
             return
         if not self._ready:
@@ -370,13 +435,7 @@ class SimpleWindow(ctk.CTk):
             state="normal",
             command=lambda: self.start(target),
         )
-        others = [item for item in ("dx11", "dx12", "overtone") if item != target]
-        for button, other in zip((self.secondary, self.tertiary), others):
-            button.configure(
-                text=f"用 {labels[other]} 启动（会关闭当前游戏）",
-                state="normal",
-                command=lambda other=other: self.start(other),
-            )
+        self.primary.configure(command=self._on_start)
         self._refresh_values()
         if target == "overtone":
             self.after(150, self.app.enable_key_menu_if_overtone)
@@ -411,19 +470,13 @@ class SimpleWindow(ctk.CTk):
         self._set_busy(False)
         self.status.configure(text=f"这次没启动成功：{exc}")
         self.primary.configure(text="一键修复", state="normal", command=self.repair)
-        self.secondary.configure(state="normal")
 
     def _dx_fallback_done(self, exc: Exception, label: str) -> None:
         self._set_busy(False)
         self.status.configure(text=f"{label} 没起来，已回到 DX11。原因：{exc}")
-        self.primary.configure(text="用 DX11 开始游戏", state="normal")
-        self.primary.configure(command=lambda: self.start("dx11"))
-        self.secondary.configure(
-            text=f"再试一次 {label}（会关闭当前游戏）",
-            state="normal",
-            command=lambda: self.start("overtone" if label == "DX12 Overtone" else "dx12"),
-        )
-        self.tertiary.configure(state="normal")
+        if "dx11" in self.mode_radios:
+            self._select_mode("dx11")
+        self.primary.configure(text="用 DX11 开始游戏", state="normal", command=self._on_start)
 
     def _dx_fallback_failed(self, exc: Exception, restore_exc: Exception, label: str) -> None:
         self._set_busy(False)
@@ -436,7 +489,6 @@ class SimpleWindow(ctk.CTk):
         )
         self.primary.configure(text="一键修复", state="normal")
         self.primary.configure(command=self.repair)
-        self.secondary.configure(state="normal")
 
     def open_mods(self) -> None:
         wwmi = Path(self.app.config.wwmi_dir) if self.app.config.wwmi_dir else None

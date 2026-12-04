@@ -216,3 +216,22 @@ dist\WuWaLauncher-Overtone-0.5.11-<日期>.zip
   profile 悬空 id 为 0；
 - 两个不在 profile 里的大模组（绯雪、心月狐-微熟风）与 RabbitFX/UID 前置
   目录未完成，游戏退出后启动器的自动导入会再试。
+
+## 启动界面：一个“开始游戏”按钮 + 三种启动方式说明
+
+简洁界面（便携版默认）不再并排三个启动按钮，改成：
+
+- 三张可点选的启动方式卡片，选中项高亮；
+- 每张卡片写清链路：
+  - **DX11 XXMI（推荐）**：XXMI / WWMI 3DMigoto · ReShade 滤镜 · RenoDX DLSS5 · 插帧
+  - **DX12 ReShade**：原生 DX12 · ReShade 滤镜 · RenoDX DLSS5 · 不含 Overtone
+  - **DX12 Overtone**：Overtone 衣柜（简体中文）· 模组按角色管理 · 不含 ReShade / DLSS5
+- 底部只有一个“开始游戏”按钮，按当前选中的方式启动；启动失败/回滚后按钮会改成
+  “用 DX11 开始游戏”或“一键修复”，选择卡片仍可切换。
+
+高级界面（非便携或打开高级设置）同样把原来的分段选择器换成三张说明卡片，
+右侧“开始游戏”按钮保持唯一。
+
+另外修正：窗口标题、CLI 横幅与所有构建一直显示 **0.5.10**，因为版本号在
+`wuwa_dx12_launcher/__init__.py` 里硬编码，bump 只改了 `pyproject.toml`。
+现已改为 0.5.11，并新增测试保证两处一致。

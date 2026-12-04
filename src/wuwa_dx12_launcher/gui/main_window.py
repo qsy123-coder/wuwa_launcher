@@ -24,7 +24,26 @@ if TYPE_CHECKING:
 
 RESHADE_DOWNLOAD = "https://reshade.me/#download"
 
-MODE_LABELS = {"dx12": "DX12 Mod", "overtone": "DX12 Overtone", "dx11": "DX11 XXMI"}
+MODE_LABELS = {"dx12": "DX12 ReShade", "overtone": "DX12 Overtone", "dx11": "DX11 XXMI"}
+
+# The three launch chains, described where the user picks one.
+MODE_OPTIONS = (
+    (
+        "dx11",
+        "DX11 XXMI（推荐）",
+        "XXMI / WWMI 3DMigoto · ReShade 滤镜 · RenoDX DLSS5 · 插帧",
+    ),
+    (
+        "dx12",
+        "DX12 ReShade",
+        "原生 DX12 · ReShade 滤镜 · RenoDX DLSS5 · 不含 Overtone",
+    ),
+    (
+        "overtone",
+        "DX12 Overtone",
+        "Overtone 衣柜（简体中文）· 模组按角色管理 · 不含 ReShade / DLSS5",
+    ),
+)
 MODE_VALUES = list(MODE_LABELS.values())
 LABEL_MODES = {label: key for key, label in MODE_LABELS.items()}
 TARGET_NAMES = {"dx11": "DX11", "dx12": "DX12", "overtone": "DX12 Overtone"}
@@ -43,12 +62,19 @@ class MainWindow(ctk.CTk):
         )
         if self._overtone_only:
             self.app.config.mode = "overtone"
+        self.mode_radios: dict[str, ctk.CTkRadioButton] = {}
+        self.mode_frames: dict[str, ctk.CTkFrame] = {}
+        self._initial_mode = "overtone" if self._overtone_only else (
+            self.app.config.mode
+            if self.app.config.mode in {"dx11", "dx12", "overtone"}
+            else "dx11"
+        )
 
         ctk.set_appearance_mode("dark")
         ctk.set_default_color_theme("blue")
         self.title(f"{APP_NAME}  v{__version__}")
-        self.geometry("800x560+30+30")
-        self.minsize(760, 520)
+        self.geometry("840x780+30+30")
+        self.minsize(780, 720)
         self.after(60, self._fit_to_screen)
         self.grid_columnconfigure(0, weight=1)
         self.grid_rowconfigure(2, weight=1)
@@ -167,22 +193,25 @@ class MainWindow(ctk.CTk):
         options.grid(row=1, column=0, padx=18, pady=(6, 6), sticky="ew")
         options.grid_columnconfigure(4, weight=1)
 
-        ctk.CTkLabel(options, text="启动方式", width=64, anchor="w").grid(
-            row=0, column=0, padx=(18, 8), pady=10, sticky="w"
-        )
-        mode_value = MODE_LABELS.get(self.app.config.mode, "DX12 Mod")
-        self.mode_var = ctk.StringVar(value=mode_value)
-        self.mode_segment = ctk.CTkSegmentedButton(
+        ctk.CTkLabel(
             options,
-            values=(["DX12 Overtone"] if self._overtone_only else MODE_VALUES),
-            variable=self.mode_var,
-            command=self._on_mode,
-            state=("disabled" if self._overtone_only else "normal"),
-        )
-        self.mode_segment.grid(row=0, column=1, padx=(0, 18), pady=10, sticky="w")
+            text="启动方式",
+            width=64,
+            anchor="w",
+            font=ctk.CTkFont(size=12, weight="bold"),
+        ).grid(row=0, column=0, padx=(18, 8), pady=(10, 4), sticky="w")
+        self.mode_var = ctk.StringVar(value=self._initial_mode)
+        mode_rows = [
+            item
+            for item in MODE_OPTIONS
+            if not self._overtone_only or item[0] == "overtone"
+        ]
+        for offset, (key, title, desc) in enumerate(mode_rows):
+            self._mode_card(options, 1 + offset, key, title, desc)
 
+        tier_row = 1 + len(mode_rows)
         ctk.CTkLabel(options, text="画质", width=44, anchor="w").grid(
-            row=0, column=2, padx=(8, 8), pady=10, sticky="w"
+            row=tier_row, column=0, padx=(18, 8), pady=(6, 10), sticky="w"
         )
         self.tier_var = ctk.StringVar(value=self.app.config.resource_tier.upper())
         self.tier_segment = ctk.CTkSegmentedButton(
@@ -191,7 +220,9 @@ class MainWindow(ctk.CTk):
             variable=self.tier_var,
             command=self._on_tier,
         )
-        self.tier_segment.grid(row=0, column=3, padx=(0, 12), pady=10, sticky="w")
+        self.tier_segment.grid(
+            row=tier_row, column=1, padx=(0, 12), pady=(6, 10), sticky="w"
+        )
         self.tier_hint = ctk.CTkLabel(
             options,
             text="",
@@ -199,7 +230,14 @@ class MainWindow(ctk.CTk):
             text_color=("gray40", "gray65"),
             font=ctk.CTkFont(size=11),
         )
-        self.tier_hint.grid(row=0, column=4, padx=(0, 18), pady=10, sticky="w")
+        self.tier_hint.grid(
+            row=tier_row,
+            column=2,
+            columnspan=3,
+            padx=(0, 18),
+            pady=(6, 10),
+            sticky="w",
+        )
 
         env = ctk.CTkFrame(self, fg_color="transparent")
         env.grid(row=2, column=0, padx=18, pady=(6, 2), sticky="nsew")
@@ -533,7 +571,8 @@ class MainWindow(ctk.CTk):
         self._busy = busy
         state = "disabled" if busy else "normal"
         self.deploy_button.configure(state=state)
-        self.mode_segment.configure(state=state)
+        for radio in self.mode_radios.values():
+            radio.configure(state=state)
         self.tier_segment.configure(state=state)
         if busy:
             self.progress.grid()
@@ -550,12 +589,9 @@ class MainWindow(ctk.CTk):
         if self._busy:
             self.launch_button.configure(state="disabled")
             return
-        target = LABEL_MODES.get(self.mode_var.get(), "dx12")
+        target = self.mode_var.get()
         if hasattr(self, "mode_chip"):
-            self.mode_chip.configure(text=MODE_LABELS.get(target, "DX12 Mod"))
-        self.launch_button.configure(
-            text=f"启动 {TARGET_NAMES.get(target, 'DX12')}"
-        )
+            self.mode_chip.configure(text=MODE_LABELS.get(target, "DX12 ReShade"))
         ready = bool(
             self.report
             and self.report.game is not None
@@ -566,12 +602,77 @@ class MainWindow(ctk.CTk):
     def _set_banner(self, text: str, color: str) -> None:
         self.banner.configure(text=text, text_color=color)
 
-    def _on_mode(self, value: str) -> None:
-        self.app.config.mode = LABEL_MODES.get(value, "dx12")
+    def _mode_card(self, parent, row: int, key: str, title: str, desc: str) -> None:
+        frame = ctk.CTkFrame(
+            parent,
+            corner_radius=8,
+            fg_color=("gray90", "gray22"),
+            border_width=1,
+            border_color=("gray78", "gray32"),
+        )
+        frame.grid(
+            row=row, column=0, columnspan=5, padx=(18, 18), pady=(0, 6), sticky="ew"
+        )
+        frame.grid_columnconfigure(2, weight=1)
+        radio = ctk.CTkRadioButton(
+            frame,
+            text="",
+            width=20,
+            variable=self.mode_var,
+            value=key,
+            command=lambda k=key: self._on_mode(k),
+        )
+        radio.grid(row=0, column=0, rowspan=2, padx=(10, 6), pady=6, sticky="n")
+        title_label = ctk.CTkLabel(
+            frame, text=title, anchor="w", font=ctk.CTkFont(size=13, weight="bold")
+        )
+        title_label.grid(row=0, column=1, columnspan=2, sticky="w", pady=(4, 0))
+        desc_label = ctk.CTkLabel(
+            frame,
+            text=desc,
+            anchor="w",
+            justify="left",
+            wraplength=640,
+            font=ctk.CTkFont(size=11),
+            text_color=("gray40", "gray65"),
+        )
+        desc_label.grid(
+            row=1, column=1, columnspan=2, sticky="w", pady=(0, 4), padx=(0, 10)
+        )
+        for widget in (frame, title_label, desc_label):
+            widget.bind("<Button-1>", lambda _e, k=key: self._select_mode(k))
+        self.mode_radios[key] = radio
+        self.mode_frames[key] = frame
+        if self.mode_var.get() == key:
+            self._highlight_mode(key)
+
+    def _highlight_mode(self, key: str) -> None:
+        for name, frame in self.mode_frames.items():
+            frame.configure(
+                border_color=(
+                    ("#3b82f6", "#60a5fa") if name == key else ("gray78", "gray32")
+                )
+            )
+            radio = self.mode_radios.get(name)
+            if radio is not None:
+                if name == key:
+                    radio.select()
+                else:
+                    radio.deselect()
+
+    def _select_mode(self, key: str) -> None:
+        if self._overtone_only and key != "overtone":
+            return
+        self.mode_var.set(key)
+        self.app.config.mode = key
         self.app.save_config()
+        self._highlight_mode(key)
         self._update_launch_state()
         if self.report is not None:
             self._apply_report(self.report)
+
+    def _on_mode(self, value: str) -> None:
+        self._select_mode(value)
 
     def _on_tier(self, value: str) -> None:
         self.app.config.resource_tier = value.lower()
@@ -588,7 +689,7 @@ class MainWindow(ctk.CTk):
             self.open_settings()
             return
 
-        target = LABEL_MODES.get(self.mode_var.get(), "dx12")
+        target = self.mode_var.get()
         tier = self.tier_var.get().lower()
         installed = {item.name for item in self.report.tiers if item.installed}
         if target in {"dx12", "overtone"} and tier not in installed:
@@ -654,8 +755,8 @@ class MainWindow(ctk.CTk):
 
     def _on_restore_done(self, result: dict) -> None:
         self._set_busy(False)
-        self.mode_var.set("DX11 XXMI")
-        self._update_launch_state()
+        if "dx11" in self.mode_radios:
+            self._select_mode("dx11")
         show_info(self, "已恢复 DX11 基线，可直接用 XXMI 正常启动。")
         self.refresh()
 
