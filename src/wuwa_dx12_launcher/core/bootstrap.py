@@ -333,7 +333,64 @@ class BootstrapService:
         return imported
 
     # ------------------------------------------------------------------ run
+    def _run_overtone_only(self, progress: Progress | None = None) -> BootstrapResult:
+        """First run of a bundle that ships only the DX12 Overtone runtime.
+
+        No XXMI tree, no DX12 add-on, no ReShade: the runtime and Timbre are
+        the whole payload.  The library lives in ``data\\XXMI\\WWMI\\Mods`` so
+        Overtone and the launcher's mod manager have the usual layout.
+        """
+        self.portable.ensure()
+        self.portable.require_payload()
+        manifest = self.payload.manifest()
+        marker = self.portable.data / "payload.version"
+        first_payload = True
+        try:
+            first_payload = marker.read_text(encoding="utf-8").strip() != manifest.version
+        except OSError:
+            pass
+        if first_payload:
+            if progress:
+                progress("正在校验 Overtone 便携包 ...")
+            problems = self.payload.verify()
+            if problems:
+                raise AppError(
+                    ErrorCode.ASSET_PREPARE_FAILED,
+                    "Overtone 便携包校验失败",
+                    hint="重新解压 Overtone 便携包",
+                    context={"problems": problems[:20]},
+                )
+            marker.write_text(manifest.version, encoding="utf-8")
+
+        if progress:
+            progress("正在查找鸣潮 ...")
+        game_root = self.detect_game()
+        mods_dir = self.portable.mods
+        mods_dir.mkdir(parents=True, exist_ok=True)
+        mods = count_mods(mods_dir)
+
+        self.config.portable = True
+        self.config.bootstrapped = True
+        self.config.payload_version = manifest.version
+        self.config.game_root = str(game_root)
+        self.config.wwmi_dir = str(self.portable.xxmi / "WWMI")
+        self.config.xxmi_exe = ""
+        self.config.mode = "overtone"
+        self.config.save(self.portable.data / "config.json")
+
+        if progress:
+            progress(f"Overtone 便携包就绪：{mods.count} 个 Mod")
+        return BootstrapResult(
+            game=game_root,
+            xxmi=self.portable.xxmi,
+            bundled_xxmi=False,
+            mods_count=mods.count,
+            payload_version=manifest.version,
+        )
+
     def run(self, progress: Progress | None = None) -> BootstrapResult:
+        if self.portable.overtone_only:
+            return self._run_overtone_only(progress)
         self.portable.ensure()
         self.portable.require_payload()
         old_wwmi = Path(self.config.wwmi_dir) if self.config.wwmi_dir else None

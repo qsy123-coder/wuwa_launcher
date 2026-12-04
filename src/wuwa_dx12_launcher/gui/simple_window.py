@@ -34,6 +34,10 @@ class SimpleWindow(ctk.CTk):
         self._error: AppError | None = None
         self._result: dict | None = None
         self._prepared_wwmi = ""
+        self._overtone_only = bool(
+            getattr(app, "portable", None)
+            and app.portable.overtone_only
+        )
 
         ctk.set_appearance_mode("dark")
         ctk.set_default_color_theme("blue")
@@ -219,6 +223,16 @@ class SimpleWindow(ctk.CTk):
         self._prepared_wwmi = self.app.config.wwmi_dir
         self._refresh_values()
         self._set_busy(False, "准备好了。点下面的按钮开始游戏。")
+        if self._overtone_only:
+            self.primary.configure(
+                text="启动 DX12 Overtone",
+                state="normal",
+                command=lambda: self.start("overtone"),
+            )
+            self.secondary.grid_remove()
+            self.tertiary.grid_remove()
+            self.status.configure(text="Overtone 便携包已就绪：点上面按钮进入衣柜。")
+            return
         self.primary.configure(
             text="开始游戏（推荐）",
             state="normal",
@@ -270,7 +284,9 @@ class SimpleWindow(ctk.CTk):
             self.mods_value.configure(
                 text="未检测到 Mod（仍可启动）", text_color="#fbbf24"
             )
-        if wwmi and (wwmi / "reshade").is_dir() and any(
+        if self._overtone_only:
+            self.mode_value.configure(text="DX12 Overtone（仅此版本）")
+        elif wwmi and (wwmi / "reshade").is_dir() and any(
             (wwmi / "reshade").glob("renodx*.addon64")
         ):
             self.mode_value.configure(text="DX11（推荐，RenoDX 已安装）")
@@ -299,10 +315,14 @@ class SimpleWindow(ctk.CTk):
         self.app.config.game_root = str(normalized)
         self.app.config.bootstrapped = False
         self.app.save_config()
-        self.primary.configure(command=lambda: self.start("dx11"))
+        self.primary.configure(
+            command=lambda: self.start("overtone" if self._overtone_only else "dx11")
+        )
         self._prepare()
 
     def start(self, target: str) -> None:
+        if self._overtone_only:
+            target = "overtone"
         if self._busy:
             return
         if not self._ready:

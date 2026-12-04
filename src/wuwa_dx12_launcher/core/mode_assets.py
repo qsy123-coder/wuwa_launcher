@@ -184,6 +184,7 @@ class ModeAssetStore:
         overtone_allow_drift: bool = False,
         reshade_chain: bool = False,
         reshade_chain_source: Path | None = None,
+        overtone_only: bool = False,
     ) -> None:
         self.base = Path(base)
         self.game = game
@@ -197,6 +198,7 @@ class ModeAssetStore:
         self.overtone_payload = Path(overtone_payload) if overtone_payload else None
         self.overtone_bundled = Path(overtone_bundled) if overtone_bundled else None
         self.overtone_allow_drift = overtone_allow_drift
+        self.overtone_only = overtone_only
         self.reshade_chain = reshade_chain
         self.reshade_chain_source = (
             Path(reshade_chain_source) if reshade_chain_source else None
@@ -246,6 +248,10 @@ class ModeAssetStore:
         self.baseline.mkdir(parents=True, exist_ok=True)
         self.dx12.mkdir(parents=True, exist_ok=True)
         self.overtone.mkdir(parents=True, exist_ok=True)
+        if self.overtone_only:
+            # No DX12 payload, no baseline to freeze and no ReShade.ini to
+            # rewrite: the Overtone plan is the only one this store serves.
+            return
         self._repair_reshade_paths()
         # The Overtone payload (64 MiB) is staged lazily, only when the mode is
         # switched to or its status is asked for with a payload present.
@@ -770,6 +776,12 @@ class ModeAssetStore:
         return None
 
     def all_switch_targets(self) -> list[Path]:
+        if self.overtone_only:
+            # No DX11/DX12 asset set exists in the slim bundle, so those plans
+            # would raise.  Overtone only ever writes these Win64 names.
+            return [
+                self.game.win64 / name for name in OVERTONE_WIN64_FILES
+            ] + [self.xxmi_config, self.d3dx_ini, self.d3dx_user_ini]
         targets: list[Path] = []
         for plan in (self.dx11_plan(), self.dx12_plan()):
             targets.extend(plan.targets())

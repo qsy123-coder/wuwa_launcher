@@ -218,6 +218,26 @@ def find_dx12_source(win64: Path | None) -> Path | None:
     return None
 
 
+TIMBRE_UPDATER_REPO = b"tonewright/overtone-releases"
+TIMBRE_UPDATER_DISABLED = b"tonewright/overtone-disabled"  # same length
+
+
+def pin_timbre_updater(path: Path) -> int:
+    """Point Timbre's self-updater at a repository that does not exist.
+
+    Timbre silently updated itself from 26.1130.2 to 26.1201.0 during intake
+    runs; that also rewrote the mod library to description format 66 and
+    replaced the paired Overtone payload, while this release pins runtime
+    26.1130.2 and the zh-CN build.  The same-length dead repository makes the
+    version check fail quietly, so only a new launcher release moves either.
+    """
+    data = path.read_bytes()
+    count = data.count(TIMBRE_UPDATER_REPO)
+    if count:
+        path.write_bytes(data.replace(TIMBRE_UPDATER_REPO, TIMBRE_UPDATER_DISABLED))
+    return count
+
+
 def build_payload(
     xxmi_root: Path,
     win64: Path | None,
@@ -409,7 +429,13 @@ def build_payload(
             games = timbre_src / "games"
             if games.is_dir():
                 copy_tree(games, timbre_out / "games", common_exclude, set())
-            print(f"timbre: staged from {timbre_src}", file=sys.stderr)
+            pinned = pin_timbre_updater(timbre_out / "timbre.exe")
+            print(
+                f"timbre: staged from {timbre_src} (updater "
+                + (f"pinned, {pinned} string(s)" if pinned else "already pinned")
+                + ")",
+                file=sys.stderr,
+            )
         else:
             print(
                 f"timbre: source not found ({timbre_src}); "

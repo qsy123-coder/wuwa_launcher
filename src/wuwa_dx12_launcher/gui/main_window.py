@@ -37,6 +37,12 @@ class MainWindow(ctk.CTk):
         self.report: "EnvironmentReport | None" = None
         self._busy = False
         self._log = get_logger()
+        self._overtone_only = bool(
+            getattr(app, "portable", None)
+            and app.portable.overtone_only
+        )
+        if self._overtone_only:
+            self.app.config.mode = "overtone"
 
         ctk.set_appearance_mode("dark")
         ctk.set_default_color_theme("blue")
@@ -92,7 +98,7 @@ class MainWindow(ctk.CTk):
 
         ctk.CTkLabel(
             hero_left,
-            text="DX11 XXMI  ·  DX12 ReShade  ·  DX12 Overtone",
+            text=("DX12 Overtone 专用版" if self._overtone_only else "DX11 XXMI  ·  DX12 ReShade  ·  DX12 Overtone"),
             font=ctk.CTkFont(size=12),
             text_color=("gray40", "gray60"),
             anchor="w",
@@ -168,9 +174,10 @@ class MainWindow(ctk.CTk):
         self.mode_var = ctk.StringVar(value=mode_value)
         self.mode_segment = ctk.CTkSegmentedButton(
             options,
-            values=MODE_VALUES,
+            values=(["DX12 Overtone"] if self._overtone_only else MODE_VALUES),
             variable=self.mode_var,
             command=self._on_mode,
+            state=("disabled" if self._overtone_only else "normal"),
         )
         self.mode_segment.grid(row=0, column=1, padx=(0, 18), pady=10, sticky="w")
 
@@ -225,6 +232,12 @@ class MainWindow(ctk.CTk):
             ("恢复 DX11 基线", self.on_restore_baseline),
             ("设置", self.open_settings),
         ]
+        if self._overtone_only:
+            quick = [
+                item
+                for item in quick
+                if item[0] not in {"本地 zip 部署", "恢复 DX11 基线"}
+            ]
         for index, (text, command) in enumerate(quick):
             actions.grid_columnconfigure(index, weight=1)
             ctk.CTkButton(
@@ -546,7 +559,7 @@ class MainWindow(ctk.CTk):
         ready = bool(
             self.report
             and self.report.game is not None
-            and self.report.wwmi.path is not None
+            and (self._overtone_only or self.report.wwmi.path is not None)
         )
         self.launch_button.configure(state="normal" if ready else "disabled")
 
@@ -568,7 +581,9 @@ class MainWindow(ctk.CTk):
         if self.report is None:
             self.refresh()
             return
-        if self.report.game is None or self.report.wwmi.path is None:
+        if self.report.game is None or (
+            not self._overtone_only and self.report.wwmi.path is None
+        ):
             show_warning(self, "请先选择游戏目录与 WWMI 目录")
             self.open_settings()
             return

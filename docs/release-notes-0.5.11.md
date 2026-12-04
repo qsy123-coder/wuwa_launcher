@@ -165,3 +165,54 @@ older than this build reads; this runtime reads format 63 and export 26
 `OVERTONE_FILES` 的 pin 已更新，payload 重新从
 `%APPDATA%\Overtone\payload` 取官方同代文件；`dxcompiler.dll` 未变。
 新桩实测：游戏注入正常，中文界面不变，`10 mods drawn`，无格式拒绝。
+
+## DX12 Overtone 专用便携包
+
+新增 `build_overtone_only.ps1`，产出只含 Overtone 模式的精简包：
+
+```
+dist\WuWaLauncher-Overtone-0.5.11-<日期>.zip
+```
+
+- payload 只带 `payload\overtone`（汉化运行时）与 `payload\timbre`（描述服务），
+  不含 `XXMI` / `dx12` / `runtimes`，体积约为完整包的四成；
+- `payload\overtone-only.json` 是变体标记：启动器据此跳过 XXMI 检测与
+  `ensure_xxmi`，把库固定到 `data\XXMI\WWMI\Mods`，首次启动自动写入
+  `[Overtone] Language=`；
+- 界面只保留一个“启动 DX12 Overtone”按钮（简洁窗口），高级窗口隐藏 DX11 /
+  DX12 入口与“恢复 DX11 基线”，调用其他模式会返回
+  “这个便携包只包含 DX12 Overtone 模式”；
+- 子集 `manifest.json` 只列出包内文件，bootstrap 校验不会因缺少 XXMI 失败；
+- 备份目标在 Overtone-only 下只覆盖四个 Win64 文件名与 XXMI 配置，不再调用
+  需要 DX12 资产的 plan。
+
+构建：`powershell -File build_overtone_only.ps1`（会先跑 `build_portable.ps1`，
+可加 `-SkipAppBuild` 复用已编译的 `dist\WuWaLauncher`）。
+
+## 锁死 Timbre 自更新（重要）
+
+实测 Timbre 会在启动时静默自更新：26.1130.2 在一次导入后变成了 **26.1201.0**，
+同时把 `%APPDATA%\Overtone\payload` 换成 26.1201，并把整个 Mod 库重写成
+`format = 66`——与固定的 Overtone 26.1130.2（读 63）再次不匹配，Frida 守卫偏移
+也会失效。
+
+处理：
+
+- `tools/build_payload.py` 在暂存 `timbre.exe` 时把更新器仓库
+  `tonewright/overtone-releases` 等长替换为 `tonewright/overtone-disabled`；
+  版本检查 404 后静默失败，运行时与 Timbre 只会随启动器新版本移动；
+- 已把本机 Timbre 恢复到 26.1130.2 并写入同样的补丁；
+- 官方 payload 已恢复到 26.1130.2（dxgi `5dac22d6…`、d3d12 `22b600f9…`）。
+
+注意：**不要重新安装官方 Timbre**，也不要运行它的安装器；那会把更新器补丁覆盖掉，
+下一次启动又会自更新并改写库格式。需要升级时由启动器带新版本。
+
+### 库格式 66 → 63 的修复（本机）
+
+- 备份：`data\backups\mods-format66-<时间戳>\`（原 toml 与 `.overtone`）、
+  `data\backups\profile-before-id-remap.toml`；
+- 用影子库 + Frida 守卫逐个重描述，10 个可绘制模组已回到 `format = 63`；
+- 新描述生成了新 id，已按 `was` 路径把 `[drawn]` 与 `[preset.*]` 全部重映射，
+  profile 悬空 id 为 0；
+- 两个不在 profile 里的大模组（绯雪、心月狐-微熟风）与 RabbitFX/UID 前置
+  目录未完成，游戏退出后启动器的自动导入会再试。

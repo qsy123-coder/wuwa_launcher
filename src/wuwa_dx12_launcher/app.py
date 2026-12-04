@@ -78,6 +78,7 @@ class Application:
             self.backup,
             self.deployer,
             payload_root=self.portable.payload if self.portable else None,
+            overtone_only=bool(self.portable and self.portable.overtone_only),
         )
         self.bootstrap = (
             BootstrapService(self.portable, self.config) if self.portable else None
@@ -250,6 +251,19 @@ class Application:
     def ensure_ready(self, progress=None) -> dict[str, object] | None:
         if self.bootstrap is None:
             return None
+        if self.portable is not None and self.portable.overtone_only:
+            # No XXMI means the DX11/DX12 readiness probes would ask for a
+            # bootstrap on every run.  Overtone only needs the game path, the
+            # library folder and Timbre, all checked by the slim branch.
+            wwmi = Path(self.config.wwmi_dir) if self.config.wwmi_dir else None
+            if (
+                self.config.bootstrapped
+                and self.config.game_root
+                and wwmi is not None
+                and wwmi.is_dir()
+            ):
+                return None
+            return self.bootstrap.run(progress).to_dict()
         self._avoid_non_ascii_xxmi()
         wwmi_ready = False
         if self.config.wwmi_dir:

@@ -34,6 +34,7 @@ class DualModeService:
         require_admin: bool = True,
         require_frame_modules: bool = False,
         payload_root: Path | None = None,
+        overtone_only: bool = False,
     ) -> None:
         self.config = config
         self.paths = paths
@@ -42,6 +43,7 @@ class DualModeService:
         self.require_admin = require_admin
         self.require_frame_modules = require_frame_modules
         self.payload_root = Path(payload_root) if payload_root else None
+        self.overtone_only = bool(overtone_only)
 
     def _resolve(self) -> tuple:
         game_root = normalize_game_path(self.config.game_root) if self.config.game_root else None
@@ -52,17 +54,25 @@ class DualModeService:
                 hint="在设置中选择游戏根目录",
             )
         game = build_game_paths(game_root)
-        wwmi = Path(self.config.wwmi_dir) if self.config.wwmi_dir else None
-        if wwmi is None or not (wwmi / "d3dx.ini").is_file():
-            detected = detect_wwmi_dirs(game.root)
-            if not detected or detected[0].path is None:
-                raise AppError(
-                    ErrorCode.WWMI_NOT_FOUND,
-                    "未检测到 WWMI 目录",
-                    hint="在设置中选择包含 d3dx.ini 与 Core\\WWMI 的目录",
-                )
-            wwmi = detected[0].path
+        if self.overtone_only:
+            # The slim bundle has no XXMI.  Overtone only needs a library
+            # folder; data\XXMI\WWMI keeps Timbre, the mod manager and
+            # Overtone's settings.ini on the usual layout.
+            wwmi = Path(self.paths.base) / "XXMI" / "WWMI"
+            (wwmi / "Mods").mkdir(parents=True, exist_ok=True)
             self.config.wwmi_dir = str(wwmi)
+        else:
+            wwmi = Path(self.config.wwmi_dir) if self.config.wwmi_dir else None
+            if wwmi is None or not (wwmi / "d3dx.ini").is_file():
+                detected = detect_wwmi_dirs(game.root)
+                if not detected or detected[0].path is None:
+                    raise AppError(
+                        ErrorCode.WWMI_NOT_FOUND,
+                        "未检测到 WWMI 目录",
+                        hint="在设置中选择包含 d3dx.ini 与 Core\\WWMI 的目录",
+                    )
+                wwmi = detected[0].path
+                self.config.wwmi_dir = str(wwmi)
         store = ModeAssetStore(
             self.paths.base,
             game,
@@ -85,6 +95,7 @@ class DualModeService:
             # not apply filter settings.
             reshade_chain=False,
             reshade_chain_source=self.paths.modes / "dx12" / "dxgi.dll",
+            overtone_only=self.overtone_only,
         )
         guard = ProcessGuard()
         xxmi_exe = (
@@ -167,6 +178,12 @@ class DualModeService:
         launch: bool = True,
         on_status: Callable[[str], None] | None = None,
     ) -> dict[str, object]:
+        if self.overtone_only and target != "overtone":
+            raise AppError(
+                ErrorCode.SWITCH_FAILED,
+                "这个便携包只包含 DX12 Overtone 模式",
+                hint="需要 DX11 / DX12 时下载完整便携包",
+            )
         if target == "dx11" and self.payload_root is not None and self.config.wwmi_dir:
             # clean_conflicts() is gated by a once-per-version marker; a tree
             # that is re-copied or lost the RenoDX add-on afterwards would

@@ -111,6 +111,16 @@ class PortablePaths:
         return self.payload / "manifest.json"
 
     @property
+    def overtone_only(self) -> bool:
+        """A slim bundle built with only the DX12 Overtone runtime.
+
+        ``payload\\overtone-only.json`` is written by
+        ``tools/build_overtone_only.ps1``; the marker keeps a user who pruned
+        XXMI by hand from being mistaken for a dedicated build.
+        """
+        return (self.payload / "overtone-only.json").is_file()
+
+    @property
     def dx12_payload(self) -> Path:
         return self.payload / "dx12"
 
@@ -129,6 +139,15 @@ class PortablePaths:
                 directory.mkdir(parents=True, exist_ok=True)
 
     def require_payload(self) -> None:
+        if self.overtone_only:
+            if not (self.payload / "overtone").is_dir():
+                raise AppError(
+                    ErrorCode.MODE_ASSET_MISSING,
+                    "Overtone 便携包缺少 payload\\overtone 运行时",
+                    hint="重新解压 Overtone 便携包",
+                    context={"payload": str(self.payload)},
+                )
+            return
         if not (self.payload / "XXMI").is_dir():
             raise AppError(
                 ErrorCode.MODE_ASSET_MISSING,

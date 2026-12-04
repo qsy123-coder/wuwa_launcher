@@ -66,6 +66,13 @@ powershell -ExecutionPolicy Bypass -File .\build_release.ps1
 
 DX11 不自行调用 `3dmloader.Inject`：XXMI 已经处理注入时机和 `extra_libraries`，重复注入会触发 1114。启动器只调用 XXMI 自带的 `-n/--nogui` 与 `-x WWMI`。
 
+### DX12 Overtone 专用便携包
+
+`build_overtone_only.ps1` 生成只含 Overtone 的 `WuWaLauncher-Overtone-*.zip`：
+payload 只有 `overtone` + `timbre`，界面只保留 Overtone 入口，库固定为
+`data\XXMI\WWMI\Mods`。标记文件 `payload\overtone-only.json` 让启动器跳过
+XXMI 检测与 DX11/DX12 资产准备。
+
 ### 第三种启动方式：DX12 Overtone（对照 Timbre）
 
 `--switch overtone` 复刻 Timbre 26.1114 的 `overtone-launch`：
