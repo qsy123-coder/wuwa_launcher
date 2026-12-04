@@ -32,7 +32,12 @@ from pathlib import Path
 
 import psutil
 
-from .overtone_mods import MOD_TOML, OvertoneModLibrary, iter_mod_roots
+from .overtone_mods import (
+    MIN_DESCRIPTION_FORMAT,
+    MOD_TOML,
+    OvertoneModLibrary,
+    iter_mod_roots,
+)
 
 TIMBRE_PROCESS = "timbre.exe"
 TIMBRE_LOG = ("Overtone", "timbre.log")
@@ -165,7 +170,8 @@ def timbre_running() -> bool:
 # written by Timbre 26.1114 is format 43 and the runtime refuses every one of
 # those mods ("open Timbre and update"), so an old-format description counts
 # as undescribed and the launcher asks Timbre to rewrite it.
-MIN_DESCRIPTION_FORMAT = 63
+# MIN_DESCRIPTION_FORMAT lives in overtone_mods (the profile writer also needs
+# it to lower a newer build's read-only library marker).
 
 
 def description_format(path: Path) -> int | None:

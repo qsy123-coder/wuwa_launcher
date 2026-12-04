@@ -43,6 +43,14 @@ JASM_CONFIG = ".JASM_ModConfig.json"
 DISABLED_PREFIX = "DISABLED_"
 BACKUP_KEEP = 30
 
+# Overtone 26.1130.2 reads and writes description format 63.  The library
+# records the newest writer of each subsystem in ``.overtone/library.toml``;
+# a newer Overtone/Timbre leaves ``description = 66`` there and then the
+# pinned zh-CN runtime goes read-only ("a newer build wrote this library"),
+# so Home toggles revert and face saves fail.  See normalize_library_marker().
+MIN_DESCRIPTION_FORMAT = 63
+LIBRARY_MARKER = "library.toml"
+
 
 # --------------------------------------------------------------------------- names
 def split_disabled(folder: str) -> tuple[str, bool]:
@@ -419,6 +427,58 @@ def _atomic_write(path: Path, text: str) -> None:
                 pass
 
 
+def _mod_description_format(path: Path) -> int | None:
+    try:
+        with (path / MOD_TOML).open("r", encoding="utf-8", errors="replace") as handle:
+            head = handle.read(2048)
+    except OSError:
+        return None
+    match = re.search(r"^\s*format\s*=\s*(\d+)", head, re.MULTILINE)
+    return int(match.group(1)) if match else None
+
+
+def normalize_library_marker(root: Path | str) -> str:
+    """Lower a newer build's ``description`` marker so this build may write.
+
+    Overtone keeps ``<library>/.overtone/library.toml`` with one number per
+    library subsystem ("the newest build that wrote this").  Our pinned zh-CN
+    runtime is 26.1130.2 and only writes description 63, so a marker left at
+    66 -- by an official Overtone/Timbre that ran once -- turns the whole
+    library read-only: Home toggles flip back and face/preset saves fail,
+    with nothing in the UI saying why.
+
+    The marker is lowered only when every described Mod is still at 63 or
+    older; a library that really holds newer descriptions is left alone so a
+    future runtime upgrade is not corrupted.  A timestamped copy of the old
+    marker is kept beside it.  Returns the lowered stanza ("" when unchanged).
+    """
+    marker = Path(root) / STATE_DIR / LIBRARY_MARKER
+    try:
+        text = marker.read_text(encoding="utf-8")
+    except OSError:
+        return ""
+    match = re.search(r"(?m)^[ \t]*description[ \t]*=[ \t]*(\d+)", text)
+    if not match or int(match.group(1)) <= MIN_DESCRIPTION_FORMAT:
+        return ""
+    for mod in iter_mod_roots(Path(root)):
+        found = _mod_description_format(mod)
+        if found is not None and found > MIN_DESCRIPTION_FORMAT:
+            return ""
+    lowered = (
+        text[: match.start()]
+        + f"description = {MIN_DESCRIPTION_FORMAT}"
+        + text[match.end() :]
+    )
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    backup = marker.with_name(f"{LIBRARY_MARKER}.before-{stamp}.bak")
+    try:
+        backup.write_bytes(text.encode("utf-8"))
+        _atomic_write(marker, lowered)
+    except OSError:
+        return ""
+    return match.group(0).strip()
+
+
 # --------------------------------------------------------------------------- reports
 @dataclass
 class ModSyncReport:
@@ -440,10 +500,16 @@ class ModSyncReport:
     unconverted: list[str] = field(default_factory=list)
     inconsistent: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+    marker_lowered: str = ""
 
     def summary(self) -> str:
         if self.skipped:
             return f"Mod 同步跳过：{self.skipped}"
+        if self.marker_lowered:
+            return (
+                f"Mod 同步：库标记 {self.marker_lowered} 已降为 {MIN_DESCRIPTION_FORMAT}"
+                f"（否则 Overtone 只读），当前激活 {self.active} 个"
+            )
         if self.errors:
             return "Mod 同步：" + "；".join(self.errors[:3])
         if not self.written:
@@ -473,6 +539,7 @@ class ModSyncReport:
             "unconverted": self.unconverted,
             "inconsistent": self.inconsistent,
             "errors": self.errors,
+            "marker_lowered": self.marker_lowered,
         }
 
 
@@ -777,6 +844,13 @@ class OvertoneModLibrary:
         report = ModSyncReport(
             library=str(self.root), profile=str(self.profile)
         )
+        # Runs before the runtime reads the library on the next launch: a
+        # marker left by a newer build would keep it read-only (toggles flip
+        # back, face saves fail) even though every Mod is description 63.
+        try:
+            report.marker_lowered = normalize_library_marker(self.root)
+        except Exception:
+            report.marker_lowered = ""
         if not self.has_profile():
             report.skipped = "库目录里没有 overtone.profile.toml"
             return report

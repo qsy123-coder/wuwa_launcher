@@ -11,10 +11,12 @@ from wuwa_dx12_launcher.core.config import AppConfig
 from wuwa_dx12_launcher.core.errors import AppError
 from wuwa_dx12_launcher.core.overtone_mods import (
     DISABLED_PREFIX,
+    MIN_DESCRIPTION_FORMAT,
     OvertoneModLibrary,
     OvertoneModWatcher,
     disabled_folder_name,
     enabled_folder_name,
+    normalize_library_marker,
     parse_profile_text,
     split_disabled,
     sync_overtone_mods,
@@ -467,6 +469,78 @@ class DiscoveryTests(unittest.TestCase):
             self.assertIsNotNone(found)
             assert found is not None
             self.assertEqual(found.root, mods)
+
+
+MARKER = """# The numbers of the newest build that wrote this library. Written by Overtone and Timbre; not for editing.
+# A build whose number for any of them is lower leaves the library alone until it is updated.
+description = {description}
+export = 26
+import = 20
+state = 1
+profile = 2
+"""
+
+
+def marker_mod(root: Path, relative: str, fmt: int) -> Path:
+    path = root / relative
+    path.mkdir(parents=True)
+    (path / ".JASM_ModConfig.json").write_text("{}", encoding="utf-8")
+    (path / "overtone.mod.toml").write_text(
+        f'format = {fmt}\nid = "x"\n', encoding="utf-8"
+    )
+    return path
+
+
+def write_marker(root: Path, description: int) -> Path:
+    state = root / ".overtone"
+    state.mkdir(parents=True, exist_ok=True)
+    path = state / "library.toml"
+    path.write_text(MARKER.format(description=description), encoding="utf-8")
+    return path
+
+
+class LibraryMarkerTests(unittest.TestCase):
+    """A newer Overtone leaves description 66; this build then writes nothing.
+
+    The symptom is in-game only: Home toggles flip back and face/preset saves
+    fail, because the runtime refuses every write to a "newer" library.
+    """
+
+    def test_newer_marker_is_lowered_when_every_mod_is_readable(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_profile(root)
+            marker_mod(root, "character/lily/Alpha", MIN_DESCRIPTION_FORMAT)
+            marker = write_marker(root, 66)
+            lowered = normalize_library_marker(root)
+            self.assertIn("description", lowered)
+            self.assertIn(f"description = {MIN_DESCRIPTION_FORMAT}",
+                          marker.read_text(encoding="utf-8"))
+            backups = list(marker.parent.glob("library.toml.before-*.bak"))
+            self.assertEqual(len(backups), 1)
+            self.assertIn("description = 66", backups[0].read_text(encoding="utf-8"))
+            # Idempotent: a second pass has nothing to do.
+            self.assertEqual(normalize_library_marker(root), "")
+
+    def test_marker_stays_when_a_mod_really_is_newer(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_profile(root)
+            marker_mod(root, "character/lily/Alpha", 66)
+            marker = write_marker(root, 66)
+            self.assertEqual(normalize_library_marker(root), "")
+            self.assertIn("description = 66", marker.read_text(encoding="utf-8"))
+
+    def test_current_or_older_marker_is_left_alone(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_profile(root)
+            marker = write_marker(root, MIN_DESCRIPTION_FORMAT)
+            self.assertEqual(normalize_library_marker(root), "")
+            self.assertIn(
+                f"description = {MIN_DESCRIPTION_FORMAT}",
+                marker.read_text(encoding="utf-8"),
+            )
 
 
 if __name__ == "__main__":
