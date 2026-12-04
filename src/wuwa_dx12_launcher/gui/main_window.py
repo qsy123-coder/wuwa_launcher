@@ -668,18 +668,14 @@ class MainWindow(ctk.CTk):
             self._highlight_mode(key)
 
     def _highlight_mode(self, key: str) -> None:
+        # Paint the border only.  All radios share mode_var, so setting it is
+        # what checks one; deselect() on the others cleared that variable.
         for name, frame in self.mode_frames.items():
             frame.configure(
                 border_color=(
                     ("#3b82f6", "#60a5fa") if name == key else ("gray78", "gray32")
                 )
             )
-            radio = self.mode_radios.get(name)
-            if radio is not None:
-                if name == key:
-                    radio.select()
-                else:
-                    radio.deselect()
 
     def _select_mode(self, key: str) -> None:
         if self._overtone_only and key != "overtone":

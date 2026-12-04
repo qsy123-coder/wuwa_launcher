@@ -68,14 +68,33 @@ class SimpleWindow(ctk.CTk):
         ctk.set_appearance_mode("dark")
         ctk.set_default_color_theme("blue")
         self.title(f"{APP_NAME}  v{__version__}")
-        self.geometry("640x760")
-        self.minsize(580, 700)
+        self.geometry("620x540")
+        self.minsize(560, 500)
         self.grid_columnconfigure(0, weight=1)
         self._build()
+        self.after(80, self._fit_to_screen)
         self.protocol("WM_DELETE_WINDOW", self._close)
         if app.startup_error:
             self.after(400, lambda: show_error(self, app.startup_error))
         self.after(200, self._prepare)
+
+    def _fit_to_screen(self) -> None:
+        """Size to the cards, then clamp to the work area.
+
+        CustomTkinter multiplies geometry() by the display scaling; a tall
+        window for three cards went past the screen on 150% DPI.  Asking Tk
+        for the content's requested size keeps every row (and the footer)
+        on-screen.
+        """
+        try:
+            self.update_idletasks()
+            screen_w = self.winfo_screenwidth()
+            screen_h = self.winfo_screenheight()
+            width = min(max(self.winfo_reqwidth(), 560), screen_w - 80)
+            height = min(max(self.winfo_reqheight(), 520), screen_h - 120)
+            self.tk.call("wm", "geometry", self._w, f"{width}x{height}+40+40")
+        except Exception:
+            pass
 
     # ------------------------------------------------------------------ ui
     def _build(self) -> None:
@@ -106,7 +125,8 @@ class SimpleWindow(ctk.CTk):
 
         options = [item for item in MODE_OPTIONS if not self._overtone_only or item[0] == "overtone"]
         for index, (key, title, desc) in enumerate(options):
-            self._mode_card(2, index, key, title, desc)
+            self._mode_card(2 + index, index, key, title, desc)
+        base_row = 2 + len(options)
 
         self.primary = ctk.CTkButton(
             self,
@@ -116,7 +136,7 @@ class SimpleWindow(ctk.CTk):
             command=self._on_start,
             state="disabled",
         )
-        self.primary.grid(row=3, column=0, padx=24, pady=(10, 6), sticky="ew")
+        self.primary.grid(row=base_row, column=0, padx=24, pady=(10, 6), sticky="ew")
 
         self.download = ctk.CTkButton(
             self,
@@ -128,7 +148,7 @@ class SimpleWindow(ctk.CTk):
             hover_color=("gray85", "gray28"),
             command=lambda: webbrowser.open(GAME_DOWNLOAD),
         )
-        self.download.grid(row=4, column=0, padx=24, pady=(0, 6), sticky="ew")
+        self.download.grid(row=base_row + 1, column=0, padx=24, pady=(0, 6), sticky="ew")
         self.download.grid_remove()
 
         self.status = ctk.CTkLabel(
@@ -140,10 +160,10 @@ class SimpleWindow(ctk.CTk):
             font=ctk.CTkFont(size=12),
             text_color=("gray35", "gray70"),
         )
-        self.status.grid(row=5, column=0, padx=28, pady=(4, 6), sticky="ew")
+        self.status.grid(row=base_row + 2, column=0, padx=28, pady=(4, 6), sticky="ew")
 
         footer = ctk.CTkFrame(self, fg_color="transparent")
-        footer.grid(row=6, column=0, padx=24, pady=(4, 18), sticky="ew")
+        footer.grid(row=base_row + 3, column=0, padx=24, pady=(4, 18), sticky="ew")
         for index in range(4):
             footer.grid_columnconfigure(index, weight=1)
         for index, (text, command) in enumerate(
@@ -223,16 +243,13 @@ class SimpleWindow(ctk.CTk):
             self._highlight_mode(key)
 
     def _highlight_mode(self, key: str) -> None:
+        # Only paint the border: every radio shares mode_var, so setting it is
+        # what checks one of them.  Calling deselect() on the others made
+        # CustomTkinter clear the shared variable back to "".
         for name, frame in self.mode_frames.items():
             frame.configure(
                 border_color=("#3b82f6", "#60a5fa") if name == key else ("gray78", "gray32")
             )
-            radio = self.mode_radios.get(name)
-            if radio is not None:
-                if name == key:
-                    radio.select()
-                else:
-                    radio.deselect()
 
     def _select_mode(self, key: str) -> None:
         if self._overtone_only and key != "overtone":
