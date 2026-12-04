@@ -54,8 +54,8 @@ from .errors import AppError, ErrorCode
 
 # payload name -> (deployed name, SHA-256)
 # dxgi/settings: Overtone 26.1130.2 zh-CN (衣柜简中) build, which renders the
-# overlay in Chinese on a zh-CN Windows.  d3d12/dxcompiler: unchanged from
-# Overtone 26.1114.0.
+# overlay in Chinese on a zh-CN Windows.  d3d12: the official 26.1130.2 stub
+# (newer than 26.1114's).  dxcompiler: unchanged.
 OVERTONE_FILES: dict[str, tuple[str, str]] = {
     "overtone-dxgi.dll": (
         "dxgi.dll",
@@ -63,7 +63,7 @@ OVERTONE_FILES: dict[str, tuple[str, str]] = {
     ),
     "overtone-d3d12.dll": (
         "d3d12.dll",
-        "ebc2989783662f923589e14a6b702eced4d5106b7a79aed67d0dd9fcc575e022",
+        "22b600f924e67613d1ea1bef25189a17c71abe157a5fa260baee0363be3d65e0",
     ),
     "dxcompiler.dll": (
         "dxcompiler.dll",

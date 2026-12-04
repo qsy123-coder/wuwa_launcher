@@ -150,10 +150,18 @@ older than this build reads; this runtime reads format 63 and export 26
 修复 `core/timbre_window.py`：每个进程一个 `TimbreWindowGuard`，
 
 - 安装 `EVENT_OBJECT_CREATE` / `EVENT_OBJECT_SHOW` 的 WinEvent 钩子，窗口一创建/显示就在回调里隐藏，**不留任务栏/Alt-Tab 闪现**；
-- 每 50 ms 兜底枚举一次顶层窗口；
+- 每 20 ms（`MsgWaitForMultipleObjects`，有钩子消息立即唤醒）兜底枚举一次顶层窗口；
 - 覆盖根进程、其子进程和同 exe 的自我重启副本，进程退出后自动结束；
 - 三条路径全部接入；启动时附带 WebView2
   `--disable-background-timer-throttling --disable-renderer-backgrounding
   --disable-backgrounding-occluded-windows`，隐藏窗口不会拖慢描述。
 
-实测（同一冒烟脚本，25 秒采样）：修复前抓到 1 次可见的 `Timbre` 窗口，修复后 **0 次**。`276` 个测试通过。
+实测（同一冒烟脚本，25 秒采样）：修复前抓到 1 次可见的 `Timbre` 窗口；改为 WinEvent 钩子后连续 3 次运行均为 **0 次**可见窗口。`276` 个测试通过。
+
+## 运行时补丁更新：d3d12 桩换成官方 26.1130.2 版本
+
+官方 26.1130.2 payload 的 `overtone-d3d12.dll` 已换代（39,936 字节，
+`22b600…`），旧 26.1114 桩（39,424 字节，`ebc298…`）不再匹配。
+`OVERTONE_FILES` 的 pin 已更新，payload 重新从
+`%APPDATA%\Overtone\payload` 取官方同代文件；`dxcompiler.dll` 未变。
+新桩实测：游戏注入正常，中文界面不变，`10 mods drawn`，无格式拒绝。

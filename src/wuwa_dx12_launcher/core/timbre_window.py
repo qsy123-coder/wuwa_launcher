@@ -166,7 +166,7 @@ class _Hider:
 class TimbreWindowGuard:
     """Hide every window Timbre (or a child of it) creates until it exits."""
 
-    _SWEEP_INTERVAL = 0.05
+    _SWEEP_INTERVAL = 0.02
     _PID_REFRESH = 1.0
 
     def __init__(
@@ -273,7 +273,15 @@ class TimbreWindowGuard:
                     if not pids:
                         break
                 hider.hide_all(pids)
-                stop.wait(self._SWEEP_INTERVAL)
+                # Sleep until a hook message arrives (a window was created or
+                # shown) or the sweep interval passes, so the event callback
+                # runs within a millisecond instead of after a full sleep.
+                try:
+                    user32.MsgWaitForMultipleObjects(
+                        0, None, False, int(self._SWEEP_INTERVAL * 1000), 0x1FFF
+                    )
+                except Exception:
+                    stop.wait(self._SWEEP_INTERVAL)
         finally:
             for hook in hooks:
                 try:
