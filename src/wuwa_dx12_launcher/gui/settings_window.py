@@ -733,7 +733,8 @@ class SettingsWindow(ctk.CTkToplevel):
                     f"该目录缺少：{detail}\n\n"
                     f"已检查：{path}\n\n"
                     f"要改为使用完整的内置 XXMI 吗？\n{bundled}\n\n"
-                    "内置 XXMI 会自动导入旧 XXMI\\WWMI\\Mods 里的 Mod。",
+                    "内置 XXMI 是默认兜底路径，不含你原来的 Mod；"
+                    "要用原来的 Mod 请选择它的 WWMI 目录。",
                     parent=self,
                 )
                 if use_bundled:
@@ -748,8 +749,9 @@ class SettingsWindow(ctk.CTkToplevel):
                 f"已检查：{path}\n\n"
                 "WWMI 目录要包含 d3dx.ini 和 Core\\WWMI；也可以选 XXMI 根目录"
                 "（里面有 WWMI 子目录）。\n\n"
-                "如果这是 C:\\XXMI 这类不完整安装，直接点主界面“一键修复”：\n"
-                "启动器会改用完整的内置 XXMI，并自动导入旧 XXMI\\WWMI\\Mods 里的 Mod。",
+                "如果这是 C:\\XXMI 这类不完整安装，直接选它的 WWMI 目录即可，"
+                "启动器会自动补全缺少的运行时文件；\n"
+                "内置 XXMI 只作默认兜底，不含你原来的 Mod。",
             )
             return
         get_logger().info("设置：WWMI 目录 %s", normalized)
@@ -998,6 +1000,17 @@ class SettingsWindow(ctk.CTkToplevel):
         config.game_root = game_text
         config.wwmi_dir = wwmi_text
         config.xxmi_exe = xxmi_text
+        # Picking the user's own WWMI must clear a sticky "use the bundle"
+        # fallback, or the next bootstrap ignores the folder they just chose.
+        portable = getattr(self.app, "portable", None)
+        if portable is not None and wwmi_text:
+            try:
+                chosen = Path(wwmi_text).resolve()
+                bundled = (portable.xxmi / "WWMI").resolve()
+            except OSError:
+                chosen = bundled = None
+            if chosen is not None and chosen != bundled:
+                config.use_bundled_xxmi = False
         config.extra_args = self.extra_args_var.get().strip()
         config.backup_keep = keep
         config.debug_log = bool(self.debug_var.get())

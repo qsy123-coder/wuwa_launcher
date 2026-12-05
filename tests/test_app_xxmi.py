@@ -210,5 +210,61 @@ class LiveOvertoneIntakeTests(unittest.TestCase):
             self.assertEqual(app.pending_intake, ["NewMod"])
 
 
+class AlternativeWwmiHintTests(unittest.TestCase):
+    def _app(self, base: Path, config: AppConfig):
+        from wuwa_dx12_launcher.core.bootstrap import BootstrapService
+
+        paths = make_bundle(base)
+        app = object.__new__(Application)
+        app.portable = paths
+        app.config = config
+        app.bootstrap = BootstrapService(paths, config)
+        return app, paths
+
+    def test_unready_installed_wwmi_is_reported(self) -> None:
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            custom = base / "XXMI"
+            (custom / "WWMI" / "Core" / "WWMI").mkdir(parents=True)
+            (custom / "WWMI" / "d3dx.ini").write_bytes(b"d3dx")
+            config = AppConfig(
+                wwmi_dir="",  # filled with the managed tree below
+                xxmi_exe=str(
+                    custom / "Resources" / "Bin" / "XXMI Launcher.exe"
+                ),
+                bootstrapped=True,
+            )
+            app, paths = self._app(base, config)
+            config.wwmi_dir = str(paths.xxmi / "WWMI")
+
+            with mock.patch(
+                "wuwa_dx12_launcher.core.bootstrap.detect_xxmi_exe",
+                return_value=None,
+            ), mock.patch(
+                "wuwa_dx12_launcher.core.bootstrap.logical_drives",
+                return_value=[],
+            ):
+                hint = app._alternative_wwmi_hint()
+
+            self.assertIn(str((custom / "WWMI").resolve()), hint)
+            self.assertIn("高级设置", hint)
+
+    def test_selected_custom_wwmi_has_no_hint(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            custom = base / "XXMI"
+            (custom / "WWMI").mkdir(parents=True)
+            app, _paths = self._app(
+                base,
+                AppConfig(
+                    wwmi_dir=str(custom / "WWMI"),
+                    bootstrapped=True,
+                ),
+            )
+            self.assertEqual(app._alternative_wwmi_hint(), "")
+
+
 if __name__ == "__main__":
     unittest.main()

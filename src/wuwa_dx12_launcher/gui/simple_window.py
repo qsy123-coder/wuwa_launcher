@@ -54,6 +54,7 @@ class SimpleWindow(ctk.CTk):
         self._error: AppError | None = None
         self._result: dict | None = None
         self._prepared_wwmi = ""
+        self._wwmi_hint_shown = False
         self._overtone_only = bool(
             getattr(app, "portable", None)
             and app.portable.overtone_only
@@ -325,6 +326,12 @@ class SimpleWindow(ctk.CTk):
         self._prepared_wwmi = self.app.config.wwmi_dir
         self._refresh_values()
         self._set_busy(False, "准备好了。选择启动方式，点“开始游戏”。")
+        hint = str(result.get("hint") or "") if isinstance(result, dict) else ""
+        if hint:
+            self.status.configure(text=hint)
+            if not self._wwmi_hint_shown:
+                self._wwmi_hint_shown = True
+                self.after(200, lambda: self._ask_wwmi(hint))
         saved = "overtone" if self._overtone_only else self.app.config.mode
         if saved not in self.mode_radios:
             saved = "dx11" if "dx11" in self.mode_radios else next(iter(self.mode_radios), "overtone")
@@ -336,6 +343,14 @@ class SimpleWindow(ctk.CTk):
         self.after(900, self._fit_natural)
         if self._overtone_only:
             self.status.configure(text="Overtone 便携包已就绪：点“开始游戏”进入衣柜。")
+
+    def _ask_wwmi(self, hint: str) -> None:
+        if messagebox.askyesno(
+            "WWMI 文件夹",
+            hint + "\n\n现在打开高级设置选择 WWMI 目录吗？",
+            parent=self,
+        ):
+            self.open_settings()
 
     def _prepare_failed(self, exc: Exception) -> None:
         self._set_busy(False)

@@ -8,8 +8,9 @@
 
 说明：
 - 默认使用 DX11，稳定优先；想体验 DX12 再点“尝试 DX12（实验）”，失败会自动回到 DX11。
-- Mod 放在 data\XXMI\WWMI\Mods；如果旧 XXMI 的 WWMI\Mods 里已有 Mod，
-  首次准备或“一键修复”会自动复制过来，不会删除原文件。
+- 启动器会先自动检测已安装的 XXMI/WWMI，直接使用里面 Mods 的 Mod（不复制）。
+  检测不到时在「高级设置 → WWMI 目录」手动选择；内置 data\XXMI 只作兜底，
+  不带你原来的 Mod。
 - 手动选择目录时，选 XXMI 根目录（如 C:\XXMI）或 WWMI 目录都可以；
   启动器会检查 d3dx.ini 与 Core\WWMI，并自动把 XXMI Launcher.exe 对齐到同一套。
 - 没检测到 Mod 也可以启动游戏，主界面会显示黄色提示。

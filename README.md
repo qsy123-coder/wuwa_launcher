@@ -35,13 +35,13 @@ dist\WuWaLauncher-portable-0.2.14-20261125.zip   # 解压即用（约 780 MB，�
 - 内置 RenoDX DLSS5 v7.5 中文插件（单插件）；首次准备/一键修复会备份并清理游戏 `Win64` 与 `WWMI\reshade` 里旧的 ReShade/DLSS5 冲突文件。
 - DLSS5 神经渲染运行时按显卡自动选择：RTX 20/30、40、50 各用专用版；启动失败会先切内置 XXMI 再试，仍失败才落通用版；识别不到显卡时用通用版。
 - `[RenoDX.DLSS5]` 新装默认 `NRPasses=1`、`NRResolutionScale=0.6`、`NRLookMode=0`、`NRLookStabilize=0`；每次 DX11 启动前强制 `NRPasses<=1`、`NRResolutionScale<=0.6`、`NRLookStabilize=0`，避免多层/全分辨率触发 D3D11 bridge lost，以及 NR 时域稳定化引起的画面闪烁。
-- Mod 放在 `data\XXMI\WWMI\Mods`；旧 XXMI（含 `%APPDATA%\XXMI Launcher\WWMI\Mods`）里的 Mod 会在首次准备/一键修复时自动复制过来，原目录不动。
+- Mod 放在所选 WWMI 的 `Mods` 里；启动器会先自动检测已安装的 XXMI/WWMI 并直接使用里面的 Mod（不再复制）。检测不到时在「高级设置 → WWMI 目录」手动选择；内置 `data\XXMI` 只作兜底，不带你原来的 Mod。
 - 「Mod 管理」窗口：一个开关同时改文件夹 `DISABLED_` 前缀和 Overtone 的 `overtone.profile.toml`；JASM / XXMI 改完文件夹后点「从文件夹同步」即可让 Overtone 生效。
 - 第一次切到 Overtone 会自动建立 `%APPDATA%\Overtone\settings.ini` 和库里的
   `overtone.profile.toml`，把 Overtone 指到 JASM（优先）或当前 WWMI 的 `Mods`；
   启动状态会显示“库 N 个 Mod / M 个已描述”。新版自带 Timbre，新 Mod 会自动导入。
 - 手动选择只含 WWMI 的 XXMI（缺 `WWMI\reshade\d3d12.dll`、`d3d11.dll` 或 `XXMI Launcher.exe`）时，纯英文路径会从内置 XXMI 自动补齐缺失文件，不覆盖已有文件；路径含中文或补不齐时自动改用内置 XXMI（3DMigoto 在非 ASCII 路径下会在游戏首帧退出）。
-- 不完整的已有 XXMI（缺 `WWMI\reshade\d3d12.dll` 或 `Core\WWMI`）在自动扫描时会被跳过，自动改用内置 XXMI。
+- 不完整的已有 XXMI（缺 `WWMI\reshade\d3d12.dll` 或 `Core\WWMI`）在自动扫描时会被跳过，先用内置 XXMI 兜底，并提示到「高级设置」选择该 WWMI 目录；选中后只补齐缺失的运行时文件，Mod 原地使用。
 - 切回 DX11 时自动清理游戏目录里残留的 DX12 ReShade `dxgi.dll`，避免 `E032` 注入冲突。
 - `data\` 保存配置/备份/日志，可整体备份；删除后重新准备。
 - 诊断包不包含 `private_key.der`；导出后自动打开 zip 所在文件夹。

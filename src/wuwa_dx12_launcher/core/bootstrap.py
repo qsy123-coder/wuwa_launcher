@@ -20,6 +20,7 @@ from .paths import (
     detect_xxmi_exe,
     is_xxmi_ready,
     logical_drives,
+    missing_xxmi_parts,
     normalize_game_path,
 )
 from .payload import PayloadStore
@@ -31,43 +32,6 @@ from .xxmi_security import normalize_extra_libraries, sign_config_values
 Progress = Callable[[str], None]
 
 
-def _extended_path(path: Path) -> Path:
-    """``\\\\?\\`` form on Windows so the 260-char MAX_PATH is not enforced."""
-    if os.name != "nt":
-        return path
-    text = str(path)
-    if text.startswith("\\\\?\\"):
-        return path
-    try:
-        absolute = str(path.resolve())
-    except OSError:
-        absolute = str(path.absolute())
-    if absolute.startswith("\\\\"):
-        return Path("\\\\?\\UNC\\" + absolute[2:])
-    return Path("\\\\?\\" + absolute)
-
-
-def _copy_tree_any_path(source: Path, destination: Path) -> None:
-    """Copy mods, retrying with extended paths.
-
-    Mod folders nest character/module/overlay folders with long Chinese names;
-    with the launcher stored under a long base directory the destination easily
-    exceeds MAX_PATH, which made ``copytree`` abort halfway and pass a handful
-    of mods through.  The extended-path retry finishes the copy.
-    """
-    try:
-        shutil.copytree(source, destination, dirs_exist_ok=True)
-        return
-    except OSError as exc:
-        startup_log.log(
-            f"bootstrap: Mods 复制失败（长路径/占用），改用扩展路径重试: {exc}",
-            "WARNING",
-        )
-    shutil.copytree(
-        _extended_path(source), _extended_path(destination), dirs_exist_ok=True
-    )
-
-
 @dataclass
 class BootstrapResult:
     game: Path
@@ -75,6 +39,10 @@ class BootstrapResult:
     bundled_xxmi: bool
     mods_count: int
     payload_version: str
+    # Shown by the GUI after a prepare: the default (bundled) tree is in use.
+    hint: str = ""
+    # A WWMI folder that was found but whose XXMI tree is not launchable yet.
+    wwmi_found: str = ""
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -83,6 +51,8 @@ class BootstrapResult:
             "bundled_xxmi": self.bundled_xxmi,
             "mods_count": self.mods_count,
             "payload_version": self.payload_version,
+            "hint": self.hint,
+            "wwmi_found": self.wwmi_found,
         }
 
 
@@ -272,65 +242,47 @@ class BootstrapService:
             _write_json(path, config)
 
     # ------------------------------------------------------------------ mods
-    def _import_mods(
-        self,
-        destination_root: Path,
-        old_wwmi: Path | None,
-        progress: Progress | None,
-    ) -> int:
-        """Bring mods from an existing/incomplete XXMI into the managed one.
+    def detect_unready_wwmi(self) -> tuple[Path, list[str]] | None:
+        """A WWMI folder that exists but whose XXMI tree cannot launch yet.
 
-        Without this, switching to the complete bundled XXMI silently hides
-        every mod the user installed under the old ``WWMI\\Mods`` (0 mods).
-        Non-destructive: files are copied, the source folder is left alone.
+        The slow part of the old bootstrap was copying every Mod from such a
+        tree into the bundled one (a multi-GB copy before the first launch).
+        Keeping the user's folder and asking them to select it in the advanced
+        settings reuses their Mods in place and only needs the missing runtime
+        files.
         """
-        destination = destination_root / "WWMI" / "Mods"
-        destination.mkdir(parents=True, exist_ok=True)
-        if count_mods(destination).count > 0:
-            return count_mods(destination).count
-
-        sources: list[Path] = []
-
-        def add(source: Path | None) -> None:
-            if source is None:
-                return
-            try:
-                resolved = source.resolve()
-            except OSError:
-                return
-            if resolved != destination.resolve():
-                sources.append(resolved)
-
-        if old_wwmi is not None:
-            add((old_wwmi if old_wwmi.name.lower() == "wwmi" else old_wwmi / "WWMI") / "Mods")
-        for root in self.rejected_xxmi:
-            add((root if root.name.lower() == "wwmi" else root / "WWMI") / "Mods")
-        for drive in logical_drives():
-            add(Path(f"{drive}:/XXMI/WWMI/Mods"))
-        appdata = os.environ.get("APPDATA")
-        if appdata:
-            add(Path(appdata) / "XXMI Launcher" / "WWMI" / "Mods")
-
+        candidates: list[Path] = []
+        if self.config.wwmi_dir:
+            candidates.append(Path(self.config.wwmi_dir))
+        candidates.extend(self.rejected_xxmi)
+        try:
+            managed_wwmi = (self.portable.xxmi / "WWMI").resolve()
+        except OSError:
+            managed_wwmi = None
         seen: set[str] = set()
-        for source in sources:
-            key = str(source).lower()
-            if key in seen:
-                continue
-            seen.add(key)
-            try:
-                if not source.is_dir() or count_mods(source).count == 0:
+        for candidate in candidates:
+            for wwmi in (candidate, candidate / "WWMI"):
+                try:
+                    key = str(wwmi).lower()
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    if not (wwmi / "d3dx.ini").is_file():
+                        continue
+                    if not (wwmi / "Core" / "WWMI").is_dir():
+                        continue
+                    resolved = wwmi.resolve()
+                except OSError:
                     continue
-                startup_log.log(f"bootstrap: 从旧 XXMI 导入 Mods {source}")
-                if progress:
-                    progress(f"正在导入 Mods：{source}")
-                _copy_tree_any_path(source, destination)
-            except OSError as exc:
-                startup_log.log(f"bootstrap: 导入 Mods 失败 {source}: {exc}", "WARNING")
-
-        imported = count_mods(destination).count
-        if imported:
-            startup_log.log(f"bootstrap: Mods 导入完成，共 {imported} 个")
-        return imported
+                # The bundled tree is the fallback itself; never report it as
+                # a user install.  A tree that is already launchable is handled
+                # by find_existing_xxmi and needs no hint either.
+                if resolved == managed_wwmi:
+                    continue
+                if is_xxmi_ready(resolved.parent):
+                    continue
+                return resolved, missing_xxmi_parts(resolved.parent)
+        return None
 
     # ------------------------------------------------------------------ run
     def _run_overtone_only(self, progress: Progress | None = None) -> BootstrapResult:
@@ -393,7 +345,6 @@ class BootstrapService:
             return self._run_overtone_only(progress)
         self.portable.ensure()
         self.portable.require_payload()
-        old_wwmi = Path(self.config.wwmi_dir) if self.config.wwmi_dir else None
 
         manifest = self.payload.manifest()
         marker = self.portable.data / "payload.version"
@@ -421,12 +372,33 @@ class BootstrapService:
         game = build_game_paths(game_root)
 
         existing = None if self.config.use_bundled_xxmi else self.find_existing_xxmi()
+        hint = ""
+        wwmi_found = ""
         if existing is not None:
             xxmi_root = existing
             bundled = False
             if progress:
                 progress("使用已安装的 XXMI ...")
         else:
+            # Detection only: a WWMI folder that exists but misses part of
+            # the runtime is reported to the user instead of triggering the
+            # multi-GB Mods copy the old bootstrap did before every start.
+            found = self.detect_unready_wwmi()
+            if found is not None:
+                wwmi, missing = found
+                wwmi_found = str(wwmi)
+                hint = (
+                    f"检测到 WWMI 文件夹 {wwmi}，但这套 XXMI 还缺 "
+                    f"{'、'.join(missing) or '运行时文件'}；"
+                    "已先用内置 XXMI（默认路径，不含你的 Mod）。"
+                    "请在「高级设置」里选择这个 WWMI 文件夹，启动器会自动补全。"
+                )
+            else:
+                hint = (
+                    "没有检测到 WWMI 文件夹，已先用内置 XXMI（默认路径，不含你的 Mod）。"
+                    "请在「高级设置」里选择你的 WWMI 文件夹。"
+                )
+            startup_log.log(f"bootstrap: {hint}", "WARNING")
             xxmi_root = self.portable.xxmi
             bundled = True
             if progress:
@@ -440,19 +412,8 @@ class BootstrapService:
 
         if bundled:
             self._configure_bundled(xxmi_root, game_root)
-            self._import_mods(xxmi_root, old_wwmi, progress)
         else:
             self._configure_existing(xxmi_root, game_root)
-            # The managed data\XXMI counts as an "existing" install after the
-            # first run, so it lands in this branch.  Still honour the promise
-            # that 一键修复 imports mods from an older XXMI when it has none.
-            managed = self.portable.xxmi
-            try:
-                is_managed = xxmi_root.resolve() == managed.resolve()
-            except OSError:
-                is_managed = False
-            if is_managed:
-                self._import_mods(xxmi_root, old_wwmi, progress)
 
         if progress:
             progress("正在准备 DX12 资产 ...")
@@ -525,6 +486,8 @@ class BootstrapService:
             bundled_xxmi=bundled,
             mods_count=mods.count,
             payload_version=manifest.version,
+            hint=hint,
+            wwmi_found=wwmi_found,
         )
 
 

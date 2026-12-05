@@ -565,7 +565,9 @@ def _dispatch(
 
     if args.switch:
         if app.portable is not None:
-            app.ensure_ready(lambda message: print(message, flush=True))
+            ready = app.ensure_ready(lambda message: print(message, flush=True))
+            if isinstance(ready, dict) and ready.get("hint"):
+                print(ready["hint"], flush=True)
         if args.no_launch:
             app.dual_mode.require_admin = False
         _json_print(
@@ -604,7 +606,9 @@ def _dispatch(
 
     if args.launch:
         if app.portable is not None:
-            app.ensure_ready(lambda message: print(message, flush=True))
+            ready = app.ensure_ready(lambda message: print(message, flush=True))
+            if isinstance(ready, dict) and ready.get("hint"):
+                print(ready["hint"], flush=True)
         _json_print(
             app.dual_mode.launch_current(
                 on_status=lambda message: print(message, flush=True)

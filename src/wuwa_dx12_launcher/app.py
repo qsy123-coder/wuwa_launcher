@@ -306,7 +306,55 @@ class Application:
             startup_log.mark_phase("bootstrap-done")
             return result
         self._clean_conflicts_once()
+        # Nothing to prepare, but the fallback tree may still be in use while
+        # the user's own XXMI/WWMI sits somewhere else.  Remind them every
+        # start until a WWMI is selected; the check is a few folder reads.
+        hint = self._alternative_wwmi_hint()
+        if hint:
+            return {"bootstrapped": self.config.bootstrapped, "hint": hint}
         return None
+
+    def _alternative_wwmi_hint(self) -> str:
+        """Point at a usable/unfinished XXMI when the bundled one is in use."""
+        if self.bootstrap is None or self.portable is None:
+            return ""
+        if not self.config.wwmi_dir:
+            return ""
+        try:
+            in_use = Path(self.config.wwmi_dir).resolve()
+            managed = (self.portable.xxmi / "WWMI").resolve()
+        except OSError:
+            return ""
+        if in_use != managed:
+            return ""
+        if not self.config.use_bundled_xxmi:
+            try:
+                existing = self.bootstrap.find_existing_xxmi()
+            except Exception:
+                existing = None
+            if existing is not None:
+                try:
+                    is_managed = existing.resolve() == self.portable.xxmi.resolve()
+                except OSError:
+                    is_managed = False
+                if not is_managed:
+                    return (
+                        f"检测到已安装的 XXMI：{existing}。当前使用内置 XXMI"
+                        "（默认兜底，不含你的 Mod）；请在「高级设置 → WWMI 目录」"
+                        "选择该目录，直接使用里面的 Mod（不会复制）。"
+                    )
+        try:
+            found = self.bootstrap.detect_unready_wwmi()
+        except Exception:
+            found = None
+        if found is None:
+            return ""
+        wwmi, missing = found
+        return (
+            f"检测到 WWMI 文件夹 {wwmi}，但这套 XXMI 还缺 "
+            f"{'、'.join(missing) or '运行时文件'}。"
+            "请在「高级设置 → WWMI 目录」选择它，启动器会自动补全。"
+        )
 
     def _clean_conflicts_once(self) -> None:
         """One pre-launch cleanup for upgrades that skip bootstrap.

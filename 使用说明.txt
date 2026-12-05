@@ -7,8 +7,11 @@
 
 说明：
 - 默认使用 DX11，稳定优先；想体验 DX12 再点“尝试 DX12（实验）”，失败会自动回到 DX11。
-- Mod 放在 data\XXMI\WWMI\Mods；旧 XXMI\WWMI\Mods 里的 Mod 会自动导入。
-- 手动选 XXMI 目录时，选根目录或 WWMI 目录都行，必须包含 d3dx.ini 与 Core\WWMI。
+- 启动器会自动检测已安装的 XXMI/WWMI，直接使用里面 Mods 的 Mod（不复制）。
+  检测不到时在「高级设置 → WWMI 目录」手动选择；内置 data\XXMI 只作兜底，
+  不带你原来的 Mod。
+- 手动选 XXMI 目录时，选根目录或 WWMI 目录都行，必须包含 d3dx.ini 与 Core\WWMI；
+  缺运行时文件会自动从内置 XXMI 补齐。
 - 没检测到 Mod 也可以启动游戏，主界面会显示黄色提示。
 - Overtone 模式自带 Timbre：新装的 Mod 首次启动会自动导入（约 10–60 秒），不弹管理器窗口，Home 直接可见。
 - DX11 启动会保留 XXMI 的自定义注入库（Extra Libraries），不会清空。

@@ -287,15 +287,17 @@ class XxmiSelectionTests(unittest.TestCase):
             Path(r"C:\XXMI\Resources\Bin\XXMI Launcher.exe"),
         )
 
-    def test_mods_imported_from_rejected_xxmi(self) -> None:
+    def test_rejected_xxmi_is_detected_without_copying_mods(self) -> None:
+        """The old bootstrap copied multi-GB Mods before every first start."""
         with tempfile.TemporaryDirectory() as temp:
             base = Path(temp)
             game_root = make_game(base)
-            payload = make_payload(base)
+            make_payload(base)
             portable = PortablePaths.create(base)
             portable.ensure()
 
             existing = self._make_existing(base)
+            (existing / "WWMI" / "Core" / "WWMI").mkdir(parents=True)
             mod = existing / "WWMI" / "Mods" / "CharA" / "mod.ini"
             mod.parent.mkdir(parents=True)
             mod.write_text("[TextureOverride]\n", encoding="utf-8")
@@ -320,44 +322,48 @@ class XxmiSelectionTests(unittest.TestCase):
                 result = service.run()
 
             self.assertTrue(result.bundled_xxmi)
-            self.assertGreaterEqual(result.mods_count, 1)
-            self.assertTrue(
-                (portable.xxmi / "WWMI" / "Mods" / "CharA" / "mod.ini").is_file()
+            self.assertEqual(result.mods_count, 0)
+            wwmi = (existing / "WWMI").resolve()
+            self.assertEqual(result.wwmi_found, str(wwmi))
+            self.assertIn(str(wwmi), result.hint)
+            self.assertIn("高级设置", result.hint)
+            # Nothing was copied into the bundled tree.
+            self.assertFalse(
+                (portable.xxmi / "WWMI" / "Mods" / "CharA").exists()
             )
+
+    def test_no_wwmi_falls_back_with_a_settings_hint(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            game_root = make_game(base)
+            make_payload(base)
+            portable = PortablePaths.create(base)
+            portable.ensure()
+            config = AppConfig(
+                game_root=str(game_root), resource_tier="hd", portable=True
+            )
+            service = BootstrapService(portable, config)
+            with patch.object(
+                BootstrapService, "find_existing_xxmi", return_value=None
+            ), patch.object(
+                bootstrap_module, "logical_drives", return_value=[]
+            ), patch.dict(
+                os.environ, {"APPDATA": str(base / "appdata")}
+            ), patch(
+                "wuwa_dx12_launcher.core.mode_assets.get_file_version_info",
+                return_value={"ProductName": "ReShade", "FileVersion": "6.8.0.3"},
+            ):
+                result = service.run()
+
+            self.assertTrue(result.bundled_xxmi)
+            self.assertEqual(result.wwmi_found, "")
+            self.assertIn("没有检测到 WWMI", result.hint)
+            self.assertIn("高级设置", result.hint)
 
     def test_logical_drives_includes_current_drive(self) -> None:
         drives = logical_drives()
         if os.name == "nt":
             self.assertIn(Path.cwd().drive.rstrip(":"), drives)
-
-
-class ExtendedPathTests(unittest.TestCase):
-    @unittest.skipUnless(os.name == "nt", "Windows extended paths")
-    def test_extended_prefix_roundtrip(self) -> None:
-        from wuwa_dx12_launcher.core.bootstrap import _extended_path
-
-        with tempfile.TemporaryDirectory() as temp:
-            extended = str(_extended_path(Path(temp)))
-            self.assertTrue(extended.startswith("\\\\?\\"))
-            self.assertTrue(Path(extended).is_dir())
-
-    @unittest.skipUnless(os.name == "nt", "Windows extended paths")
-    def test_long_mod_copy_completes(self) -> None:
-        from wuwa_dx12_launcher.core.bootstrap import (
-            _copy_tree_any_path,
-            _extended_path,
-        )
-
-        with tempfile.TemporaryDirectory() as temp:
-            source = Path(temp) / ("a" * 90) / ("b" * 90) / ("c" * 90)
-            destination = Path(temp) / ("x" * 90) / ("y" * 90) / ("z" * 90)
-            mod_ini = _extended_path(source) / "mod.ini"
-            mod_ini.parent.mkdir(parents=True)
-            mod_ini.write_text("[TextureOverride]\n", encoding="utf-8")
-            _copy_tree_any_path(source, destination)
-            self.assertTrue(
-                (_extended_path(destination) / "mod.ini").is_file()
-            )
 
 
 class BootstrapTests(unittest.TestCase):
@@ -405,7 +411,7 @@ class BootstrapTests(unittest.TestCase):
                 (portable.data / "config.json").is_file()
             )
 
-    def test_reused_managed_xxmi_imports_old_mods(self) -> None:
+    def test_reused_managed_xxmi_does_not_copy_mods(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             base = Path(temp)
             game_root = make_game(base)
@@ -441,9 +447,9 @@ class BootstrapTests(unittest.TestCase):
 
             # data\XXMI is reused as an "existing" install, not re-extracted.
             self.assertFalse(result.bundled_xxmi)
-            self.assertGreaterEqual(result.mods_count, 1)
-            self.assertTrue(
-                (portable.xxmi / "WWMI" / "Mods" / "CharB" / "mod.ini").is_file()
+            self.assertEqual(result.mods_count, 0)
+            self.assertFalse(
+                (portable.xxmi / "WWMI" / "Mods" / "CharB").exists()
             )
 
 
