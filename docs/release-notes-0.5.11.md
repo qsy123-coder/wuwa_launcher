@@ -235,3 +235,22 @@ dist\WuWaLauncher-Overtone-0.5.11-<日期>.zip
 另外修正：窗口标题、CLI 横幅与所有构建一直显示 **0.5.10**，因为版本号在
 `wuwa_dx12_launcher/__init__.py` 里硬编码，bump 只改了 `pyproject.toml`。
 现已改为 0.5.11，并新增测试保证两处一致。
+
+## 2026-12-05 修复：未启用的 Mod 也会进入描述
+
+诊断包 PC212-4-033 里的 8 个 Mod 只有 1 个启用，游戏里也只出现那一个：
+桥接的热导入按设计跳过 `DISABLED_` 前缀的 Mod，之后启用前也不会再描述，
+Home 里始终看不到另外 7 个。
+
+- `_pending_from_snapshot` 不再按前缀过滤：游戏运行中安装的停用 Mod 也会
+  进影子导入、生成 `overtone.mod.toml`；profile 仍按前缀保持停用，Overtone
+  不会画。之后在「Mod 管理」里启用只重写 profile，热重载即可，不再跑 Timbre；
+- 影子导入成功后只把本批真正交给 Timbre 的 Mod 记为「已尝试」；之前把整库
+  未描述项（包括没进批的）都写进 `overtone-intake.json`，关闭游戏后的整库
+  导入因此看到「未描述=0」，那些 Mod 永远不会被描述；
+- `overtone-intake.json` 增加 `version=2`；读到旧文件时丢弃 `DISABLED_` 路径
+  的旧结论，给它们一次真正的 Timbre 尝试，真实失败随后仍会被记住；
+- 启动前自动导入后，若新入库的 Mod 仍带 `DISABLED_` 前缀，状态栏提示去
+  「Mod 管理」启用（与 `app.py` 已有的日志一致）。
+
+`291` 个测试通过。
