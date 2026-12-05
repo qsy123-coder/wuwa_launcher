@@ -108,6 +108,79 @@ class CustomIniTests(unittest.TestCase):
             self.assertNotIn(new, undescribed_mods(root))
 
 
+class NewerBuildMetadataTests(unittest.TestCase):
+    """A self-updated Timbre (26.1201) rewrites the library to 66 / 374."""
+
+    def test_newer_format_description_needs_timbre_again(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "Mods"
+            root.mkdir()
+            newer = add_mod(root, "character/lily/Newer", converted=False)
+            (newer / "overtone.mod.toml").write_text(
+                'format = 66\nid = "x"\n', encoding="utf-8"
+            )
+            self.assertIn(newer, undescribed_mods(root))
+            self.assertEqual(pending_undescribed(root, None), [newer])
+
+    def _newer_library(self, root: Path) -> None:
+        mod = add_mod(root, "character/lily/Newer", converted=False)
+        (mod / "overtone.mod.toml").write_text(
+            'format = 66\nid = "x"\n', encoding="utf-8"
+        )
+        base = mod / ".overtone" / "base"
+        base.mkdir(parents=True)
+        (base / "overtone.mod.toml").write_text(
+            'format = 66\nid = "x"\n', encoding="utf-8"
+        )
+        (mod / ".overtone" / "import.toml").write_text(
+            "version = 10\nderive  = 374\n", encoding="utf-8"
+        )
+        add_mod(root, "character/lily/Good", converted=True)
+        marker = root / ".overtone" / "library.toml"
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text(
+            "description = 66\nderive = 374\n", encoding="utf-8"
+        )
+
+    def test_quarantine_moves_newer_metadata_and_unblocks_marker(self) -> None:
+        from wuwa_dx12_launcher.core.overtone_mods import (
+            normalize_library_marker,
+            quarantine_newer_metadata,
+            restore_quarantined,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "Mods"
+            root.mkdir()
+            self._newer_library(root)
+            moved = quarantine_newer_metadata(root)
+            # Root description, .overtone/base copy and the derive-374 state.
+            self.assertEqual(len(moved), 3)
+            for origin, backup in moved:
+                self.assertFalse(origin.exists())
+                self.assertTrue(backup.is_file())
+                self.assertIn(".newer-", backup.name)
+            # Old-format (63) descriptions are untouched.
+            self.assertTrue(
+                (root / "character/lily/Good/overtone.mod.toml").is_file()
+            )
+            # With the newer data gone the marker can be lowered, which is
+            # what makes Timbre take the library in again.
+            self.assertIn(
+                "description", normalize_library_marker(root)
+            )
+            marker = (root / ".overtone" / "library.toml").read_text(
+                encoding="utf-8"
+            )
+            self.assertIn("description = 63", marker)
+            self.assertIn("derive = 361", marker)
+            # A failed Timbre start puts everything back.
+            self.assertEqual(restore_quarantined(moved), 3)
+            for origin, backup in moved:
+                self.assertTrue(origin.is_file())
+                self.assertFalse(backup.exists())
+
+
 class IntakeLockTests(unittest.TestCase):
     def test_second_intake_is_refused_while_locked(self) -> None:
         from wuwa_dx12_launcher.core import overtone_import as oi

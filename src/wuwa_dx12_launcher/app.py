@@ -555,7 +555,11 @@ class Application:
         Timbre and without touching the game.
         """
         try:
-            from .core.overtone_mods import MOD_TOML, iter_mod_roots
+            from .core.overtone_mods import (
+                MOD_TOML,
+                description_is_too_new,
+                iter_mod_roots,
+            )
             from .core.overtone_vault import (
                 prune_vault,
                 restore_description,
@@ -575,8 +579,14 @@ class Application:
                 continue
             relatives.append(relative)
             try:
+                # A description a newer build wrote (format 66) is unreadable
+                # for this runtime; do not vault it or it can be restored
+                # later and block Timbre again.  Leave the folder to the
+                # intake, which rewrites it at format 63.
                 if (path / MOD_TOML).is_file():
-                    if save_description(self.paths.cache, path, relative):
+                    if not description_is_too_new(path) and save_description(
+                        self.paths.cache, path, relative
+                    ):
                         saved += 1
                 elif restore_description(self.paths.cache, path, relative):
                     restored += 1

@@ -41,7 +41,12 @@ from .overtone_import import (
     mod_fingerprint,
     undescribed_mods,
 )
-from .overtone_mods import MOD_TOML, OvertoneModLibrary, iter_mod_roots
+from .overtone_mods import (
+    MOD_TOML,
+    OvertoneModLibrary,
+    description_is_too_new,
+    iter_mod_roots,
+)
 from .timbre_guard import TimbreGuardRunner
 
 _GAME_PROCESSES = ("client-win64-shipping.exe", "wuthering waves.exe")
@@ -134,7 +139,8 @@ def _log(message: str, level: str = "INFO") -> None:
 
 
 # --------------------------------------------------------------------------- snapshot
-# (path lower, path, folder name, has overtone.mod.toml, dir mtime, meta mtime)
+# (path lower, path, folder name, has a description this build reads,
+#  dir mtime, meta mtime)
 SnapshotItem = tuple[str, str, str, bool, int, int]
 
 
@@ -161,7 +167,7 @@ def snapshot(library: OvertoneModLibrary) -> dict[str, SnapshotItem] | None:
             key,
             str(path),
             path.name,
-            (path / MOD_TOML).is_file(),
+            (path / MOD_TOML).is_file() and not description_is_too_new(path),
             mtime,
             meta_mtime,
         )
@@ -201,9 +207,11 @@ def vault_pass(cache_root: Path, library: OvertoneModLibrary) -> int:
             continue
         relatives.append(relative)
         try:
-            if (path / MOD_TOML).is_file():
+            if (path / MOD_TOML).is_file() and not description_is_too_new(path):
                 save_description(cache_root, path, relative)
-            elif restore_description(cache_root, path, relative):
+            elif not (path / MOD_TOML).is_file() and restore_description(
+                cache_root, path, relative
+            ):
                 restored += 1
                 _log(f"描述仓库恢复 {relative}")
         except OSError as exc:
@@ -245,8 +253,10 @@ def _pending_from_snapshot(
             continue
         path = Path(item[1])
         # The vault pass above may have just restored the description; the
-        # snapshot was taken before it ran, so trust the filesystem.
-        if (path / MOD_TOML).is_file():
+        # snapshot was taken before it ran, so trust the filesystem.  A
+        # description a newer build wrote (format 66) is unreadable for this
+        # runtime and counts as missing: Timbre must rewrite it at 63.
+        if (path / MOD_TOML).is_file() and not description_is_too_new(path):
             continue
         try:
             relative = path.relative_to(library.root).as_posix()
@@ -696,8 +706,9 @@ def _process(
     # ``.overtone/base/export.toml``) when the Home wardrobe switches a part.
     # Those mtime-only changes must not queue intake or rewrite the profile
     # from the DISABLED_ prefixes: that disabled a Mod the moment it was worn.
-    # item[3] is "has overtone.mod.toml"; a new/changed Mod or a description
-    # is an identity change and still syncs.
+    # item[3] is "has a description this build reads"; a new/changed Mod or a
+    # description appearing (or a newer-format one being rewritten) is an
+    # identity change and still syncs.
     identity_changed = previous is None or {
         (item[0], item[3]) for item in current.values()
     } != {(item[0], item[3]) for item in previous.values()}

@@ -32,11 +32,15 @@ from pathlib import Path
 
 import psutil
 
+from . import startup_log
 from .overtone_mods import (
     MIN_DESCRIPTION_FORMAT,
     MOD_TOML,
     OvertoneModLibrary,
     iter_mod_roots,
+    normalize_library_marker,
+    quarantine_newer_metadata,
+    restore_quarantined,
 )
 
 TIMBRE_PROCESS = "timbre.exe"
@@ -186,8 +190,14 @@ def description_format(path: Path) -> int | None:
 
 
 def description_is_current(path: Path) -> bool:
-    found = description_format(path)
-    return found is not None and found >= MIN_DESCRIPTION_FORMAT
+    """Only format 63 is readable by the pinned runtime.
+
+    A newer build (26.1201) wrote ``format = 66`` into the library; the
+    runtime rejects those with "a newer build wrote this, open Timbre to
+    update".  Counting them as undescribed makes the launcher hand them back
+    to Timbre, which then rewrites them at 63.
+    """
+    return description_format(path) == MIN_DESCRIPTION_FORMAT
 
 
 def undescribed_mods(root: Path | str) -> list[Path]:
@@ -353,6 +363,7 @@ class IntakeReport:
     before_undescribed: list[str] = field(default_factory=list)
     after_undescribed: list[str] = field(default_factory=list)
     newly_described: list[str] = field(default_factory=list)
+    quarantined: list[str] = field(default_factory=list)
     waited_ms: int = 0
     timed_out: bool = False
     error: str = ""
@@ -386,6 +397,7 @@ class IntakeReport:
             "before_undescribed": self.before_undescribed,
             "after_undescribed": self.after_undescribed,
             "newly_described": self.newly_described,
+            "quarantined": self.quarantined,
             "waited_ms": self.waited_ms,
             "timed_out": self.timed_out,
             "error": self.error,
@@ -580,11 +592,6 @@ def _run_intake_locked(
     report.timbre = str(exe)
     log = timbre_log_path()
     report.log = str(log) if log else ""
-    before = undescribed_mods(library.root)
-    report.before_undescribed = [
-        str(path.relative_to(library.root)) for path in before
-    ]
-    report.before_converted = len(_converted(library))
 
     running = timbre_running()
     report.already_running = running
@@ -594,6 +601,32 @@ def _run_intake_locked(
             "（界面会询问是否重启）"
         )
         return report
+
+    # A self-updated Timbre/Overtone (26.1201) rewrites the library to
+    # ``format = 66`` / ``derive = 374``.  This build (63/361) then refuses the
+    # whole library ("this build leaves the library alone: a newer build wrote
+    # this library") and Timbre will not overwrite a newer description
+    # ("a newer build wrote this; this build reads format 63").  Renaming the
+    # newer metadata aside lets the intake rebuild it at 63; the old bytes stay
+    # on disk as ``*.newer-*.bak`` for a manual rollback.
+    quarantined = quarantine_newer_metadata(library.root)
+    if quarantined:
+        report.quarantined = [str(path) for path, _ in quarantined]
+        startup_log.log(
+            "overtone: 移开 "
+            f"{len(quarantined)} 个新版描述/状态文件，让 Timbre 重写为 "
+            f"format {MIN_DESCRIPTION_FORMAT}: "
+            + ", ".join(str(path) for path, _ in quarantined[:6])
+        )
+        lowered = normalize_library_marker(library.root)
+        if lowered:
+            startup_log.log(f"overtone: 库标记已降回本版本（{lowered}）")
+
+    before = undescribed_mods(library.root)
+    report.before_undescribed = [
+        str(path.relative_to(library.root)) for path in before
+    ]
+    report.before_converted = len(_converted(library))
 
     offset = _log_size(log)
     if running and restart:
@@ -605,6 +638,9 @@ def _run_intake_locked(
     try:
         process = _start_timbre(exe)
     except OSError as exc:
+        # Nothing can rebuild the renamed metadata now; put it back so the
+        # library is no worse than before this attempt.
+        restore_quarantined(quarantined)
         report.error = f"启动 Timbre 失败：{exc}"
         return report
     report.started = True

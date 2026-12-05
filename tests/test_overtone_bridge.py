@@ -60,6 +60,30 @@ class SnapshotTests(unittest.TestCase):
             pending = _pending_from_snapshot(library, current, None, None)
             self.assertIn(disabled, pending)
 
+    def test_newer_format_description_is_pending(self) -> None:
+        """A 26.1201 description (format 66) is unreadable for the runtime."""
+        with tempfile.TemporaryDirectory() as tmp:
+            library = make_library(Path(tmp))
+            mod = make_mod(library.root, "character/lily/Gamma")
+            (mod / "overtone.mod.toml").write_text(
+                'format = 66\nid = "aaa"\n', encoding="utf-8"
+            )
+            current = snapshot(library)
+            first = _pending_from_snapshot(library, current, None, None)
+            self.assertIn(mod, first)
+            # A rewritten 63 description makes it described and the snapshot
+            # difference visible (identity change triggers the profile sync).
+            (mod / "overtone.mod.toml").write_text(
+                'format = 63\nid = "aaa"\n', encoding="utf-8"
+            )
+            second = snapshot(library)
+            added, removed, changed = diff(current, second)
+            self.assertEqual((added, removed), ([], []))
+            self.assertEqual(changed, ["Gamma"])
+            self.assertNotIn(
+                mod, _pending_from_snapshot(library, second, first, None)
+            )
+
     def test_described_disabled_mod_is_not_pending(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             library = make_library(Path(tmp))

@@ -28,7 +28,12 @@ from pathlib import Path
 from typing import Callable
 
 from . import startup_log
-from .overtone_mods import MOD_TOML
+from .overtone_mods import (
+    MOD_TOML,
+    STATE_DIR,
+    quarantine_newer_metadata,
+    strip_newer_metadata,
+)
 
 TIMBRE_PROCESS = "timbre.exe"
 PAYLOAD_DIR = "payload"
@@ -323,9 +328,16 @@ def shadow_intake(
         localappdata.mkdir(parents=True, exist_ok=True)
         stage_started = time.monotonic()
         mapping, linked, copied = _stage_mods(mods, stage_mods)
+        # A self-updated Timbre (26.1201) left ``format = 66`` descriptions and
+        # ``derive = 374`` import state inside the Mods.  This build cannot
+        # read them and Timbre refuses to overwrite them, so drop them from
+        # the throw-away stage: Timbre then describes the Mods from scratch at
+        # format 63.
+        stripped = strip_newer_metadata(stage_mods)
         startup_log.log(
             "overtone-shadow: 影子库已准备 "
             f"mods={len(mapping)} linked={linked} copied={copied} "
+            f"newer-stripped={stripped} "
             f"用时={int((time.monotonic() - stage_started) * 1000)}ms work={work}"
         )
         _stage_appdata(real_overtone, appdata)
@@ -366,15 +378,38 @@ def shadow_intake(
             return report
 
         for live, staged in mapping.items():
-            toml = staged / MOD_TOML
-            if not toml.is_file():
-                # Organize=0 should keep the Mod at the top, but search inside
-                # the staged Mod in case Timbre filed it anyway.
-                nested = sorted(staged.rglob(MOD_TOML))
-                if len(nested) != 1:
-                    continue
-                toml = nested[0]
-            target = live / MOD_TOML
+            # Timbre writes the description beside the folder it took in.
+            # A nested installer (``<Mod>/Mods/<char>/``) keeps that relative
+            # path, so copy the file back to where Timbre put it instead of
+            # always assuming the Mod root.  ``.overtone/base`` holds a copy
+            # Overtone maintains, not Timbre's output.
+            candidates = [
+                path
+                for path in staged.rglob(MOD_TOML)
+                if STATE_DIR.lower()
+                not in {part.lower() for part in path.relative_to(staged).parts}
+            ]
+            if not candidates:
+                continue
+            candidates.sort(
+                key=lambda path: (
+                    len(path.relative_to(staged).parts),
+                    str(path).lower(),
+                )
+            )
+            toml = candidates[0]
+            relative = toml.relative_to(staged)
+            target = live / relative
+            # The live Mod may still carry a newer build's description and
+            # import state; Timbre cannot overwrite that and the runtime
+            # cannot read it.  Move it aside before the fresh copy lands.
+            moved = quarantine_newer_metadata(live)
+            if moved:
+                startup_log.log(
+                    "overtone-shadow: 移开新版描述/状态 "
+                    f"{live}: "
+                    + ", ".join(str(path) for path, _ in moved[:4])
+                )
             last_error: OSError | None = None
             if target.is_file() and _same_file(toml, target):
                 # The vault or an earlier pass already put the same
@@ -405,11 +440,11 @@ def shadow_intake(
                     f"overtone-shadow: 写回 {live} 失败: {last_error}", "WARNING"
                 )
                 continue
-            staged_meta = toml.parent / ".overtone"
+            staged_meta = toml.parent / STATE_DIR
             if staged_meta.is_dir():
                 try:
                     shutil.copytree(
-                        staged_meta, live / ".overtone", dirs_exist_ok=True
+                        staged_meta, target.parent / STATE_DIR, dirs_exist_ok=True
                     )
                 except OSError as exc:
                     startup_log.log(

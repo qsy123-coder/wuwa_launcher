@@ -100,6 +100,109 @@ class ShadowIntakeTests(unittest.TestCase):
                 list((base / "cache").glob("wuwa-overtone-shadow-*")), []
             )
 
+    def test_newer_build_metadata_is_stripped_and_moved_aside(self) -> None:
+        """Timbre 26.1130.2 refuses to overwrite a 26.1201 description.
+
+        The stage must not carry it, and the live copy has to be moved aside
+        before the fresh format 63 lands, or the runtime keeps refusing the
+        Mod ("a newer build wrote this").
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            mod = make_mod(base)
+            (mod / "overtone.mod.toml").write_text(
+                'format = 66\nid = "old"\n', encoding="utf-8"
+            )
+            meta = mod / ".overtone"
+            meta.mkdir()
+            (meta / "import.toml").write_text(
+                "version = 10\nderive  = 374\n", encoding="utf-8"
+            )
+            (meta / "base").mkdir()
+            (meta / "base" / "overtone.mod.toml").write_text(
+                'format = 66\nid = "old"\n', encoding="utf-8"
+            )
+            real = make_appdata(base)
+            seen: dict[str, bool] = {}
+
+            def fake(work: Path, env: dict[str, str], timeout: float):
+                stage = work / "Mods" / mod.name
+                # The stage was stripped before Timbre started.
+                seen["root_toml"] = (stage / "overtone.mod.toml").exists()
+                seen["base_toml"] = (
+                    stage / ".overtone" / "base" / "overtone.mod.toml"
+                ).exists()
+                seen["import"] = (stage / ".overtone" / "import.toml").exists()
+                (stage / "overtone.mod.toml").write_text(
+                    'format = 63\nid = "new"\n', encoding="utf-8"
+                )
+                log = Path(env["LOCALAPPDATA"]) / "Overtone" / "timbre.log"
+                log.parent.mkdir(parents=True, exist_ok=True)
+                log.write_text("intake took 1 drops\n", encoding="utf-8")
+                return True, log.read_text(encoding="utf-8")
+
+            report = self._run(mod, base, real, fake)
+
+            self.assertEqual(report.error, "")
+            self.assertEqual(report.described, [str(mod)])
+            self.assertEqual(
+                seen, {"root_toml": False, "base_toml": False, "import": False}
+            )
+            self.assertIn(
+                'format = 63',
+                (mod / "overtone.mod.toml").read_text(encoding="utf-8"),
+            )
+            backups = sorted(p.name for p in mod.rglob("*.newer-*.bak"))
+            self.assertEqual(len(backups), 3)
+            self.assertTrue(
+                any(name.startswith("overtone.mod.toml.newer-") for name in backups)
+            )
+            self.assertTrue(
+                any(name.startswith("import.toml.newer-") for name in backups)
+            )
+
+    def test_nested_description_is_written_back_in_its_own_folder(self) -> None:
+        """An installer Mod keeps Timbre's ``Mods/<char>/`` layout."""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            installer = base / "Mods" / "Installer"
+            nested = installer / "Mods" / "feixue"
+            nested.mkdir(parents=True)
+            (nested / "feixue.ini").write_text(
+                "[TextureOverrideF]\n", encoding="utf-8"
+            )
+            real = make_appdata(base)
+
+            def fake(work: Path, env: dict[str, str], timeout: float):
+                stage = work / "Mods" / installer.name / "Mods" / "feixue"
+                (stage / "overtone.mod.toml").write_text(
+                    'format = 63\nid = "abc"\n', encoding="utf-8"
+                )
+                log = Path(env["LOCALAPPDATA"]) / "Overtone" / "timbre.log"
+                log.parent.mkdir(parents=True, exist_ok=True)
+                log.write_text("intake took 1 drops\n", encoding="utf-8")
+                return True, log.read_text(encoding="utf-8")
+
+            timbre = base / "timbre.exe"
+            timbre.write_bytes(b"MZ")
+            with mock.patch(
+                "wuwa_dx12_launcher.core.overtone_import.timbre_running",
+                return_value=False,
+            ):
+                report = shadow_intake(
+                    None,
+                    [installer],
+                    timbre,
+                    base / "cache",
+                    base / "game",
+                    overtone_appdata=real,
+                    runner=fake,
+                )
+
+            self.assertEqual(report.error, "")
+            self.assertTrue((nested / "overtone.mod.toml").is_file())
+            self.assertFalse((installer / "overtone.mod.toml").exists())
+
     def test_failure_leaves_the_live_mod_untouched(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)

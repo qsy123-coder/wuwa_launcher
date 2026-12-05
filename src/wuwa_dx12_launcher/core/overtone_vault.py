@@ -22,7 +22,11 @@ import shutil
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from .overtone_mods import MOD_TOML, enabled_folder_name
+from .overtone_mods import (
+    MOD_TOML,
+    description_file_is_too_new,
+    enabled_folder_name,
+)
 
 VAULT_DIR = "overtone-vault"
 META_NAME = "meta.json"
@@ -151,6 +155,11 @@ def save_description(
     toml = live_mod / MOD_TOML
     if not toml.is_file():
         return False
+    if description_file_is_too_new(toml):
+        # A newer build's format-66 description is unreadable for this
+        # runtime; vaulting it would only let it come back later and block
+        # Timbre again.  Leave the vault's previous entry alone.
+        return False
     target = vault_path(cache_root, relative)
     target.mkdir(parents=True, exist_ok=True)
     try:
@@ -246,6 +255,10 @@ def restore_description(
     source = vault_path(cache_root, relative)
     toml = source / MOD_TOML
     if not toml.is_file():
+        return False
+    if description_file_is_too_new(toml):
+        # Restoring a format-66 copy would put back exactly the description
+        # the pinned runtime refuses; only Timbre's fresh 63 may land.
         return False
     meta = _read_meta(source / META_NAME)
     saved_fingerprint = meta.get("fingerprint")

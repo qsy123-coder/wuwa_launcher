@@ -16,6 +16,7 @@ from wuwa_dx12_launcher.core.overtone_mods import (
     OvertoneModWatcher,
     disabled_folder_name,
     enabled_folder_name,
+    iter_mod_roots,
     normalize_library_marker,
     parse_profile_text,
     split_disabled,
@@ -554,6 +555,76 @@ def write_marker(root: Path, description: int, derive: int = 361) -> Path:
         MARKER.format(description=description, derive=derive), encoding="utf-8"
     )
     return path
+
+
+class InstallerWrapperTests(unittest.TestCase):
+    """JASM download folders can wrap the real 3DMigoto Mod under Mods\\."""
+
+    def test_wrapper_with_nested_mods_is_not_a_mod_root(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            wrapper = root / "character" / "feixue" / "御锦 v1.1"
+            (wrapper / "Mods" / "feixue").mkdir(parents=True)
+            (wrapper / ".JASM_ModConfig.json").write_text("{}", encoding="utf-8")
+            nested = wrapper / "Mods" / "feixue"
+            (nested / "feixue.ini").write_text(
+                "[TextureOverrideF]\n", encoding="utf-8"
+            )
+            (nested / "overtone.mod.toml").write_text(
+                'format = 63\nid = "x"\n', encoding="utf-8"
+            )
+            self.assertEqual(iter_mod_roots(root), [nested])
+
+    def test_helper_folder_without_mods_stays_a_root(self) -> None:
+        """RabbitFX/UID helpers are roots; Timbre reports them undescribable."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            helper = root / "character" / "others" / "RabbitFX"
+            (helper / "RabbitFX").mkdir(parents=True)
+            (helper / ".JASM_ModConfig.json").write_text("{}", encoding="utf-8")
+            (helper / "RabbitFX" / "RabbitFX.ini").write_text(
+                "[TextureOverrideR]\n", encoding="utf-8"
+            )
+            self.assertEqual(iter_mod_roots(root), [helper])
+
+
+class ProfileIdRemapTests(unittest.TestCase):
+    """Re-describing mints a new id; the profile follows the ``was`` path."""
+
+    def test_drawn_and_presets_follow_the_new_id(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            profile = write_profile(root)
+            alpha = add_mod(root, "character/lily/Alpha", mod_id="new-alpha")
+            beta = add_mod(
+                root, "character/hsin/Beta", mod_id="new-beta", disabled=True
+            )
+            library = OvertoneModLibrary(root)
+            # Two drawn entries plus the preset's entry for Beta.
+            self.assertEqual(library.remap_profile_ids(), 3)
+
+            text = profile_text(profile)
+            self.assertIn('new-alpha', text)
+            self.assertIn('new-beta', text)
+            self.assertNotIn('"aaa"', text)
+            self.assertNotIn('"bbb"', text)
+            # The preset carries the same old id; it is remapped too.
+            self.assertEqual(text.count("new-beta"), 2)
+            self.assertIn("serial  = 9", text)
+            # Idempotent: nothing left to follow.
+            self.assertEqual(library.remap_profile_ids(), 0)
+
+    def test_sync_keeps_the_remapped_entries(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_profile(root)
+            add_mod(root, "character/lily/Alpha", mod_id="new-alpha")
+            add_mod(root, "character/hsin/Beta", mod_id="new-beta", disabled=True)
+            report = OvertoneModLibrary(root).sync_from_prefix()
+            self.assertEqual(report.remapped, 3)
+            self.assertFalse(report.written)
+            self.assertEqual(report.removed, [])
+            self.assertEqual(report.unmatched, [])
 
 
 class LibraryMarkerTests(unittest.TestCase):

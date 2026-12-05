@@ -159,6 +159,28 @@ def _looks_like_mod(path: Path) -> bool:
     )
 
 
+def _is_installer_wrapper(path: Path) -> bool:
+    """A JASM download wrapper whose real 3DMigoto Mod sits under ``Mods\\``.
+
+    JASM records the archive it extracted with ``.JASM_ModConfig.json``, but
+    some packs keep the actual Mod one level down (``<pack>/Mods/<char>/``).
+    Overtone and 3DMigoto read that nested folder; stopping at the wrapper
+    made such a Mod look undescribed forever and hid it from the profile.
+    A helper folder without a ``Mods`` subfolder (RabbitFX, UID?) is still a
+    root: Timbre will report it as undescribable once and it stays out of
+    the profile.
+    """
+    if not (path / JASM_CONFIG).is_file():
+        return False
+    if (path / MOD_TOML).is_file() or has_mod_ini(path):
+        return False
+    mods = path / "Mods"
+    try:
+        return mods.is_dir() and any(child.is_dir() for child in mods.iterdir())
+    except OSError:
+        return False
+
+
 def iter_mod_roots(root: Path) -> list[Path]:
     """Every mod folder under *root*, stopping at each mod root."""
     found: list[Path] = []
@@ -177,7 +199,7 @@ def iter_mod_roots(root: Path) -> list[Path]:
                     continue
             except OSError:
                 continue
-            if _looks_like_mod(item):
+            if _looks_like_mod(item) and not _is_installer_wrapper(item):
                 found.append(item)
             else:
                 stack.append(item)
@@ -188,6 +210,12 @@ _META_RE = re.compile(
     r"(?m)^\s*(id|name|author|object)\s*=\s*"
     r"(\"(?:[^\"\\]|\\.)*\"|'[^'\r\n]*')"
 )
+
+# Profile entries are one inline table per line: ``{ id = "...", was = "..." }``.
+# Presets use the same shape, so the same two regexes cover ``[drawn]`` and
+# ``[preset.*]``.
+_PROFILE_ID_RE = re.compile(r'id\s*=\s*"([^"]+)"')
+_PROFILE_WAS_RE = re.compile(r'was\s*=\s*"((?:[^"\\]|\\.)*)"')
 
 
 def read_mod_meta(path: Path) -> dict[str, str]:
@@ -487,6 +515,118 @@ def _marker_is_supported(root: Path, key: str, support: int) -> bool:
     return False
 
 
+def description_is_current(path: Path) -> bool:
+    """True when this build (26.1130.2) reads the Mod's description as-is.
+
+    The runtime names exactly one format it reads: 63.  A description from an
+    older Timbre (43) is refused as "older than this build reads", and one from
+    a newer self-updated Timbre (66) as "a newer build wrote this".  Both must
+    go through Timbre again, so only 63 counts as described.
+    """
+    return _toml_format(path / MOD_TOML) == MIN_DESCRIPTION_FORMAT
+
+
+def description_file_is_too_new(toml: Path) -> bool:
+    """True when *toml* was written by a newer build (format > 63)."""
+    version = _toml_format(toml)
+    return version is not None and version > MIN_DESCRIPTION_FORMAT
+
+
+def description_is_too_new(path: Path) -> bool:
+    """True when the Mod carries a description a newer build wrote (> 63).
+
+    Unlike an old-format description, Timbre refuses to rewrite this one
+    ("the description states format 66, which a newer build wrote"), so the
+    launcher has to move it aside before the intake gets a fresh 63.
+    """
+    return description_file_is_too_new(path / MOD_TOML)
+
+
+def newer_description_files(root: Path | str) -> list[Path]:
+    """Every ``overtone.mod.toml`` under *root* written by a newer build."""
+    found: list[Path] = []
+    for path in Path(root).rglob(MOD_TOML):
+        value = _toml_format(path)
+        if value is not None and value > MIN_DESCRIPTION_FORMAT:
+            found.append(path)
+    return sorted(found, key=lambda item: str(item).lower())
+
+
+def newer_import_files(root: Path | str) -> list[Path]:
+    """Every ``.overtone/import.toml`` whose ``derive`` is newer than ours."""
+    support = LIBRARY_MARKER_SUPPORT["derive"]
+    found: list[Path] = []
+    for path in Path(root).rglob("import.toml"):
+        if path.parent.name != STATE_DIR:
+            continue
+        try:
+            head = path.read_text(encoding="utf-8", errors="replace")[:2048]
+        except OSError:
+            continue
+        match = re.search(r"^\s*derive\s*=\s*(\d+)", head, re.MULTILINE)
+        if match and int(match.group(1)) > support:
+            found.append(path)
+    return sorted(found, key=lambda item: str(item).lower())
+
+
+def newer_metadata_files(root: Path | str) -> list[Path]:
+    return newer_description_files(root) + newer_import_files(root)
+
+
+def quarantine_newer_metadata(root: Path | str) -> list[tuple[Path, Path]]:
+    """Rename newer-build metadata aside so this build may rewrite it.
+
+    Timbre 26.1130.2 will not overwrite a format-66 description and the
+    runtime refuses to lower ``.overtone/library.toml`` while one exists, so
+    the whole library stays read-only ("this build leaves the library alone").
+    Renaming the file keeps the old bytes on disk for a manual rollback while
+    making the folder describable again.  Returns ``(original, backup)`` pairs.
+    """
+    moved: list[tuple[Path, Path]] = []
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    for path in newer_metadata_files(root):
+        base = f"{path.name}.newer-{stamp}.bak"
+        target = path.with_name(base)
+        counter = 1
+        while target.exists():
+            target = path.with_name(f"{base}-{counter}")
+            counter += 1
+        try:
+            os.replace(path, target)
+        except OSError:
+            continue
+        moved.append((path, target))
+    return moved
+
+
+def restore_quarantined(moved: list[tuple[Path, Path]]) -> int:
+    """Put renamed metadata back after a failed Timbre start."""
+    restored = 0
+    for origin, backup in reversed(moved):
+        try:
+            if origin.exists():
+                # A fresh description already landed; the backup is obsolete.
+                backup.unlink()
+                continue
+            os.replace(backup, origin)
+            restored += 1
+        except OSError:
+            continue
+    return restored
+
+
+def strip_newer_metadata(root: Path | str) -> int:
+    """Delete newer-build metadata inside a throw-away staging tree."""
+    removed = 0
+    for path in newer_metadata_files(root):
+        try:
+            path.unlink()
+            removed += 1
+        except OSError:
+            continue
+    return removed
+
+
 def normalize_library_marker(root: Path | str) -> str:
     """Lower newer build markers so this build may write the library.
 
@@ -560,6 +700,7 @@ class ModSyncReport:
     inconsistent: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
     marker_lowered: str = ""
+    remapped: int = 0
 
     def summary(self) -> str:
         if self.skipped:
@@ -599,6 +740,7 @@ class ModSyncReport:
             "inconsistent": self.inconsistent,
             "errors": self.errors,
             "marker_lowered": self.marker_lowered,
+            "remapped": self.remapped,
         }
 
 
@@ -898,6 +1040,72 @@ class OvertoneModLibrary:
         return stat.st_mtime_ns, stat.st_size
 
     # ------------------------------------------------------------ sync
+    def remap_profile_ids(self) -> int:
+        """Follow a Mod whose ``id`` changed to the new description.
+
+        Timbre mints a fresh, time-based id whenever it describes a Mod from
+        scratch — which is exactly what happens after a newer build's
+        format-66 description is moved aside and rewritten at 63.  The
+        launcher's profile (``[drawn]``) and Overtone's presets keep the path
+        they drew in ``was``, so entries can follow the Mod to its new id
+        instead of being dropped and re-added empty.
+        """
+        if not self.has_profile():
+            return 0
+        try:
+            text = self.profile.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return 0
+        by_relative: dict[str, str] = {}
+        current_ids: set[str] = set()
+        for mod in self.scan([]):
+            if not (mod.converted and mod.mod_id):
+                continue
+            current_ids.add(mod.mod_id)
+            relative = mod.relative.replace("\\", "/")
+            by_relative.setdefault(relative, mod.mod_id)
+            by_relative.setdefault(relative.casefold(), mod.mod_id)
+        if not by_relative:
+            return 0
+        changed = 0
+        lines: list[str] = []
+        for line in text.splitlines(keepends=True):
+            id_match = _PROFILE_ID_RE.search(line)
+            was_match = _PROFILE_WAS_RE.search(line)
+            if id_match is None or was_match is None:
+                lines.append(line)
+                continue
+            old = id_match.group(1)
+            if old in current_ids:
+                lines.append(line)
+                continue
+            raw = was_match.group(1)
+            try:
+                was = json.loads(f'"{raw}"')
+            except ValueError:
+                was = raw
+            was = was.replace("\\", "/")
+            new = by_relative.get(was) or by_relative.get(was.casefold())
+            if not new or new == old:
+                lines.append(line)
+                continue
+            lines.append(
+                line[: id_match.start(1)] + new + line[id_match.end(1) :]
+            )
+            changed += 1
+        if not changed:
+            return 0
+        updated = "".join(lines)
+        serial = re.search(r"(?m)^[ \t]*serial[ \t]*=[ \t]*(\d+)", text)
+        if serial:
+            updated = with_serial(updated, int(serial.group(1)) + 1)
+        try:
+            self._backup_profile(text)
+            _atomic_write(self.profile, updated)
+        except OSError:
+            return 0
+        return changed
+
     def sync_from_prefix(self) -> ModSyncReport:
         """Make ``[drawn] selected`` follow the ``DISABLED_`` folder prefixes.
 
@@ -918,6 +1126,12 @@ class OvertoneModLibrary:
             report.marker_lowered = normalize_library_marker(self.root)
         except Exception:
             report.marker_lowered = ""
+        # A re-described Mod gets a new id; the profile follows it by the
+        # ``was`` path before the transform below would drop the old entry.
+        try:
+            report.remapped = self.remap_profile_ids()
+        except Exception:
+            report.remapped = 0
         if not self.has_profile():
             report.skipped = "库目录里没有 overtone.profile.toml"
             return report
