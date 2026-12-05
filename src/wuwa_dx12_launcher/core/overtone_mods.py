@@ -551,6 +551,79 @@ def description_is_current(path: Path) -> bool:
     return _toml_format(path / MOD_TOML) == MIN_DESCRIPTION_FORMAT
 
 
+_HEADER_SECTION_RE = re.compile(r"(?m)^\s*\[")
+_DESCRIPTION_NAME_RE = re.compile(
+    r'(?m)^[ \t]*name[ \t]*=[ \t]*"((?:[^"\\]|\\.)*)"'
+)
+
+
+def ensure_disabled_description_name(path: Path) -> bool:
+    """Give a ``DISABLED_`` Mod a clean ``name`` in its description.
+
+    Overtone's Wardrobe/Home shows the description's ``name``; when it is
+    missing the model falls back to the folder name, so a JASM-disabled Mod
+    appeared as ``DISABLED_xxx``.  Timbre never writes ``name`` for most Mods,
+    so the launcher adds it when (and only when) the folder is disabled.  An
+    existing custom name is kept; one that was copied from the prefixed folder
+    is stripped.
+    """
+    name, disabled = split_disabled(path.name)
+    if not disabled:
+        return False
+    toml = path / MOD_TOML
+    if not toml.is_file():
+        return False
+    try:
+        text = toml.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    section = _HEADER_SECTION_RE.search(text)
+    header_end = section.start() if section else len(text)
+    header = text[:header_end]
+    match = _DESCRIPTION_NAME_RE.search(header)
+    current = ""
+    if match:
+        try:
+            current = json.loads(f'"{match.group(1)}"')
+        except ValueError:
+            current = match.group(1)
+        if not current.upper().startswith(DISABLED_PREFIX.upper()):
+            return False
+        clean = current[len(DISABLED_PREFIX) :].strip() or name
+        new_text = (
+            text[: match.start(1)] + _toml_string(clean)[1:-1] + text[match.end(1) :]
+        )
+    else:
+        newline = "\r\n" if "\r\n" in text else "\n"
+        line = f"name   = {_toml_string(name)}{newline}"
+        anchor = re.search(r"(?m)^[ \t]*id[ \t]*=[^\r\n]*", header)
+        if anchor is None:
+            anchor = re.search(r"(?m)^[ \t]*format[ \t]*=[^\r\n]*", header)
+        if anchor is None:
+            return False
+        insert_at = anchor.end()
+        if text[insert_at : insert_at + 2] == "\r\n":
+            insert_at += 2
+        elif text[insert_at : insert_at + 1] == "\n":
+            insert_at += 1
+        else:
+            line = newline + line
+        new_text = text[:insert_at] + line + text[insert_at:]
+    if new_text == text:
+        return False
+    # Overtone may hold the description briefly while it re-reads the library;
+    # the same short backoff the shadow write-back uses is enough.
+    for delay in (0.0, 0.1, 0.3):
+        if delay:
+            time.sleep(delay)
+        try:
+            _atomic_write(toml, new_text)
+            return True
+        except OSError:
+            continue
+    return False
+
+
 def description_file_format(toml: Path) -> int | None:
     """The ``format = N`` a description file declares, if any."""
     return _toml_format(toml)
@@ -1208,6 +1281,19 @@ class OvertoneModLibrary:
         report = ModSyncReport(
             library=str(self.root), profile=str(self.profile)
         )
+        # JASM disables a Mod by prefixing its folder; Overtone Home would show
+        # that prefix because it falls back to the folder when the description
+        # has no `name`.  Give disabled Mods a clean display name before the
+        # profile is written, so the same reload that applies the toggle also
+        # fixes the Wardrobe row.
+        try:
+            for path in iter_mod_roots(self.root):
+                try:
+                    ensure_disabled_description_name(path)
+                except OSError:
+                    pass
+        except OSError:
+            pass
         # Runs before the runtime reads the library on the next launch: a
         # marker left by a newer build would keep it read-only (toggles flip
         # back, face saves fail) even though every Mod is description 63.

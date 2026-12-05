@@ -18,6 +18,7 @@ from wuwa_dx12_launcher.core.overtone_mods import (
     description_is_current,
     disabled_folder_name,
     enabled_folder_name,
+    ensure_disabled_description_name,
     iter_mod_roots,
     normalize_library_marker,
     quarantine_newer_metadata,
@@ -115,6 +116,67 @@ class ProfileParseTests(unittest.TestCase):
             path = Path(tmp) / "overtone.profile.toml"
             with self.assertRaises(AppError):
                 parse_profile_text(path, "version = 2\n")
+
+
+class DisplayNameTests(unittest.TestCase):
+    """Home shows the description's name; a disabled folder must stay clean."""
+
+    def test_disabled_mod_without_name_gets_a_clean_one(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            mod = add_mod(root, "character/lily/DISABLED_Beta", "bbb")
+            (mod / "overtone.mod.toml").write_text(
+                'format = 63\nid = "bbb"\nobject = "lily"\n', encoding="utf-8"
+            )
+            self.assertTrue(ensure_disabled_description_name(mod))
+            text = (mod / "overtone.mod.toml").read_text(encoding="utf-8")
+            self.assertIn('name   = "Beta"', text)
+            self.assertTrue(text.startswith("format = 63\nid"))
+
+    def test_prefixed_name_is_stripped(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            mod = add_mod(root, "character/lily/DISABLED_Beta", "bbb")
+            (mod / "overtone.mod.toml").write_text(
+                'format = 63\nid = "bbb"\nname = "DISABLED_Beta"\n',
+                encoding="utf-8",
+            )
+            self.assertTrue(ensure_disabled_description_name(mod))
+            text = (mod / "overtone.mod.toml").read_text(encoding="utf-8")
+            self.assertIn('name = "Beta"', text)
+            self.assertNotIn("DISABLED_Beta", text)
+
+    def test_enabled_mod_and_custom_name_are_left_alone(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            enabled = add_mod(root, "character/lily/Alpha", "aaa")
+            (enabled / "overtone.mod.toml").write_text(
+                'format = 63\nid = "aaa"\n', encoding="utf-8"
+            )
+            self.assertFalse(ensure_disabled_description_name(enabled))
+            custom = add_mod(root, "character/lily/DISABLED_Gamma", "ccc")
+            (custom / "overtone.mod.toml").write_text(
+                'format = 63\nid = "ccc"\nname = "My Skin"\n', encoding="utf-8"
+            )
+            self.assertFalse(ensure_disabled_description_name(custom))
+            self.assertIn(
+                'name = "My Skin"',
+                (custom / "overtone.mod.toml").read_text(encoding="utf-8"),
+            )
+
+    def test_sync_applies_it_before_writing_the_profile(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_profile(root)
+            mod = add_mod(root, "character/lily/DISABLED_Beta", "bbb")
+            (mod / "overtone.mod.toml").write_text(
+                'format = 63\nid = "bbb"\n', encoding="utf-8"
+            )
+            OvertoneModLibrary(root).sync_from_prefix()
+            self.assertIn(
+                'name   = "Beta"',
+                (mod / "overtone.mod.toml").read_text(encoding="utf-8"),
+            )
 
 
 class SyncTests(unittest.TestCase):
