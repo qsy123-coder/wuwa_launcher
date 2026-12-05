@@ -113,7 +113,7 @@ class ProfileParseTests(unittest.TestCase):
 
 
 class SyncTests(unittest.TestCase):
-    def test_adds_enabled_removes_disabled_and_keeps_preset(self) -> None:
+    def test_adds_enabled_keeps_home_selected_disabled_and_keeps_preset(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             profile = write_profile(root)
@@ -125,10 +125,12 @@ class SyncTests(unittest.TestCase):
 
             self.assertTrue(report.written)
             self.assertIn("Gamma", report.added)
-            self.assertIn("Beta", report.removed)
-            self.assertEqual(report.inconsistent, [])
-            self.assertEqual(report.active, 2)
-            self.assertEqual(sorted(profile_ids(profile)), ["aaa", "ccc"])
+            # Beta's entry already named its disabled folder: the prefix did
+            # not change since it was written, so it is a Home selection.
+            self.assertNotIn("Beta", report.removed)
+            self.assertEqual(sorted(profile_ids(profile)), ["aaa", "bbb", "ccc"])
+            # Still reported: the folder prefix and the profile differ.
+            self.assertEqual(report.inconsistent, ["Beta"])
             text = profile_text(profile)
             # The preset block must be untouched, including its look key.
             self.assertIn('[preset.Default]', text)
@@ -138,6 +140,18 @@ class SyncTests(unittest.TestCase):
             self.assertIn("serial  = 9", text)
             backups = list((root / ".overtone" / "backups").glob("overtone.profile.toml.*"))
             self.assertEqual(len(backups), 1)
+
+    def test_folder_disabled_after_enable_is_removed(self) -> None:
+        """A prefix change after the entry was written still wins."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            profile = write_profile(root)  # aaa was = "character/lily/Alpha"
+            add_mod(root, "character/lily/Alpha", "aaa", disabled=True)
+
+            report = OvertoneModLibrary(root).sync_from_prefix()
+
+            self.assertIn("Alpha", report.removed)
+            self.assertNotIn("aaa", profile_ids(profile))
 
     def test_refreshes_stale_was_by_id(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -328,6 +342,41 @@ class WatcherTests(unittest.TestCase):
             self.assertTrue(report.written)
             self.assertNotIn("aaa", profile_ids(profile))
             self.assertIsNone(watcher.check())  # unchanged tree -> no write
+
+    def test_home_state_write_does_not_resync_the_profile(self) -> None:
+        """Overtone's per-part state must not disable a Home-selected Mod."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            profile = write_profile(
+                root,
+                """version = 2
+serial  = 9
+
+[drawn]
+selected = [
+  { id = "aaa", was = "character/lily/DISABLED_Alpha" },
+]
+""",
+            )
+            mod = add_mod(root, "character/lily/Alpha", "aaa", disabled=True)
+            library = OvertoneModLibrary(root)
+            watcher = OvertoneModWatcher(lambda: library, interval=0.2, settle=0.0)
+            self.assertIsNone(watcher.check())  # initial snapshot only
+
+            state = mod / ".overtone"
+            state.mkdir(parents=True)
+            (state / "state.toml").write_text("x = 1\n", encoding="utf-8")
+            self.assertIsNone(watcher.check())  # mtime-only -> no sync
+            self.assertIn("aaa", profile_ids(profile))
+
+            # A real rename still syncs, and the old name no longer matches
+            # the entry, so the prefix wins.
+            mod.rename(mod.with_name("DISABLED_Alpha~2"))
+            report = watcher.check()
+            self.assertIsNotNone(report)
+            assert report is not None
+            self.assertTrue(report.written)
+            self.assertNotIn("aaa", profile_ids(profile))
 
     def test_vanished_library_is_not_treated_as_empty_mods(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

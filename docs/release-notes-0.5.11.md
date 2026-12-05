@@ -253,4 +253,20 @@ Home 里始终看不到另外 7 个。
 - 启动前自动导入后，若新入库的 Mod 仍带 `DISABLED_` 前缀，状态栏提示去
   「Mod 管理」启用（与 `app.py` 已有的日志一致）。
 
-`291` 个测试通过。
+### 在衣柜里启用后又被自动停用
+
+诊断包 PC1-20-234-20261205-165134：在 Overtone Home 里选中一个 Mod 后，
+用 Home 里的按键切换角色部位，这个 Mod 会立刻从 profile 里消失。
+
+- Home 切换部件会写 `character\…\.overtone\state.toml` / `export.toml`；
+  启动器的文件夹监视把这种 mtime 变化当成 Mod 变化，按 `DISABLED_` 前缀
+  重写了 profile，「启用」被撤掉（`overtone.log` 里连续出现
+  `the game wrote the profile: drew …` 紧跟着 `0 mods drawn`）；
+- 监视器和桥接现在只在 Mod 根目录集合或描述状态变化时才同步，`.overtone`
+  里的状态写入不再触发；
+- `sync_from_prefix()` 不再删除「文件夹停用、但 `was` 正好指向这个文件夹」
+  的 profile 条目——那是用户在 Home 里的选择，Overtone 按 profile 照画；
+  只有条目写完之后文件夹又被改名（`was` 不再匹配）才移除；
+- Mod 管理里这种行显示「Overtone 已启用（文件夹停用）」，不再当成错误。
+
+`294` 个测试通过。

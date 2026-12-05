@@ -471,7 +471,10 @@ def mod_state(mod: dict[str, object]) -> tuple[str, object]:
     if enabled and not in_profile:
         return ("待同步（点“从文件夹同步”）", "#fbbf24")
     if not enabled and in_profile:
-        return ("仍被 Overtone 激活（点同步修正）", "#f87171")
+        # Selected in Overtone's Home while the folder stays DISABLED_.
+        # That is a real selection (Overtone draws by the profile), not an
+        # error; the launcher keeps it until the folder is renamed.
+        return ("Overtone 已启用（文件夹停用）", "#fbbf24")
     return ("Overtone 未激活", ("gray45", "gray60"))
 
 
@@ -484,5 +487,5 @@ def status_text(status: dict[str, object]) -> str:
         f"Overtone 激活 {active} 个"
     )
     if inconsistent:
-        text += f" · {len(inconsistent)} 个前缀与 profile 不一致，可点“从文件夹同步”"
+        text += f" · {len(inconsistent)} 个前缀与 Overtone 状态不同（每行有说明）"
     return text

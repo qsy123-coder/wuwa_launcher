@@ -692,7 +692,17 @@ def _process(
     except Exception as exc:
         _log(f"描述仓库处理失败: {exc}", "WARNING")
 
-    if options.shadow_intake and allow_intake:
+    # Overtone writes per-Mod state (``.overtone/state.toml``,
+    # ``.overtone/base/export.toml``) when the Home wardrobe switches a part.
+    # Those mtime-only changes must not queue intake or rewrite the profile
+    # from the DISABLED_ prefixes: that disabled a Mod the moment it was worn.
+    # item[3] is "has overtone.mod.toml"; a new/changed Mod or a description
+    # is an identity change and still syncs.
+    identity_changed = previous is None or {
+        (item[0], item[3]) for item in current.values()
+    } != {(item[0], item[3]) for item in previous.values()}
+
+    if options.shadow_intake and allow_intake and identity_changed:
         pending = _pending_from_snapshot(library, current, previous, state_path)
         if pending:
             _log(
@@ -714,19 +724,23 @@ def _process(
                 if not error:
                     try:
                         mark_intake_result(
-                            library.root, state_path, undescribed_mods(library.root)
+                            library.root,
+                            state_path,
+                            undescribed_mods(library.root),
+                            attempted=pending,
                         )
                     except Exception as exc:
                         _log(f"记录导入状态失败: {exc}", "WARNING")
 
-    try:
-        sync = library.sync_from_prefix()
-        report.profile_written = sync.written
-        report.serial_before = sync.serial_before
-        report.serial_after = sync.serial_after
-    except Exception as exc:
-        _log(f"profile 同步失败: {exc}", "WARNING")
-        report.intake_error = report.intake_error or str(exc)
+    if identity_changed:
+        try:
+            sync = library.sync_from_prefix()
+            report.profile_written = sync.written
+            report.serial_before = sync.serial_before
+            report.serial_after = sync.serial_after
+        except Exception as exc:
+            _log(f"profile 同步失败: {exc}", "WARNING")
+            report.intake_error = report.intake_error or str(exc)
 
     report.elapsed_ms = int((time.monotonic() - started) * 1000)
     _log(report.summary())

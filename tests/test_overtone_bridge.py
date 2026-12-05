@@ -8,6 +8,7 @@ from wuwa_dx12_launcher.core.overtone_bridge import (
     BridgeOptions,
     _find_game_pid,
     _pending_from_snapshot,
+    _process,
     _toolhelp_processes,
     diff,
     snapshot,
@@ -165,6 +166,42 @@ class AttachTests(unittest.TestCase):
         if pid:
             self.skipTest("a real game is running")
         self.assertEqual(pid, 0)
+
+
+class ProcessTests(unittest.TestCase):
+    def test_overtone_state_write_is_not_a_profile_change(self) -> None:
+        """Switching a part in Home bumps .overtone mtimes, not the prefixes."""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            library = make_library(base)
+            mod = make_mod(library.root, "character/lily/DISABLED_Beta")
+            (mod / "overtone.mod.toml").write_text(
+                'format = 63\nid = "aaa"\n', encoding="utf-8"
+            )
+            profile = library.root / "overtone.profile.toml"
+            selection = (
+                'version = 2\nserial  = 5\n\n[drawn]\nselected = [\n'
+                '  { id = "aaa", was = "character/lily/DISABLED_Beta" },\n]\n'
+            )
+            profile.write_text(selection, encoding="utf-8")
+            previous = snapshot(library)
+
+            state = mod / ".overtone"
+            state.mkdir()
+            (state / "state.toml").write_text("x = 1\n", encoding="utf-8")
+            current = snapshot(library)
+            report = _process(
+                library,
+                current,
+                previous,
+                BridgeOptions(library=library.root),
+                base / "overtone-intake.json",
+                base / "cache",
+                str(base / "game"),
+            )
+
+            self.assertFalse(report.profile_written)
+            self.assertEqual(profile.read_text(encoding="utf-8"), selection)
 
 
 class OptionsTests(unittest.TestCase):

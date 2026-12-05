@@ -8,10 +8,13 @@ use 3DMigoto's include walk at all: it draws whatever its own
 
 That is why renaming a folder (JASM, XXMI or by hand) changes DX11 but has no
 effect on Overtone, and why a ``DISABLED_`` mod can still be drawn.  This
-module makes the folder prefix the single source of truth:
+module keeps the folder prefix and the profile in step:
 
-* ``sync_from_prefix()`` rewrites ``[drawn] selected`` to match the folder
-  prefixes (used before every Overtone launch and by the "从文件夹同步" button);
+* ``sync_from_prefix()`` rewrites ``[drawn] selected`` from the folder
+  prefixes (used before every Overtone launch and by the "从文件夹同步"
+  button).  A Mod the user selected inside Overtone's Home wardrobe while its
+  folder stays ``DISABLED_`` keeps its entry: Overtone records the path it
+  drew in ``was``, which still matches, so the prefix did not change;
 * ``set_enabled()`` / ``apply()`` rename the folder *and* update the profile,
   so one click keeps DX11/JASM and Overtone in agreement.
 
@@ -896,7 +899,15 @@ class OvertoneModLibrary:
 
     # ------------------------------------------------------------ sync
     def sync_from_prefix(self) -> ModSyncReport:
-        """Make ``[drawn] selected`` match the ``DISABLED_`` folder prefixes."""
+        """Make ``[drawn] selected`` follow the ``DISABLED_`` folder prefixes.
+
+        A Mod selected in Overtone's Home wardrobe while its folder stays
+        ``DISABLED_`` (the launcher describes disabled Mods on purpose) keeps
+        its entry: Overtone records the path it drew in ``was``, and that path
+        still matches the folder, so the prefix never changed after the
+        selection.  Only a folder renamed after its entry was written no
+        longer matches and is removed.
+        """
         report = ModSyncReport(
             library=str(self.root), profile=str(self.profile)
         )
@@ -944,6 +955,17 @@ class OvertoneModLibrary:
                         report.unmatched.append(label)
                     continue
                 if not mod.enabled:
+                    was = entry.get_str("was").replace("\\", "/")
+                    if not was or was == mod.relative:
+                        # Selected in Overtone's Home while the folder already
+                        # carried DISABLED_ (or Overtone omitted `was`): a
+                        # Home selection, not a rename.  Keep it; Overtone
+                        # draws by the profile.
+                        if mod_id in seen:
+                            continue
+                        seen.add(mod_id)
+                        kept.append(entry)
+                        continue
                     removed.append(mod.name)
                     continue
                 if mod_id in seen:
@@ -1297,6 +1319,17 @@ class OvertoneModWatcher:
             return None
         self._snapshot = snapshot
         self._log_change(previous, snapshot)
+
+        # Overtone writes per-Mod state (``.overtone/state.toml``,
+        # ``.overtone/base/export.toml``) whenever the Home wardrobe switches
+        # a part.  Those mtime bumps change neither the folder set nor a
+        # description, so they must not run intake or rewrite the profile from
+        # the prefixes: that disabled a Mod the moment it was worn.  item[0]
+        # is the path, item[2] "has overtone.mod.toml".
+        if {(item[0], item[2]) for item in snapshot} == {
+            (item[0], item[2]) for item in previous
+        }:
+            return None
 
         if settle and self.settle:
             # JASM's single-select mode disables the old mod and enables the
