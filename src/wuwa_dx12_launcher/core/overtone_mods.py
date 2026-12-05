@@ -587,9 +587,10 @@ def ensure_disabled_description_name(path: Path) -> bool:
             current = json.loads(f'"{match.group(1)}"')
         except ValueError:
             current = match.group(1)
-        if not current.upper().startswith(DISABLED_PREFIX.upper()):
+        clean, was_disabled = split_disabled(current)
+        if not was_disabled:
             return False
-        clean = current[len(DISABLED_PREFIX) :].strip() or name
+        clean = clean.strip() or name
         new_text = (
             text[: match.start(1)] + _toml_string(clean)[1:-1] + text[match.end(1) :]
         )

@@ -134,17 +134,19 @@ class DisplayNameTests(unittest.TestCase):
             self.assertTrue(text.startswith("format = 63\nid"))
 
     def test_prefixed_name_is_stripped(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            mod = add_mod(root, "character/lily/DISABLED_Beta", "bbb")
-            (mod / "overtone.mod.toml").write_text(
-                'format = 63\nid = "bbb"\nname = "DISABLED_Beta"\n',
-                encoding="utf-8",
-            )
-            self.assertTrue(ensure_disabled_description_name(mod))
-            text = (mod / "overtone.mod.toml").read_text(encoding="utf-8")
-            self.assertIn('name = "Beta"', text)
-            self.assertNotIn("DISABLED_Beta", text)
+        for prefixed in ("DISABLED_Beta", "DISABLED-Beta", "DISABLEDBeta"):
+            with self.subTest(prefixed=prefixed):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    mod = add_mod(root, "character/lily/DISABLED_Beta", "bbb")
+                    (mod / "overtone.mod.toml").write_text(
+                        f'format = 63\nid = "bbb"\nname = "{prefixed}"\n',
+                        encoding="utf-8",
+                    )
+                    self.assertTrue(ensure_disabled_description_name(mod))
+                    text = (mod / "overtone.mod.toml").read_text(encoding="utf-8")
+                    self.assertIn('name = "Beta"', text)
+                    self.assertNotIn(prefixed, text)
 
     def test_enabled_mod_and_custom_name_are_left_alone(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
