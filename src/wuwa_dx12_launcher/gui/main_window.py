@@ -235,7 +235,7 @@ class MainWindow(ctk.CTk):
         # too narrow for it once the window is clamped to a small work area.
         self.launch_button = ctk.CTkButton(
             options,
-            text="开始游戏",
+            text=f"用 {MODE_LABELS.get(self.mode_var.get(), 'DX12 WWMI')} 开始游戏",
             height=52,
             corner_radius=12,
             font=ctk.CTkFont(size=17, weight="bold"),
@@ -619,7 +619,10 @@ class MainWindow(ctk.CTk):
             and self.report.game is not None
             and (self._overtone_only or self.report.wwmi.path is not None)
         )
-        self.launch_button.configure(state="normal" if ready else "disabled")
+        self.launch_button.configure(
+            text=f"用 {MODE_LABELS.get(target, 'DX12 WWMI')} 开始游戏",
+            state="normal" if ready else "disabled",
+        )
 
     def _set_banner(self, text: str, color: str) -> None:
         self.banner.configure(text=text, text_color=color)

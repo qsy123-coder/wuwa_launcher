@@ -46,11 +46,20 @@ MODE_OPTIONS = (
 class SimpleWindow(ctk.CTk):
     """One-button shell used by the portable build."""
 
+    _START_LABELS = {
+        "dx11": "DX11",
+        "dx12": "DX12 WWMI",
+        "overtone": "DX12 Overtone",
+    }
+
     def __init__(self, app: "Application") -> None:
         super().__init__()
         self.app = app
         self._busy = False
         self._ready = False
+        # True while the primary button is the launch button (not 选择游戏目录 /
+        # 一键修复), so a mode change may relabel it.
+        self._start_ready = False
         self._error: AppError | None = None
         self._result: dict | None = None
         self._prepared_wwmi = ""
@@ -247,6 +256,10 @@ class SimpleWindow(ctk.CTk):
                 border_color=("#3b82f6", "#60a5fa") if name == key else ("gray78", "gray32")
             )
 
+    def _start_text(self, key: str) -> str:
+        label = self._START_LABELS.get(key, key.upper())
+        return f"用 {label} 开始游戏"
+
     def _select_mode(self, key: str) -> None:
         if self._overtone_only and key != "overtone":
             return
@@ -255,6 +268,10 @@ class SimpleWindow(ctk.CTk):
         self.app.save_config()
         self._highlight_mode(key)
         self._refresh_values()
+        if self._start_ready and not self._busy:
+            self.primary.configure(
+                text=self._start_text(key), state="normal", command=self._on_start
+            )
 
     def _on_mode(self, key: str) -> None:
         self._select_mode(key)
@@ -313,6 +330,7 @@ class SimpleWindow(ctk.CTk):
 
     # ------------------------------------------------------------------ prepare
     def _prepare(self) -> None:
+        self._start_ready = False
         self._set_busy(True, "正在准备运行环境 ...")
         self.primary.configure(text="正在准备 ...")
         self._thread(
@@ -338,7 +356,10 @@ class SimpleWindow(ctk.CTk):
             saved = "dx11" if "dx11" in self.mode_radios else next(iter(self.mode_radios), "overtone")
         self.mode_var.set(saved)
         self._highlight_mode(saved)
-        self.primary.configure(text="开始游戏", state="normal", command=self._on_start)
+        self._start_ready = True
+        self.primary.configure(
+            text=self._start_text(saved), state="normal", command=self._on_start
+        )
         self._refresh_values()
         self.after(250, self._fit_natural)
         self.after(900, self._fit_natural)
@@ -354,6 +375,7 @@ class SimpleWindow(ctk.CTk):
             self.open_settings()
 
     def _prepare_failed(self, exc: Exception) -> None:
+        self._start_ready = False
         self._set_busy(False)
         if isinstance(exc, AppError):
             self._error = exc
@@ -459,6 +481,7 @@ class SimpleWindow(ctk.CTk):
         # The primary button must repeat the mode that just worked.  It used to
         # keep start("dx11") after a successful DX12 launch, so the next click
         # killed the running DX12 game and switched modes underneath the user.
+        self._start_ready = True
         self.primary.configure(
             text=f"重新启动 {mode}",
             state="normal",
@@ -496,6 +519,7 @@ class SimpleWindow(ctk.CTk):
                 # retry only once it is ready.
                 self._prepare()
                 return
+        self._start_ready = False
         self._set_busy(False)
         self.status.configure(text=f"这次没启动成功：{exc}")
         self.primary.configure(text="一键修复", state="normal", command=self.repair)
@@ -505,9 +529,13 @@ class SimpleWindow(ctk.CTk):
         self.status.configure(text=f"{label} 没起来，已回到 DX11。原因：{exc}")
         if "dx11" in self.mode_radios:
             self._select_mode("dx11")
-        self.primary.configure(text="用 DX11 开始游戏", state="normal", command=self._on_start)
+        self._start_ready = True
+        self.primary.configure(
+            text=self._start_text("dx11"), state="normal", command=self._on_start
+        )
 
     def _dx_fallback_failed(self, exc: Exception, restore_exc: Exception, label: str) -> None:
+        self._start_ready = False
         self._set_busy(False)
         self.status.configure(
             text=(
