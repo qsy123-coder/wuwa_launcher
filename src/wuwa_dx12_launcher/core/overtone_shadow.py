@@ -29,8 +29,12 @@ from typing import Callable
 
 from . import startup_log
 from .overtone_mods import (
+    MIN_DESCRIPTION_FORMAT,
     MOD_TOML,
     STATE_DIR,
+    description_file_format,
+    description_file_is_current,
+    official_mode,
     quarantine_newer_metadata,
     strip_newer_metadata,
 )
@@ -47,6 +51,13 @@ class ShadowIntakeReport:
     error: str = ""
     waited_ms: int = 0
     log: str = ""
+    # ``intake  took N drops in`` from Timbre.  0 means it never accepted the
+    # staged folders as new Mods (no root ini, or the library was not loaded).
+    drops: int | None = None
+    # The format Timbre wrote and what the deployed runtime reads.  A mismatch
+    # is a version-pairing failure, not a slow import.
+    written_format: int | None = None
+    expected_format: int | None = None
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -55,6 +66,9 @@ class ShadowIntakeReport:
             "error": self.error,
             "waited_ms": self.waited_ms,
             "log": self.log,
+            "drops": self.drops,
+            "written_format": self.written_format,
+            "expected_format": self.expected_format,
         }
 
     def summary(self) -> str:
@@ -137,6 +151,23 @@ def _stage_mods(
         copied += mod_copied
         mapping[mod] = staged
     return mapping, linked, copied
+
+
+_INTAKE_DROPS_RE = re.compile(r"intake\s+took\s+(\d+)\s+drops")
+
+
+def intake_drops(text: str) -> int | None:
+    """The ``N`` in Timbre's ``intake  took N drops in`` completion line."""
+    match = _INTAKE_DROPS_RE.search(text or "")
+    return int(match.group(1)) if match else None
+
+
+def _zero_drops_reason() -> str:
+    return (
+        "Timbre 没有把 Mod 当作新入库项（intake took 0 drops）；"
+        "检查 Mod 根目录是否有 mod.ini / 其他 *.ini，"
+        "或 Timbre 是否已经载入该库"
+    )
 
 
 def _same_file(first: Path, second: Path) -> bool:
@@ -366,15 +397,26 @@ def shadow_intake(
         ok, text = run(work, env, timeout)
         report.waited_ms = int((time.monotonic() - started) * 1000)
         report.log = text[-2000:]
+        report.drops = intake_drops(text)
+        report.expected_format = (
+            None if official_mode() else MIN_DESCRIPTION_FORMAT
+        )
         startup_log.log(
             "overtone-shadow: Timbre 返回 "
-            f"ok={ok} 用时={report.waited_ms}ms log={report.log[-500:]!r}"
+            f"ok={ok} drops={report.drops} 用时={report.waited_ms}ms "
+            f"log={report.log[-500:]!r}"
         )
         if not ok:
-            report.error = (
-                f"Timbre 没有完成导入（{report.waited_ms} ms）；"
-                "日志：" + (text.strip().splitlines()[-1] if text.strip() else "无")
-            )
+            tail = text.strip().splitlines()[-1] if text.strip() else "无"
+            if report.drops == 0:
+                report.error = (
+                    f"Timbre 没有完成导入（{report.waited_ms} ms）："
+                    + _zero_drops_reason()
+                )
+            else:
+                report.error = (
+                    f"Timbre 没有完成导入（{report.waited_ms} ms）；日志：{tail}"
+                )
             return report
 
         for live, staged in mapping.items():
@@ -400,6 +442,25 @@ def shadow_intake(
             toml = candidates[0]
             relative = toml.relative_to(staged)
             target = live / relative
+            # A description from another Timbre generation is worse than no
+            # description: the profile would name an id the runtime refuses,
+            # and the whole library can drop to "0 mods drawn".  Quarantine it
+            # instead of copying it in.
+            if not description_file_is_current(toml):
+                report.written_format = description_file_format(toml)
+                report.error = (
+                    f"Timbre 写出的描述是 format {report.written_format}，"
+                    f"当前 Overtone 运行时只读 "
+                    f"{report.expected_format or MIN_DESCRIPTION_FORMAT}；"
+                    "请使用启动器自带的 Timbre，或打开「跟随官方」模式"
+                )
+                startup_log.log(
+                    "overtone-shadow: 描述格式不匹配 "
+                    f"{toml} format={report.written_format} "
+                    f"expected={report.expected_format}；未写回 live",
+                    "WARNING",
+                )
+                continue
             # The live Mod may still carry a newer build's description and
             # import state; Timbre cannot overwrite that and the runtime
             # cannot read it.  Move it aside before the fresh copy lands.
@@ -452,8 +513,16 @@ def shadow_intake(
                     )
             report.described.append(str(live))
             startup_log.log(f"overtone-shadow: 已写回 {live}")
-        if not report.described:
-            report.error = "Timbre 没有生成 overtone.mod.toml"
+        if not report.described and not report.error:
+            if report.drops == 0:
+                report.error = _zero_drops_reason()
+            elif report.drops:
+                report.error = (
+                    f"Timbre 收了 {report.drops} 个新入库项，"
+                    "但没有生成 overtone.mod.toml"
+                )
+            else:
+                report.error = "Timbre 没有生成 overtone.mod.toml"
         startup_log.log(
             f"overtone-shadow: 写回完成 described={len(report.described)} "
             f"attempted={len(report.attempted)}"

@@ -265,6 +265,7 @@ class OvertoneMod:
     name: str
     enabled: bool
     converted: bool
+    readable: bool = False
     mod_id: str = ""
     object: str = ""
     author: str = ""
@@ -278,6 +279,7 @@ class OvertoneMod:
             "name": self.name,
             "enabled": self.enabled,
             "converted": self.converted,
+            "readable": self.readable,
             "id": self.mod_id,
             "object": self.object,
             "author": self.author,
@@ -549,6 +551,23 @@ def description_is_current(path: Path) -> bool:
     return _toml_format(path / MOD_TOML) == MIN_DESCRIPTION_FORMAT
 
 
+def description_file_format(toml: Path) -> int | None:
+    """The ``format = N`` a description file declares, if any."""
+    return _toml_format(toml)
+
+
+def description_file_is_current(toml: Path) -> bool:
+    """True when the deployed runtime can read this exact description file.
+
+    ``description_is_current`` works on a Mod folder (``<mod>/overtone.mod.toml``);
+    the shadow intake writes descriptions that can sit in a nested folder, so
+    it needs the same test on the file Timbre actually wrote.
+    """
+    if _OFFICIAL_MODE:
+        return Path(toml).is_file()
+    return _toml_format(Path(toml)) == MIN_DESCRIPTION_FORMAT
+
+
 def description_file_is_too_new(toml: Path) -> bool:
     """True when *toml* was written by a newer build (format > 63)."""
     if _OFFICIAL_MODE:
@@ -732,6 +751,7 @@ class ModSyncReport:
     refreshed: list[str] = field(default_factory=list)
     unmatched: list[str] = field(default_factory=list)
     unconverted: list[str] = field(default_factory=list)
+    unreadable: list[str] = field(default_factory=list)
     inconsistent: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
     marker_lowered: str = ""
@@ -747,6 +767,11 @@ class ModSyncReport:
             )
         if self.errors:
             return "Mod 同步：" + "；".join(self.errors[:3])
+        if self.unreadable:
+            return (
+                f"Mod 同步：{len(self.unreadable)} 个 Mod 的描述当前运行时读不了"
+                f"（需要 Timbre 重描述），Overtone 激活 {self.active} 个"
+            )
         if not self.written:
             return f"Mod 同步：已一致（Overtone 激活 {self.active} 个）"
         return (
@@ -772,6 +797,7 @@ class ModSyncReport:
             "refreshed": self.refreshed,
             "unmatched": self.unmatched,
             "unconverted": self.unconverted,
+            "unreadable": self.unreadable,
             "inconsistent": self.inconsistent,
             "errors": self.errors,
             "marker_lowered": self.marker_lowered,
@@ -931,6 +957,7 @@ class OvertoneModLibrary:
                     name=meta.get("name") or name,
                     enabled=not disabled,
                     converted=converted,
+                    readable=converted and description_is_current(path),
                     mod_id=mod_id,
                     object=meta.get("object", ""),
                     author=meta.get("author", ""),
@@ -954,11 +981,11 @@ class OvertoneModLibrary:
                     "mods": [],
                 }
         mods = self.scan(entries)
-        active = [m for m in mods if m.enabled and m.converted and m.in_profile]
+        active = [m for m in mods if m.enabled and m.readable and m.in_profile]
         inconsistent = [
             m
             for m in mods
-            if m.converted
+            if m.readable
             and ((m.enabled and not m.in_profile) or (not m.enabled and m.in_profile))
         ]
         return {
@@ -1035,6 +1062,33 @@ class OvertoneModLibrary:
             ) from exc
         return doc.serial, new_serial
 
+    def touch_serial(self) -> tuple[int, int] | None:
+        """Bump ``serial`` without touching ``[drawn]``.
+
+        Overtone reloads when the profile file moves; a write that changes
+        nothing else can still be missed if the watcher coalesced it with the
+        runtime's own write.  One extra serial is the cheapest way to ask the
+        running host to read the library again.
+        """
+        try:
+            doc = self.read_profile()
+        except AppError:
+            return None
+        text = with_serial(doc.text, doc.serial + 1)
+        try:
+            self._backup_profile(doc.text)
+        except OSError:
+            pass
+        for delay in (0.0, 0.1, 0.3):
+            if delay:
+                time.sleep(delay)
+            try:
+                _atomic_write(self.profile, text)
+                return doc.serial, doc.serial + 1
+            except OSError:
+                continue
+        return None
+
     def _commit(
         self, transform
     ) -> tuple[bool, int, int, list[str], list[str], list[str]]:
@@ -1094,7 +1148,7 @@ class OvertoneModLibrary:
         by_relative: dict[str, str] = {}
         current_ids: set[str] = set()
         for mod in self.scan([]):
-            if not (mod.converted and mod.mod_id):
+            if not (mod.readable and mod.mod_id):
                 continue
             current_ids.add(mod.mod_id)
             relative = mod.relative.replace("\\", "/")
@@ -1179,8 +1233,12 @@ class OvertoneModLibrary:
         report.disabled = sum(1 for mod in mods if not mod.enabled)
         report.converted = sum(1 for mod in mods if mod.converted)
         report.unconverted = [mod.name for mod in mods if not mod.converted]
+        # A description the deployed runtime refuses (43 from 26.1114, 66 from
+        # 26.1201) must not enter ``[drawn]``: the profile would name an id the
+        # runtime cannot load, and the whole library can drop to "0 mods drawn".
+        report.unreadable = [mod.name for mod in mods if mod.converted and not mod.readable]
 
-        by_id = {mod.mod_id: mod for mod in mods if mod.converted and mod.mod_id}
+        by_id = {mod.mod_id: mod for mod in mods if mod.readable and mod.mod_id}
         final_state: list[set[str]] = []
 
         def transform(entries: list[ProfileEntry]):
@@ -1225,7 +1283,7 @@ class OvertoneModLibrary:
                     refreshed.append(mod.name)
                 kept.append(entry)
             for mod in mods:
-                if not (mod.converted and mod.enabled and mod.mod_id):
+                if not (mod.readable and mod.enabled and mod.mod_id):
                     continue
                 if mod.mod_id in seen:
                     continue
@@ -1253,7 +1311,7 @@ class OvertoneModLibrary:
         report.refreshed = sorted(refreshed)
         report.unmatched = sorted(set(report.unmatched))
         report.active = len(
-            [mod for mod in mods if mod.enabled and mod.converted and mod.mod_id]
+            [mod for mod in mods if mod.enabled and mod.readable and mod.mod_id]
         )
         # Report the state the profile is in *after* the write, so a
         # successful sync does not claim the mods it just fixed are still
@@ -1266,7 +1324,7 @@ class OvertoneModLibrary:
         report.inconsistent = sorted(
             mod.name
             for mod in mods
-            if mod.converted
+            if mod.readable
             and (
                 (mod.enabled and mod.mod_id not in final_ids)
                 or (not mod.enabled and mod.mod_id in final_ids)

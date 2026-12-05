@@ -79,7 +79,7 @@ class ShadowIntakeTests(unittest.TestCase):
             def fake(work: Path, env: dict[str, str], timeout: float):
                 stage = work / "Mods" / mod.name
                 (stage / "overtone.mod.toml").write_text(
-                    'format = 43\nid = "abc"\nname = "NewMod"\nobject = "x"\n',
+                    'format = 63\nid = "abc"\nname = "NewMod"\nobject = "x"\n',
                     encoding="utf-8",
                 )
                 meta = stage / ".overtone"
@@ -202,6 +202,56 @@ class ShadowIntakeTests(unittest.TestCase):
             self.assertEqual(report.error, "")
             self.assertTrue((nested / "overtone.mod.toml").is_file())
             self.assertFalse((installer / "overtone.mod.toml").exists())
+
+    def test_zero_drops_is_explained(self) -> None:
+        """A folder Timbre never accepted as a Mod must not look like a timeout."""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            mod = make_mod(base)
+            real = make_appdata(base)
+
+            def fake(work: Path, env: dict[str, str], timeout: float):
+                log = Path(env["LOCALAPPDATA"]) / "Overtone" / "timbre.log"
+                log.parent.mkdir(parents=True, exist_ok=True)
+                log.write_text(
+                    "intake  took 0 drops in: 0 described | ms=1\n",
+                    encoding="utf-8",
+                )
+                return True, log.read_text(encoding="utf-8")
+
+            report = self._run(mod, base, real, fake)
+
+            self.assertEqual(report.drops, 0)
+            self.assertEqual(report.described, [])
+            self.assertIn("0 drops", report.error)
+            self.assertFalse((mod / "overtone.mod.toml").exists())
+
+    def test_unreadable_description_is_not_copied(self) -> None:
+        """Timbre from another generation must not poison the live Mod."""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            mod = make_mod(base)
+            real = make_appdata(base)
+
+            def fake(work: Path, env: dict[str, str], timeout: float):
+                stage = work / "Mods" / mod.name
+                (stage / "overtone.mod.toml").write_text(
+                    'format = 66\nid = "new"\n', encoding="utf-8"
+                )
+                log = Path(env["LOCALAPPDATA"]) / "Overtone" / "timbre.log"
+                log.parent.mkdir(parents=True, exist_ok=True)
+                log.write_text(
+                    "intake  took 1 drops in: 1 described | ms=1\n",
+                    encoding="utf-8",
+                )
+                return True, log.read_text(encoding="utf-8")
+
+            report = self._run(mod, base, real, fake)
+
+            self.assertEqual(report.described, [])
+            self.assertEqual(report.written_format, 66)
+            self.assertIn("format 66", report.error)
+            self.assertFalse((mod / "overtone.mod.toml").exists())
 
     def test_failure_leaves_the_live_mod_untouched(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

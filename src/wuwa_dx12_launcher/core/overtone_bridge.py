@@ -44,7 +44,7 @@ from .overtone_import import (
 from .overtone_mods import (
     MOD_TOML,
     OvertoneModLibrary,
-    description_is_too_new,
+    description_is_current,
     iter_mod_roots,
     set_official_mode,
 )
@@ -85,6 +85,9 @@ class ChangeReport:
     profile_written: bool = False
     serial_before: int = 0
     serial_after: int = 0
+    drops: int | None = None
+    written_format: int | None = None
+    runtime_reload: str = ""
     elapsed_ms: int = 0
 
     def summary(self) -> str:
@@ -100,10 +103,16 @@ class ChangeReport:
             text += f"，导入 {len(self.described)} 个"
         if self.queued:
             text += f"，排队导入 {len(self.queued)} 个"
+        if self.drops is not None:
+            text += f"，drops={self.drops}"
+        if self.written_format is not None:
+            text += f"，描述格式={self.written_format}"
         if self.intake_error:
             text += f"，导入失败：{self.intake_error}"
         if self.profile_written:
             text += f"，profile {self.serial_before}->{self.serial_after}"
+        if self.runtime_reload:
+            text += f"，运行时={self.runtime_reload}"
         return f"热更新 {text}（{self.elapsed_ms} ms）"
 
     def to_dict(self) -> dict[str, object]:
@@ -116,6 +125,9 @@ class ChangeReport:
             "profile_written": self.profile_written,
             "serial_before": self.serial_before,
             "serial_after": self.serial_after,
+            "drops": self.drops,
+            "written_format": self.written_format,
+            "runtime_reload": self.runtime_reload,
             "elapsed_ms": self.elapsed_ms,
         }
 
@@ -169,7 +181,10 @@ def snapshot(library: OvertoneModLibrary) -> dict[str, SnapshotItem] | None:
             key,
             str(path),
             path.name,
-            (path / MOD_TOML).is_file() and not description_is_too_new(path),
+            # "has a description the deployed runtime can read", not merely a
+            # file: a 43 from 26.1114 or a 66 from 26.1201 is refused by the
+            # pinned host and must go through Timbre again.
+            description_is_current(path),
             mtime,
             meta_mtime,
         )
@@ -209,7 +224,10 @@ def vault_pass(cache_root: Path, library: OvertoneModLibrary) -> int:
             continue
         relatives.append(relative)
         try:
-            if (path / MOD_TOML).is_file() and not description_is_too_new(path):
+            # Keep whatever description is on disk: JASM can wipe it while
+            # re-extracting, and a restored 43/66 is still better than none
+            # (the intake then rewrites or quarantines it).
+            if (path / MOD_TOML).is_file():
                 save_description(cache_root, path, relative)
             elif not (path / MOD_TOML).is_file() and restore_description(
                 cache_root, path, relative
@@ -256,9 +274,9 @@ def _pending_from_snapshot(
         path = Path(item[1])
         # The vault pass above may have just restored the description; the
         # snapshot was taken before it ran, so trust the filesystem.  A
-        # description a newer build wrote (format 66) is unreadable for this
-        # runtime and counts as missing: Timbre must rewrite it at 63.
-        if (path / MOD_TOML).is_file() and not description_is_too_new(path):
+        # description from another Timbre generation (43 or 66) is unreadable
+        # for this runtime and counts as missing: Timbre must rewrite it.
+        if description_is_current(path):
             continue
         try:
             relative = path.relative_to(library.root).as_posix()
@@ -276,16 +294,16 @@ def describe_new_mods(
     options: BridgeOptions,
     game_root: str,
     runner: TimbreGuardRunner | None = None,
-) -> tuple[list[str], str]:
-    """Run Timbre in a shadow library; returns (described, error)."""
+) -> tuple[list[str], str, object | None]:
+    """Run Timbre in a shadow library; returns (described, error, report)."""
     if not mods:
-        return [], ""
+        return [], "", None
     exe = find_timbre(
         str(options.timbre_exe) if options.timbre_exe else None,
         str(options.timbre_dir) if options.timbre_dir else None,
     )
     if exe is None:
-        return [], "找不到 timbre.exe（payload\\timbre 或设置里的路径）"
+        return [], "找不到 timbre.exe（payload\\timbre 或设置里的路径）", None
     appdata = Path(os.environ.get("APPDATA", "")) / "Overtone"
     try:
         from .overtone_shadow import shadow_intake
@@ -301,10 +319,10 @@ def describe_new_mods(
             runner=runner,
         )
     except Exception as exc:  # a failed import must never stop the bridge
-        return [], f"{type(exc).__name__}: {exc}"
+        return [], f"{type(exc).__name__}: {exc}", None
     if report.error:
         _log(f"影子导入失败: {report.error}", "WARNING")
-    return report.described, report.error
+    return report.described, report.error, report
 
 
 class IntakeWorker:
@@ -328,6 +346,7 @@ class IntakeWorker:
         self._thread: threading.Thread | None = None
         self._runner: TimbreGuardRunner | None = None
         self._dirty = False
+        self._outcome: tuple[int | None, int | None, str, list[str]] | None = None
 
     def submit(self, paths: list[Path]) -> None:
         with self._lock:
@@ -349,6 +368,14 @@ class IntakeWorker:
         with self._lock:
             dirty, self._dirty = self._dirty, False
             return dirty
+
+    def consume_outcome(
+        self,
+    ) -> tuple[int | None, int | None, str, list[str]] | None:
+        """The last finished attempt's (drops, format, error, described)."""
+        with self._lock:
+            outcome, self._outcome = self._outcome, None
+            return outcome
 
     def stop(self) -> None:
         self._stop.set()
@@ -378,8 +405,9 @@ class IntakeWorker:
                 continue
             runner = TimbreGuardRunner(exe, game_pid=self.options.game_pid)
             self._runner = runner
+            intake = None
             try:
-                described, error = describe_new_mods(
+                described, error, intake = describe_new_mods(
                     self.library,
                     batch,
                     self.options,
@@ -415,6 +443,12 @@ class IntakeWorker:
             with self._lock:
                 for path in batch:
                     self._queued.discard(str(path).lower())
+                self._outcome = (
+                    getattr(intake, "drops", None),
+                    getattr(intake, "written_format", None),
+                    error,
+                    list(described),
+                )
                 self._dirty = True
 
 
@@ -667,6 +701,7 @@ def run_bridge(options: BridgeOptions) -> int:
                 vault_root,
                 options.game_root,
                 worker=worker,
+                verify_reload=True,
             )
             # Do NOT absorb the post-process snapshot here: the user may have
             # renamed another Mod while this change was being written, and
@@ -681,6 +716,66 @@ def run_bridge(options: BridgeOptions) -> int:
         _log("桥接结束")
 
 
+def _overtone_log_size() -> int:
+    """Where the runtime log ends now, or -1 when it is not there."""
+    try:
+        from .overtone_mode import overtone_log_path
+
+        path = overtone_log_path()
+        if path is None or not path.is_file():
+            return -1
+        return path.stat().st_size
+    except OSError:
+        return -1
+
+
+def _wait_for_load(offset: int, serial: int, timeout: float = 1.2) -> bool:
+    """Wait for the host to log ``event=load serial=N`` after *offset*."""
+    if offset < 0:
+        return False
+    try:
+        from .overtone_mode import overtone_log_path, read_new_log
+    except ImportError:
+        return False
+    path = overtone_log_path()
+    if path is None:
+        return False
+    needle = f"event=load serial={serial}"
+    deadline = time.monotonic() + timeout
+    while True:
+        text, _ = read_new_log(path, offset)
+        if needle in text:
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.1)
+
+
+def _verify_reload(
+    library: OvertoneModLibrary, serial: int, offset: int, timeout: float = 1.2
+) -> str:
+    """Confirm the running host actually read the profile we just wrote.
+
+    ``overtone.log`` is the only observable: the host logs ``event=load
+    serial=N`` when it swaps the library in.  A missing line means the write
+    did not reach the host (coalesced with its own save, profile lock, ...);
+    one extra serial is enough to ask again.
+    """
+    if offset < 0:
+        return "unavailable"
+    if _wait_for_load(offset, serial, timeout):
+        return "seen"
+    touched = library.touch_serial()
+    if touched is not None:
+        _log(
+            f"运行时 {timeout:.1f}s 内没读到 serial={serial}，"
+            f"重写 profile serial={touched[1]}"
+        )
+        if _wait_for_load(offset, touched[1], timeout):
+            return "seen_after_touch"
+    return "not_reloaded"
+
+
 def _process(
     library: OvertoneModLibrary,
     current: dict[str, SnapshotItem] | None,
@@ -691,11 +786,22 @@ def _process(
     game_root: str,
     worker: IntakeWorker | None = None,
     allow_intake: bool = True,
+    verify_reload: bool = False,
 ) -> ChangeReport:
     started = time.monotonic()
     report = ChangeReport()
     if current is None:
         return report
+    if worker is not None:
+        outcome = worker.consume_outcome()
+        if outcome is not None:
+            drops, written_format, error, described = outcome
+            report.drops = drops
+            report.written_format = written_format
+            if error:
+                report.intake_error = error
+            if described:
+                report.described = described
     added, removed, changed = diff(previous, current)
     report.added, report.removed, report.changed = added, removed, changed
     _log(f"检测到变化 +{len(added)} -{len(removed)} ~{len(changed)}")
@@ -728,11 +834,14 @@ def _process(
                 worker.submit(pending)
                 report.queued = [path.name for path in pending]
             else:
-                described, error = describe_new_mods(
+                described, error, intake = describe_new_mods(
                     library, pending, options, game_root
                 )
                 report.described = described
                 report.intake_error = error
+                if intake is not None:
+                    report.drops = getattr(intake, "drops", None)
+                    report.written_format = getattr(intake, "written_format", None)
                 if described:
                     _log("影子导入写回: " + ", ".join(Path(p).name for p in described[:8]))
                 if not error:
@@ -747,11 +856,26 @@ def _process(
                         _log(f"记录导入状态失败: {exc}", "WARNING")
 
     if identity_changed:
+        log_offset = _overtone_log_size() if verify_reload else -1
         try:
             sync = library.sync_from_prefix()
             report.profile_written = sync.written
             report.serial_before = sync.serial_before
             report.serial_after = sync.serial_after
+            unreadable = getattr(sync, "unreadable", [])
+            if unreadable and not report.intake_error:
+                report.intake_error = (
+                    f"{len(unreadable)} 个 Mod 的描述当前运行时读不了："
+                    + ", ".join(unreadable[:4])
+                )
+            if (
+                verify_reload
+                and sync.written
+                and sync.serial_after > sync.serial_before
+            ):
+                report.runtime_reload = _verify_reload(
+                    library, sync.serial_after, log_offset
+                )
         except Exception as exc:
             _log(f"profile 同步失败: {exc}", "WARNING")
             report.intake_error = report.intake_error or str(exc)

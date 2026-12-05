@@ -71,7 +71,7 @@ def add_mod(
     if converted:
         display = name or split_disabled(folder)[0]
         (path / "overtone.mod.toml").write_text(
-            "format = 43\n"
+            "format = 63\n"
             f'id     = "{mod_id}"\n'
             f'name   = "{display}"\n'
             'object = "lily"\n',
@@ -214,6 +214,22 @@ class SyncTests(unittest.TestCase):
             # aaa/bbb have no folder in this library: their entries are dead
             # and are dropped (that is what makes deleting a Mod hot).
             self.assertEqual(profile_ids(profile), [])
+
+    def test_unreadable_description_is_reported_not_added(self) -> None:
+        """A format the runtime refuses must not enter ``[drawn]``."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            profile = write_profile(root)
+            mod = add_mod(root, "character/lily/Newer", "nnn")
+            (mod / "overtone.mod.toml").write_text(
+                'format = 66\nid = "nnn"\n', encoding="utf-8"
+            )
+
+            report = OvertoneModLibrary(root).sync_from_prefix()
+
+            self.assertIn("Newer", report.unreadable)
+            self.assertNotIn("Newer", report.added)
+            self.assertNotIn("nnn", profile_ids(profile))
 
     def test_missing_profile_skips_without_error(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -411,7 +427,7 @@ selected = [
                 calls.append(lib.root)
                 for path in described:
                     (path / "overtone.mod.toml").write_text(
-                        'format = 43\nid = "bbb"\nname = "Beta"\nobject = "lily"\n',
+                        'format = 63\nid = "bbb"\nname = "Beta"\nobject = "lily"\n',
                         encoding="utf-8",
                     )
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from wuwa_dx12_launcher.core.overtone_bridge import (
     BridgeOptions,
@@ -10,6 +11,7 @@ from wuwa_dx12_launcher.core.overtone_bridge import (
     _pending_from_snapshot,
     _process,
     _toolhelp_processes,
+    _verify_reload,
     diff,
     snapshot,
     vault_pass,
@@ -47,7 +49,9 @@ class SnapshotTests(unittest.TestCase):
             current = snapshot(library)
             self.assertIsNotNone(current)
             # The vault pass runs after the snapshot and restores a toml.
-            (mod / "overtone.mod.toml").write_text('id = "aaa"\n', encoding="utf-8")
+            (mod / "overtone.mod.toml").write_text(
+                'format = 63\nid = "aaa"\n', encoding="utf-8"
+            )
             pending = _pending_from_snapshot(library, current, None, None)
             self.assertNotIn(mod, pending)
 
@@ -84,12 +88,24 @@ class SnapshotTests(unittest.TestCase):
                 mod, _pending_from_snapshot(library, second, first, None)
             )
 
+    def test_older_format_description_is_pending(self) -> None:
+        """A 26.1114 description (format 43) is refused by the 26.1130 runtime."""
+        with tempfile.TemporaryDirectory() as tmp:
+            library = make_library(Path(tmp))
+            mod = make_mod(library.root, "character/lily/Gamma")
+            (mod / "overtone.mod.toml").write_text(
+                'format = 43\nid = "aaa"\n', encoding="utf-8"
+            )
+            current = snapshot(library)
+            pending = _pending_from_snapshot(library, current, None, None)
+            self.assertIn(mod, pending)
+
     def test_described_disabled_mod_is_not_pending(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             library = make_library(Path(tmp))
             disabled = make_mod(library.root, "character/lily/DISABLED_Beta")
             (disabled / "overtone.mod.toml").write_text(
-                'id = "aaa"\n', encoding="utf-8"
+                'format = 63\nid = "aaa"\n', encoding="utf-8"
             )
             current = snapshot(library)
             pending = _pending_from_snapshot(library, current, None, None)
@@ -226,6 +242,49 @@ class ProcessTests(unittest.TestCase):
 
             self.assertFalse(report.profile_written)
             self.assertEqual(profile.read_text(encoding="utf-8"), selection)
+
+
+class ReloadVerifyTests(unittest.TestCase):
+    def test_reload_is_seen_from_the_log(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            library = make_library(base)
+            log = base / "overtone.log"
+            log.write_text(
+                "12:00:00 INFO library 15 mods drawn | event=load serial=2\n",
+                encoding="utf-8",
+            )
+            with mock.patch(
+                "wuwa_dx12_launcher.core.overtone_mode.overtone_log_path",
+                return_value=log,
+            ):
+                self.assertEqual(
+                    _verify_reload(library, 2, 0, timeout=0.2), "seen"
+                )
+            self.assertIn("serial  = 1", library.profile.read_text(encoding="utf-8"))
+
+    def test_missing_load_touches_the_profile_once(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            library = make_library(base)
+            log = base / "overtone.log"
+            log.write_text("", encoding="utf-8")
+            with mock.patch(
+                "wuwa_dx12_launcher.core.overtone_mode.overtone_log_path",
+                return_value=log,
+            ):
+                result = _verify_reload(library, 2, 0, timeout=0.15)
+            self.assertEqual(result, "not_reloaded")
+            # The forced touch still asked the runtime to read the library.
+            self.assertIn("serial  = 2", library.profile.read_text(encoding="utf-8"))
+
+    def test_no_log_is_unavailable_and_does_not_touch(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            library = make_library(Path(tmp))
+            self.assertEqual(
+                _verify_reload(library, 2, -1, timeout=0.1), "unavailable"
+            )
+            self.assertIn("serial  = 1", library.profile.read_text(encoding="utf-8"))
 
 
 class OptionsTests(unittest.TestCase):

@@ -463,7 +463,12 @@ class ModsWindow(ctk.CTkToplevel):
 def mod_state(mod: dict[str, object]) -> tuple[str, object]:
     enabled = bool(mod.get("enabled"))
     converted = bool(mod.get("converted"))
+    readable = mod.get("readable")
     in_profile = bool(mod.get("in_profile"))
+    if converted and readable is False:
+        # 43 from 26.1114 or 66 from 26.1201: the deployed host refuses it, so
+        # it cannot be drawn even though a description file exists.
+        return ("描述格式不兼容（需 Timbre 重描述）", "#f87171")
     if not converted:
         return ("未入库（需 Timbre 导入）", "#fbbf24")
     if enabled and in_profile:
