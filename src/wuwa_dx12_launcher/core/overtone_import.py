@@ -290,9 +290,9 @@ def mark_intake_result(
 
     ``attempted`` restricts the record to the Mods this run actually handed to
     Timbre.  The shadow import stages only a batch, so every other undescribed
-    Mod in the live library (a ``DISABLED_`` one, a helper folder) was never
-    tried; recording those as tried suppressed the next live import and the
-    "带 DISABLED_ 前缀，请在 Mod 管理里启用" hint.
+    Mod in the live library (one added after the snapshot, a helper folder) was
+    never tried; recording those as tried suppressed the next live import and
+    the "带 DISABLED_ 前缀，请在 Mod 管理里启用" hint.
     """
     if state_path is None:
         return

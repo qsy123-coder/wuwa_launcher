@@ -238,10 +238,9 @@ def _pending_from_snapshot(
     for key, item in current.items():
         if item[3]:
             continue
-        # A JASM-disabled Mod is not drawn; describing it while the game runs
-        # only costs a Timbre run and would never reach the Home panel.
-        if item[2].upper().startswith("DISABLED"):
-            continue
+        # Describe a JASM-disabled Mod too.  It stays out of the profile, so
+        # Overtone does not draw it, but it reaches the library (Home) and
+        # enabling it later is instant instead of needing another Timbre run.
         if previous is not None and previous.get(key) == item:
             continue
         path = Path(item[1])
@@ -386,9 +385,9 @@ class IntakeWorker:
             else:
                 try:
                     # Only the queued batch went through Timbre.  Another
-                    # undescribed Mod (a DISABLED_ one the queue skips, a
-                    # helper folder) was never attempted and must stay
-                    # pending for the next live import.
+                    # undescribed Mod (one that appeared after the snapshot,
+                    # a helper folder that is not a batch entry) was never
+                    # attempted and must stay pending for the next import.
                     mark_intake_result(
                         self.library.root,
                         self.state_path,

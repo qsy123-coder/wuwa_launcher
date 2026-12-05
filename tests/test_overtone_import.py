@@ -175,10 +175,10 @@ class IntakeStateTests(unittest.TestCase):
     def test_shadow_batch_does_not_mark_mods_it_never_staged(self) -> None:
         """The bridge stages one batch; every other Mod must stay pending.
 
-        A DISABLED_ Mod is skipped by the hot queue.  Recording it as
-        "Timbre cannot describe it" (the old whole-library write) made the
-        next game-closed import see nothing pending, so a tester's seven
-        disabled Mods were never described and never reached Home.
+        The old whole-library write recorded a Mod the shadow run never saw
+        as "Timbre cannot describe it".  The next game-closed import then saw
+        nothing pending, so those Mods were never described and never reached
+        Home.
         """
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "Mods"

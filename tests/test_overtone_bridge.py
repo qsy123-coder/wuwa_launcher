@@ -50,6 +50,26 @@ class SnapshotTests(unittest.TestCase):
             pending = _pending_from_snapshot(library, current, None, None)
             self.assertNotIn(mod, pending)
 
+    def test_pending_includes_a_disabled_mod(self) -> None:
+        """A DISABLED_ Mod is still described; only the profile skips it."""
+        with tempfile.TemporaryDirectory() as tmp:
+            library = make_library(Path(tmp))
+            disabled = make_mod(library.root, "character/lily/DISABLED_Beta")
+            current = snapshot(library)
+            pending = _pending_from_snapshot(library, current, None, None)
+            self.assertIn(disabled, pending)
+
+    def test_described_disabled_mod_is_not_pending(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            library = make_library(Path(tmp))
+            disabled = make_mod(library.root, "character/lily/DISABLED_Beta")
+            (disabled / "overtone.mod.toml").write_text(
+                'id = "aaa"\n', encoding="utf-8"
+            )
+            current = snapshot(library)
+            pending = _pending_from_snapshot(library, current, None, None)
+            self.assertNotIn(disabled, pending)
+
     def test_snapshot_diff_new_removed_changed(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             library = make_library(Path(tmp))
