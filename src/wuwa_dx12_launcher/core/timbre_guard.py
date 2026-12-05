@@ -536,10 +536,16 @@ class TimbreGuardRunner:
         extra_stubs: dict[tuple[str, str], int] | None = None,
         visible: bool = False,
         game_pid: int = 0,
+        hide_game: bool = True,
     ) -> None:
         self.exe = Path(exe)
         self.game_pid = int(game_pid or 0)
         self.hide_windows = hide_windows
+        # Hiding the game with SW_HIDE is the old workaround for WebView2's
+        # occlusion.  It makes the taskbar icon vanish and reappear; the
+        # medium-integrity worker no longer needs it, so the bridge starts
+        # with it off and flips it on only if a describe really fails.
+        self.hide_game = bool(hide_game)
         # Experimental: show the Tauri window (WebView2 may not initialise its
         # frontend while it is created hidden under a running game).
         self.visible = visible
@@ -905,7 +911,7 @@ class TimbreGuardRunner:
         hwnd = None
         hidden = False
         stop_min = threading.Event()
-        if self.game_pid:
+        if self.game_pid and self.hide_game:
             hwnd = hide_game_window(self.game_pid)
             hidden = hwnd is not None and not window_visible(hwnd)
             if hidden:
@@ -1094,12 +1100,12 @@ class TimbreGuardRunner:
                     pass
             if window_guard is not None:
                 window_guard.stop()
-            if self.game_pid:
+            if self.game_pid and self.hide_game:
                 if hidden:
                     show_game_window(hwnd)
                 else:
                     restore_game_window(find_game_window(self.game_pid) or hwnd)
-            else:
+            elif not self.game_pid:
                 restore_game_window(hwnd)
 
     def _run_delegated(self, work, env, timeout, report):
@@ -1117,7 +1123,7 @@ class TimbreGuardRunner:
         hwnd = None
         hidden = False
         stop_hide = threading.Event()
-        if self.game_pid:
+        if self.game_pid and self.hide_game:
             hwnd = hide_game_window(self.game_pid)
             hidden = hwnd is not None and not window_visible(hwnd)
             startup_log.log(
@@ -1261,7 +1267,7 @@ class TimbreGuardRunner:
                     path.unlink()
                 except OSError:
                     pass
-            if self.game_pid:
+            if self.game_pid and self.hide_game:
                 if hidden:
                     show_game_window(hwnd)
                 else:

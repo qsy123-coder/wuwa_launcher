@@ -308,16 +308,36 @@ def describe_new_mods(
     try:
         from .overtone_shadow import shadow_intake
 
-        report = shadow_intake(
-            None,
-            mods,
-            exe,
-            _stage_root(library),
-            Path(game_root) if game_root else library.root,
-            overtone_appdata=appdata if appdata.is_dir() else None,
-            timeout=options.intake_timeout,
-            runner=runner,
-        )
+        def _attempt():
+            return shadow_intake(
+                None,
+                mods,
+                exe,
+                _stage_root(library),
+                Path(game_root) if game_root else library.root,
+                overtone_appdata=appdata if appdata.is_dir() else None,
+                timeout=options.intake_timeout,
+                runner=runner,
+            )
+
+        report = _attempt()
+        # Hiding the game window is the old WebView2-occlusion workaround and
+        # it makes the taskbar icon disappear for the length of the import.
+        # The medium-integrity worker no longer needs it, so only fall back to
+        # it when the first attempt really failed to describe anything (a
+        # structural "0 drops" or a busy Timbre is not helped by hiding).
+        if (
+            runner is not None
+            and getattr(runner, "game_pid", 0)
+            and not getattr(runner, "hide_game", True)
+            and not report.described
+            and report.drops != 0
+            and not getattr(report, "written_format", None)
+            and "Timbre 正在运行" not in report.error
+        ):
+            _log("首次热导入没有描述出 Mod，隐藏游戏窗口重试一次")
+            runner.hide_game = True
+            report = _attempt()
     except Exception as exc:  # a failed import must never stop the bridge
         return [], f"{type(exc).__name__}: {exc}", None
     if report.error:
@@ -403,7 +423,9 @@ class IntakeWorker:
             if exe is None:
                 _log("后台导入跳过：找不到 timbre.exe", "WARNING")
                 continue
-            runner = TimbreGuardRunner(exe, game_pid=self.options.game_pid)
+            runner = TimbreGuardRunner(
+                exe, game_pid=self.options.game_pid, hide_game=False
+            )
             self._runner = runner
             intake = None
             try:

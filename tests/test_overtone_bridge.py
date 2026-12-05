@@ -3,6 +3,7 @@ from __future__ import annotations
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from wuwa_dx12_launcher.core.overtone_bridge import (
@@ -12,6 +13,7 @@ from wuwa_dx12_launcher.core.overtone_bridge import (
     _process,
     _toolhelp_processes,
     _verify_reload,
+    describe_new_mods,
     diff,
     snapshot,
     vault_pass,
@@ -242,6 +244,73 @@ class ProcessTests(unittest.TestCase):
 
             self.assertFalse(report.profile_written)
             self.assertEqual(profile.read_text(encoding="utf-8"), selection)
+
+
+class DescribeRetryTests(unittest.TestCase):
+    def _library(self, base: Path):
+        library = make_library(base)
+        mod = make_mod(library.root, "character/lily/Alpha")
+        return library, mod
+
+    def test_retries_with_hidden_game_after_a_failed_describe(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            library, mod = self._library(base)
+            runner = mock.Mock()
+            runner.game_pid = 123
+            runner.hide_game = False
+            reports = [
+                SimpleNamespace(described=[], error="DevTools 页面未就绪", drops=None),
+                SimpleNamespace(described=[str(mod)], error="", drops=1),
+            ]
+            with mock.patch(
+                "wuwa_dx12_launcher.core.overtone_bridge.find_timbre",
+                return_value=base / "timbre.exe",
+            ), mock.patch(
+                "wuwa_dx12_launcher.core.overtone_shadow.shadow_intake",
+                side_effect=reports,
+            ) as intake:
+                described, error, report = describe_new_mods(
+                    library,
+                    [mod],
+                    BridgeOptions(library=library.root),
+                    str(base / "game"),
+                    runner=runner,
+                )
+            self.assertEqual(intake.call_count, 2)
+            self.assertTrue(runner.hide_game)
+            self.assertEqual(described, [str(mod)])
+            self.assertEqual(error, "")
+
+    def test_zero_drops_does_not_hide_the_game(self) -> None:
+        """A Mod with no root ini is structural; hiding cannot help it."""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            library, mod = self._library(base)
+            runner = mock.Mock()
+            runner.game_pid = 123
+            runner.hide_game = False
+            report = SimpleNamespace(
+                described=[], error="Timbre 没有把 Mod 当作新入库项", drops=0
+            )
+            with mock.patch(
+                "wuwa_dx12_launcher.core.overtone_bridge.find_timbre",
+                return_value=base / "timbre.exe",
+            ), mock.patch(
+                "wuwa_dx12_launcher.core.overtone_shadow.shadow_intake",
+                return_value=report,
+            ) as intake:
+                described, error, _ = describe_new_mods(
+                    library,
+                    [mod],
+                    BridgeOptions(library=library.root),
+                    str(base / "game"),
+                    runner=runner,
+                )
+            self.assertEqual(intake.call_count, 1)
+            self.assertFalse(runner.hide_game)
+            self.assertEqual(described, [])
+            self.assertIn("新入库项", error)
 
 
 class ReloadVerifyTests(unittest.TestCase):
