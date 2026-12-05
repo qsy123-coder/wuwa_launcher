@@ -602,6 +602,17 @@ def _run_intake_locked(
         )
         return report
 
+    offset = _log_size(log)
+    if running and restart:
+        # Stop the old Timbre before touching the library: a running instance
+        # may hold a description open, and a failed rename would leave a
+        # format-66 file that blocks this pass.
+        _stop_timbre()
+        report.restarted = True
+        # Timbre is a single-instance app; give the old process a moment to
+        # release its mutex or the new one exits before logging anything.
+        time.sleep(0.5)
+
     # A self-updated Timbre/Overtone (26.1201) rewrites the library to
     # ``format = 66`` / ``derive = 374``.  This build (63/361) then refuses the
     # whole library ("this build leaves the library alone: a newer build wrote
@@ -628,13 +639,6 @@ def _run_intake_locked(
     ]
     report.before_converted = len(_converted(library))
 
-    offset = _log_size(log)
-    if running and restart:
-        _stop_timbre()
-        report.restarted = True
-        # Timbre is a single-instance app; give the old process a moment to
-        # release its mutex or the new one exits before logging anything.
-        time.sleep(0.5)
     try:
         process = _start_timbre(exe)
     except OSError as exc:
