@@ -342,6 +342,47 @@ class AutoIntakeTests(unittest.TestCase):
             self.assertEqual(run.call_count, 1)
             self.assertEqual(run.call_args.kwargs["bundled"], bundle)
 
+    def test_disabled_mod_import_hints_to_enable_it(self) -> None:
+        from wuwa_dx12_launcher.core.overtone_import import IntakeReport
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            library = base / "Mods"
+            mod = library / "character" / "lily" / "DISABLED_Beta"
+            mod.mkdir(parents=True)
+            (mod / ".JASM_ModConfig.json").write_text("{}", encoding="utf-8")
+            bundle = base / "timbre"
+            bundle.mkdir()
+            (bundle / "timbre.exe").write_bytes(b"MZ")
+            launcher = OvertoneLauncher(
+                AppConfig(),
+                None,
+                timbre_dir=bundle,
+                intake_state=base / "intake.json",
+            )
+
+            def fake_run_intake(*args, **kwargs):
+                # Timbre describes the folder but the prefix stays, so the
+                # profile keeps it disabled and Overtone never draws it.
+                (mod / "overtone.mod.toml").write_text(
+                    'format = 63\nid = "x"\n', encoding="utf-8"
+                )
+                return IntakeReport(before_converted=0, after_converted=1)
+
+            statuses: list[str] = []
+            with mock.patch(
+                "wuwa_dx12_launcher.core.overtone_import.run_intake",
+                side_effect=fake_run_intake,
+            ):
+                info = launcher._auto_intake(
+                    {"library": str(library)}, statuses.append
+                )
+            self.assertIsNotNone(info)
+            self.assertTrue(
+                any("DISABLED_" in text and "启用" in text for text in statuses),
+                statuses,
+            )
+
 
 class EnsureOvertoneLibraryTests(unittest.TestCase):
     def _mod(self, mods: Path, name: str, described: bool) -> None:

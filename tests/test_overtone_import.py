@@ -172,6 +172,51 @@ class FindTimbreTests(unittest.TestCase):
 
 
 class IntakeStateTests(unittest.TestCase):
+    def test_shadow_batch_does_not_mark_mods_it_never_staged(self) -> None:
+        """The bridge stages one batch; every other Mod must stay pending.
+
+        A DISABLED_ Mod is skipped by the hot queue.  Recording it as
+        "Timbre cannot describe it" (the old whole-library write) made the
+        next game-closed import see nothing pending, so a tester's seven
+        disabled Mods were never described and never reached Home.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "Mods"
+            root.mkdir()
+            alpha = add_mod(root, "character/lily/Alpha", converted=False)
+            disabled = add_mod(
+                root, "character/lily/DISABLED_Beta", converted=False
+            )
+            state = Path(tmp) / "overtone-intake.json"
+            # Only Alpha went through the shadow Timbre; neither got a toml.
+            mark_intake_result(root, state, [alpha, disabled], attempted=[alpha])
+            self.assertEqual(
+                [path.name for path in pending_undescribed(root, state)],
+                ["DISABLED_Beta"],
+            )
+
+    def test_batch_mark_keeps_earlier_verdicts_for_other_mods(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "Mods"
+            root.mkdir()
+            alpha = add_mod(root, "character/lily/Alpha", converted=False)
+            helper = add_mod(root, "character/others/FX", converted=False)
+            state = Path(tmp) / "overtone-intake.json"
+            mark_intake_result(root, state, [alpha, helper])
+            self.assertEqual(pending_undescribed(root, state), [])
+            # A later shadow batch touches Alpha only; the helper's verdict
+            # (Timbre cannot describe it) must survive the rewrite.
+            mark_intake_result(root, state, [alpha, helper], attempted=[alpha])
+            self.assertEqual(pending_undescribed(root, state), [])
+            # A new revision of the helper is pending again.
+            (helper / ".JASM_ModConfig.json").write_text(
+                '{"x": 1}', encoding="utf-8"
+            )
+            self.assertEqual(
+                [path.name for path in pending_undescribed(root, state)],
+                ["FX"],
+            )
+
     def test_helper_mod_is_not_retried_until_it_changes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "Mods"

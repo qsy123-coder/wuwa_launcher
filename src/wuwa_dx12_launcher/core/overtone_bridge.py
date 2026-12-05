@@ -385,10 +385,15 @@ class IntakeWorker:
                 _log(f"后台导入失败: {error}", "WARNING")
             else:
                 try:
+                    # Only the queued batch went through Timbre.  Another
+                    # undescribed Mod (a DISABLED_ one the queue skips, a
+                    # helper folder) was never attempted and must stay
+                    # pending for the next live import.
                     mark_intake_result(
                         self.library.root,
                         self.state_path,
                         undescribed_mods(self.library.root),
+                        attempted=batch,
                     )
                 except Exception as exc:
                     _log(f"记录导入状态失败: {exc}", "WARNING")

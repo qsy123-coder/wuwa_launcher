@@ -281,16 +281,43 @@ def pending_undescribed(root: Path | str, state_path: Path | None) -> list[Path]
 
 
 def mark_intake_result(
-    root: Path | str, state_path: Path | None, after: list[Path]
+    root: Path | str,
+    state_path: Path | None,
+    after: list[Path],
+    attempted: list[Path] | None = None,
 ) -> None:
-    """Remember the folders Timbre still cannot describe, at this revision."""
+    """Remember the folders Timbre still cannot describe, at this revision.
+
+    ``attempted`` restricts the record to the Mods this run actually handed to
+    Timbre.  The shadow import stages only a batch, so every other undescribed
+    Mod in the live library (a ``DISABLED_`` one, a helper folder) was never
+    tried; recording those as tried suppressed the next live import and the
+    "带 DISABLED_ 前缀，请在 Mod 管理里启用" hint.
+    """
     if state_path is None:
         return
     root_path = Path(root)
-    save_intake_state(
-        state_path,
-        {_state_key(root_path, path): mod_fingerprint(path) for path in after},
-    )
+    after_keys = {_state_key(root_path, path) for path in after}
+    if attempted is None:
+        tried = {
+            _state_key(root_path, path): mod_fingerprint(path) for path in after
+        }
+    else:
+        # Keep earlier verdicts for Mods this run did not touch (still
+        # undescribed, so still present in ``after``); refresh only the ones
+        # that went through Timbre.  Dropping the rest also prunes deleted and
+        # renamed Mods.
+        tried = {
+            key: value
+            for key, value in load_intake_state(state_path).items()
+            if key in after_keys
+        }
+        attempted_keys = {_state_key(root_path, path) for path in attempted}
+        for path in after:
+            key = _state_key(root_path, path)
+            if key in attempted_keys:
+                tried[key] = mod_fingerprint(path)
+    save_intake_state(state_path, tried)
 
 
 # --------------------------------------------------------------------------- report
@@ -516,9 +543,9 @@ def _run_intake_locked(
     report.timbre = str(exe)
     log = timbre_log_path()
     report.log = str(log) if log else ""
+    before = undescribed_mods(library.root)
     report.before_undescribed = [
-        str(path.relative_to(library.root))
-        for path in undescribed_mods(library.root)
+        str(path.relative_to(library.root)) for path in before
     ]
     report.before_converted = len(_converted(library))
 
@@ -600,6 +627,7 @@ def _run_intake_locked(
             library.root,
             Path(state_path) if state_path else None,
             after,
+            attempted=before,
         )
     if close_after and report.started:
         # The automatic path must not leave a Timbre window on the user's

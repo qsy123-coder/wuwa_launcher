@@ -743,6 +743,7 @@ class OvertoneLauncher:
                 run_intake,
                 timbre_running,
             )
+            from .overtone_mods import MOD_TOML
 
             pending = pending_undescribed(Path(library), self.intake_state)
             startup_log.log(
@@ -785,6 +786,25 @@ class OvertoneLauncher:
             )
             if on_status:
                 on_status(report.summary())
+            disabled = [
+                path.name
+                for path in pending
+                if path.name.upper().startswith("DISABLED")
+                and (path / MOD_TOML).is_file()
+            ]
+            if disabled:
+                # Imported, but the folder prefix keeps it out of the profile,
+                # so Overtone will not draw it until the user enables it.
+                startup_log.log(
+                    "overtone: 新 Mod 已入库但文件夹带 DISABLED_ 前缀，"
+                    "Overtone 不会画；在「Mod 管理」里启用: "
+                    + ", ".join(disabled[:8])
+                )
+                if on_status:
+                    on_status(
+                        f"{len(disabled)} 个新 Mod 已导入，但文件夹仍是 DISABLED_ "
+                        "前缀：在「Mod 管理」里启用后 Overtone 才会绘制"
+                    )
             return report.to_dict()
         except Exception as exc:  # a failed import must not block the launch
             startup_log.log(f"overtone: 自动 Timbre 导入失败: {exc}", "WARNING")
