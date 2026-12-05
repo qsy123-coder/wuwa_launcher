@@ -411,6 +411,34 @@ class BootstrapTests(unittest.TestCase):
                 (portable.data / "config.json").is_file()
             )
 
+    def test_bootstrap_captures_the_first_run_snapshot(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            game_root = make_game(base)
+            make_payload(base)
+            portable = PortablePaths.create(base)
+            portable.ensure()
+            service = BootstrapService(
+                portable, AppConfig(game_root=str(game_root), portable=True)
+            )
+            with patch.object(
+                BootstrapService, "find_existing_xxmi", return_value=None
+            ), patch.object(
+                bootstrap_module, "logical_drives", return_value=[]
+            ), patch.dict(
+                os.environ, {"APPDATA": str(base / "appdata")}
+            ), patch(
+                "wuwa_dx12_launcher.core.mode_assets.get_file_version_info",
+                return_value={"ProductName": "ReShade", "FileVersion": "6.8.0.3"},
+            ):
+                service.run()
+
+            from wuwa_dx12_launcher.core.rollback import snapshot_status
+
+            status = snapshot_status(portable.data)
+            self.assertTrue(status["captured"])
+            self.assertGreater(int(status["entries"]), 0)
+
     def test_reused_managed_xxmi_does_not_copy_mods(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             base = Path(temp)

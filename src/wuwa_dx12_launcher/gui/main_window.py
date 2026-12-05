@@ -278,14 +278,15 @@ class MainWindow(ctk.CTk):
             ("本地 zip 部署", self.on_deploy_local),
             ("打开日志", self.on_logs),
             ("备份 / 恢复", self.on_backup),
-            ("恢复 DX11 基线", self.on_restore_baseline),
+            ("恢复基线", self.on_restore_baseline),
+            ("一键回退", self.on_rollback),
             ("设置", self.open_settings),
         ]
         if self._overtone_only:
             quick = [
                 item
                 for item in quick
-                if item[0] not in {"本地 zip 部署", "恢复 DX11 基线"}
+                if item[0] not in {"本地 zip 部署", "恢复基线"}
             ]
         for index, (text, command) in enumerate(quick):
             actions.grid_columnconfigure(index, weight=1)
@@ -775,6 +776,62 @@ class MainWindow(ctk.CTk):
         if "dx11" in self.mode_radios:
             self._select_mode("dx11")
         show_info(self, "已恢复 DX11 基线，可直接用 XXMI 正常启动。")
+        self.refresh()
+
+    def on_rollback(self) -> None:
+        from tkinter import messagebox
+
+        from ..core.rollback import snapshot_status
+
+        status = snapshot_status(self.app.paths.base)
+        if not status.get("captured"):
+            show_info(
+                self,
+                "还没有首次打开启动器的快照。\n\n"
+                "先用这一版启动器正常启动一次游戏，启动器会自动记录游戏、XXMI "
+                "和 %APPDATA%\\Overtone\\settings.ini 的初始状态；之后就能一键回退。",
+            )
+            return
+        text = (
+            "把游戏和 XXMI 还原到第一次打开启动器之前的状态：\n\n"
+            "· Win64 里的注入器 / ReShade / Overtone / WWMI-DX12 文件\n"
+            "· Engine.ini / UserEngine.ini\n"
+            "· XXMI 配置、d3dx.ini、运行时文件、ReShade/DLSS5 运行库\n"
+            "· %APPDATA%\\Overtone\\settings.ini\n\n"
+            "第一次打开时没有、之后新增的文件会被删除；当前状态会先备份到 "
+            "data\\backups\\before-rollback-*。\n"
+            "游戏、XXMI 和 Timbre 会自动结束。\n\n继续吗？"
+        )
+        if not messagebox.askyesno("一键回退", text, parent=self):
+            return
+        self._set_busy(True, "正在回退到首次打开启动器前的状态 ...")
+        self._run_async(
+            lambda: self.app.rollback_first_run(on_status=self._thread_status),
+            self._on_rollback_done,
+            self._handle_error,
+        )
+
+    def _on_rollback_done(self, result: dict) -> None:
+        self._set_busy(False)
+        backup = str(result.get("backup") or "")
+        failed = list(result.get("failed") or [])
+        if failed:
+            show_warning(
+                self,
+                "回退完成，但有文件未能还原：\n"
+                + "\n".join(str(item) for item in failed[:8])
+                + (f"\n\n回退前状态备份：{backup}" if backup else ""),
+            )
+        else:
+            show_info(
+                self,
+                "已回到第一次打开启动器前的状态。\n\n"
+                f"回退前状态备份：{backup}\n\n"
+                "如果之后还要用启动器启动，它会重新准备并写入注入文件。",
+            )
+        self.status_label.configure(
+            text="已回退到首次打开启动器前的状态" + (f"（备份：{backup}）" if backup else "")
+        )
         self.refresh()
 
     def on_dx11(self) -> None:

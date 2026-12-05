@@ -43,6 +43,7 @@ class ErrorCode:
     OVERTONE_MOD_PROFILE = "E046"
     OVERTONE_MOD_NOT_FOUND = "E047"
     OVERTONE_MOD_RENAME = "E048"
+    ROLLBACK_FAILED = "E049"
 
 
 @dataclass

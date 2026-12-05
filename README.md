@@ -44,6 +44,7 @@ dist\WuWaLauncher-portable-0.2.14-20261125.zip   # 解压即用（约 780 MB，�
 - 不完整的已有 XXMI（缺 `WWMI\reshade\d3d12.dll` 或 `Core\WWMI`）在自动扫描时会被跳过，先用内置 XXMI 兜底，并提示到「高级设置」选择该 WWMI 目录；选中后只补齐缺失的运行时文件，Mod 原地使用。
 - 切回 DX11 时自动清理游戏目录里残留的 DX12 ReShade `dxgi.dll`，避免 `E032` 注入冲突。
 - `data\` 保存配置/备份/日志，可整体备份；删除后重新准备。
+- **一键回退**（简洁/高级界面或 `--rollback`）：把游戏与 XXMI 还原到第一次打开启动器之前的文件状态。第一次准备时自动快照到 `data\rollback\first-run`，回退前把当前状态备份到 `data\backups\before-rollback-*`；Mod 内容与游戏存档不动。
 - 诊断包不包含 `private_key.der`；导出后自动打开 zip 所在文件夹。
 
 构建：

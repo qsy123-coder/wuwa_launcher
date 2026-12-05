@@ -146,12 +146,13 @@ class SimpleWindow(ctk.CTk):
 
         footer = ctk.CTkFrame(self, fg_color="transparent")
         footer.grid(row=base_row + 3, column=0, padx=24, pady=(2, 12), sticky="ew")
-        for index in range(4):
+        for index in range(5):
             footer.grid_columnconfigure(index, weight=1)
         for index, (text, command) in enumerate(
             [
                 ("Mod 管理", self.open_mods_manager),
                 ("一键修复", self.repair),
+                ("一键回退", self.rollback),
                 ("高级设置", self.open_settings),
                 ("导出诊断", self.export_diagnostics),
             ]
@@ -550,6 +551,60 @@ class SimpleWindow(ctk.CTk):
             else None,
             self._prepared,
             self._prepare_failed,
+        )
+
+    def rollback(self) -> None:
+        """Restore the game/XXMI to the state before the launcher first ran."""
+        if self._busy:
+            return
+        from ..core.rollback import snapshot_status
+
+        status = snapshot_status(self.app.paths.base)
+        if not status.get("captured"):
+            show_info(
+                self,
+                "还没有首次打开启动器的快照。\n\n"
+                "先用这一版启动器正常启动一次游戏，快照会自动建立；之后就能一键回退。",
+            )
+            return
+        if not messagebox.askyesno(
+            "一键回退",
+            "把游戏和 XXMI 还原到第一次打开启动器之前的状态？\n\n"
+            "第一次打开时没有、之后新增的注入器 / ReShade / Overtone / "
+            "WWMI-DX12 文件会被删除；当前状态会先备份到 data\\backups\\"
+            "before-rollback-*。游戏、XXMI 和 Timbre 会自动结束。\n\n"
+            "如果之后还要用启动器启动，它会重新准备并写入注入文件。",
+            parent=self,
+        ):
+            return
+        self._set_busy(True, "正在回退到首次打开启动器前的状态 ...")
+        self._thread(
+            lambda: self.app.rollback_first_run(self._thread_status),
+            self._rollback_done,
+            self._prepare_failed,
+        )
+
+    def _rollback_done(self, result: dict) -> None:
+        self._set_busy(False)
+        backup = str(result.get("backup") or "-")
+        failed = list(result.get("failed") or [])
+        if failed:
+            self.status.configure(
+                text=(
+                    f"回退完成，但有 {len(failed)} 项失败："
+                    + "、".join(str(item) for item in failed[:3])
+                    + f"；回退前状态备份：{backup}"
+                )
+            )
+        else:
+            self.status.configure(
+                text=f"已回到第一次打开启动器前的状态；回退前状态备份：{backup}"
+            )
+        show_info(
+            self,
+            ("回退完成，但有文件未能还原，详见 data\\logs。\n\n" if failed else
+             "已回到第一次打开启动器前的状态。\n\n")
+            + f"回退前状态备份：{backup}",
         )
 
     def open_settings(self) -> None:

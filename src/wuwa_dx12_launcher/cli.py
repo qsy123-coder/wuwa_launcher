@@ -131,6 +131,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--no-admin", action="store_true", help="标准用户模式（不要求管理员）")
     parser.add_argument("--status", action="store_true", help="输出双模式状态")
     parser.add_argument("--restore-baseline", action="store_true", help="恢复当前可用的 DX11 基线")
+    parser.add_argument(
+        "--rollback",
+        action="store_true",
+        help="一键回退到第一次打开启动器前的文件状态",
+    )
     # Hidden bridge entry: spawned by OvertoneLauncher, never shown in help.
     parser.add_argument("--overtone-bridge", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--bridge-library", type=Path, help=argparse.SUPPRESS)
@@ -558,6 +563,14 @@ def _dispatch(
         app.dual_mode.require_admin = False
         _json_print(
             app.dual_mode.restore_baseline(
+                on_status=lambda message: print(message, flush=True)
+            )
+        )
+        return 0
+
+    if args.rollback:
+        _json_print(
+            app.rollback_first_run(
                 on_status=lambda message: print(message, flush=True)
             )
         )

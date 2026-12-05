@@ -635,6 +635,12 @@ class SettingsWindow(ctk.CTkToplevel):
         portable = getattr(self.app, "portable", None)
         if portable is None:
             return False
+        # Record this XXMI as the user's pre-launcher state before repair
+        # writes the missing runtime files into it.
+        try:
+            self.app.capture_first_run(root)
+        except Exception:
+            pass
         get_logger().info(
             "设置：XXMI 不完整 %s（缺少 %s），尝试从内置 XXMI 自动补全",
             root,

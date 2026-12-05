@@ -317,6 +317,12 @@ class BootstrapService:
         if progress:
             progress("正在查找鸣潮 ...")
         game_root = self.detect_game()
+        try:
+            from .rollback import capture_first_run
+
+            capture_first_run(self.portable.data, build_game_paths(game_root))
+        except Exception as exc:  # the snapshot must never block a launch
+            startup_log.log(f"bootstrap: 首次快照失败: {exc}", "WARNING")
         mods_dir = self.portable.mods
         mods_dir.mkdir(parents=True, exist_ok=True)
         mods = count_mods(mods_dir)
@@ -409,6 +415,15 @@ class BootstrapService:
                 if progress
                 else None,
             )
+
+        try:
+            from .rollback import capture_first_run
+
+            capture_first_run(
+                self.portable.data, game, None if bundled else xxmi_root
+            )
+        except Exception as exc:  # the snapshot must never block a launch
+            startup_log.log(f"bootstrap: 首次快照失败: {exc}", "WARNING")
 
         if bundled:
             self._configure_bundled(xxmi_root, game_root)

@@ -307,4 +307,31 @@ Timbre 开头就会打印
   硬链接会让 Timbre 判定「changed while it was imported」而拒绝描述；
 - 新增日志判定与暂存复制的回归测试。
 
-`298` 个测试通过。
+## 一键回退：回到第一次打开启动器前的文件状态
+
+新增「一键回退」，无论之前用过 DX11 / DX12 / Overtone 哪种方式启动，都能把
+游戏和 XXMI 还原到启动器第一次准备之前的状态：
+
+- **首次快照**：第一次准备环境时、在写任何文件之前，把启动器可能改动的路径
+  记录到 `data\rollback\first-run\`（存在就复制，不存在就记成“缺失”）：
+  - `Win64` 里的注入器 / ReShade / Overtone / WWMI-DX12 文件、`licenses` 目录；
+  - `Engine.ini`、`UserEngine.ini`；
+  - XXMI 的 `XXMI Launcher Config.json`、`WWMI\d3dx.ini` / `d3dx_user.ini`、
+    `d3d11.dll` / `d3dcompiler_47.dll`、`reshade\d3d12.dll` /
+    `nvngx_dlssnr.dll` / `ReShade.ini` / `renodx-dlss5.addon64`、
+    `WuWaSwapchainProxy.dll`、`Resources\Bin\XXMI Launcher.exe`、
+    `Mods\overtone.profile.toml`；
+  - `%APPDATA%\Overtone\settings.ini`；
+- **升级兼容**：旧版本安装没有快照时，首次建立会优先取
+  `data\modes\baseline` 里的冻结副本和最早的 `data\backups\*dxgi-conflict*`
+  里的原始文件，尽量还原到启动器第一次改之前；
+- **回退过程**：先结束游戏 / XXMI / Timbre，把当前状态备份到
+  `data\backups\before-rollback-<时间>`（文件用硬链接，不占额外空间），
+  再逐项还原；第一次打开时不存在的文件会被删除；
+- **入口**：简洁界面底部「一键回退」、高级界面快捷按钮「一键回退」、
+  命令行 `--rollback`；
+- **边界**：Mod 内容、游戏存档、启动器自己的 `data\` 都不动；Mod 文件夹里的
+  `.overtone` 描述/状态文件也不动（只恢复 `overtone.profile.toml`），
+  需要彻底移除启动器时再删除便携目录。
+
+`304` 个测试通过。

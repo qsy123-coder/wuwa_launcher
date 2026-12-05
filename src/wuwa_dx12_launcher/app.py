@@ -83,6 +83,9 @@ class Application:
         self.bootstrap = (
             BootstrapService(self.portable, self.config) if self.portable else None
         )
+        # Before any status probe or prepare can touch the game/XXMI, record
+        # what the user's environment looks like.
+        self.capture_first_run()
         self.gui_window = None
         self.key_menu = None
         # Mods installed while the game is running wait for the next Overtone
@@ -248,7 +251,57 @@ class Application:
         self._reset_conflict_markers()
         return True
 
+    def capture_first_run(self, xxmi_root=None) -> int:
+        """Record the pre-launcher state once; never raises."""
+        try:
+            from .core.rollback import capture_first_run
+
+            game = None
+            if self.config.game_root:
+                root = normalize_game_path(self.config.game_root)
+                if root is not None:
+                    game = build_game_paths(root)
+            if xxmi_root is None and self.config.wwmi_dir:
+                candidate = Path(self.config.wwmi_dir)
+                managed = (
+                    (self.portable.xxmi / "WWMI").resolve()
+                    if self.portable is not None
+                    else None
+                )
+                try:
+                    same = managed is not None and candidate.resolve() == managed
+                except OSError:
+                    same = False
+                if not same:
+                    xxmi_root = xxmi_root_from_wwmi(candidate)
+            return capture_first_run(self.paths.base, game, xxmi_root)
+        except Exception as exc:
+            startup_log.log(f"app: 首次快照失败: {exc}", "WARNING")
+            return 0
+
+    def rollback_first_run(self, on_status=None) -> dict[str, object]:
+        """One-click restore to the state before the launcher was first opened."""
+        from .core.rollback import restore_first_run
+
+        report = restore_first_run(self.paths.base, on_status=on_status)
+        if not (self.portable is not None and self.portable.overtone_only):
+            self.config.mode = "dx11"
+        try:
+            self.save_config()
+        except Exception as exc:
+            startup_log.log(f"app: 回退后保存配置失败: {exc}", "WARNING")
+        try:
+            self._reset_conflict_markers()
+        except Exception:
+            pass
+        try:
+            self.disable_key_menu()
+        except Exception:
+            pass
+        return report.to_dict()
+
     def ensure_ready(self, progress=None) -> dict[str, object] | None:
+        self.capture_first_run()
         if self.bootstrap is None:
             return None
         if self.portable is not None and self.portable.overtone_only:
