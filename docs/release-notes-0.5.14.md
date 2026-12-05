@@ -57,6 +57,9 @@ intake   ... the description states format 66, which a newer build wrote;
 - 描述子系统信任官方代：任何已存在的 `overtone.mod.toml` 都算已描述，
   不移开新版文件、不修改 `.overtone\library.toml`；
 - 启动器不再自动运行 Timbre（官方 Timbre 自己负责 intake 与升级）；
+  如果仍想用「Mod 管理 → Timbre 导入」，需要在 `data\config.json` 把
+  `"timbre_exe"` 指向官方 `timbre.exe`（带 `overtone-releases` 自更新仓库的
+  那个）；指向便携包自带的 26.1130.2 会被拒绝并给出提示；
 - 游戏运行中的影子导入停用（Frida 护栏的 RVA 只对钉死版有效），只保留
   profile 热同步；桥接进程通过 `--bridge-official` 继承同一模式；
 - 语言仍按系统写入 `[Overtone] Language=zh-CN`。官方 26.1201 的

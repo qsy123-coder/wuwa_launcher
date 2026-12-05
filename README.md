@@ -153,7 +153,9 @@ Timbre 与 Overtone 必须同一代：`overtone.mod.toml` 的 `format` 就是描
 - 描述格式不再判断 63，任何已存在的 `overtone.mod.toml` 都视为已描述；不移动
   新版文件、不修改 `.overtone\library.toml`；
 - 启动器不再自动运行 Timbre（官方 Timbre 自己负责 intake/升级），游戏运行中的
-  影子导入和 Frida 护栏也停用，只保留 profile 热同步；
+  影子导入和 Frida 护栏也停用，只保留 profile 热同步；手动「Timbre 导入」需要把
+  `data\config.json` 的 `timbre_exe` 指向官方 `timbre.exe`（带自更新），指向
+  便携包自带的 26.1130.2 会被拒绝；
 - 官方 26.1201 的 `overtone.settings.json` 已带 `translations.zh-CN`，宿主也带
   `Language`/`Names` 查表，中文系统仍会自动写 `Language=zh-CN`（实测以进游戏为准）。
 

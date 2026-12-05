@@ -14,6 +14,7 @@ from wuwa_dx12_launcher.core.overtone_import import (
     mark_intake_result,
     mod_fingerprint,
     pending_undescribed,
+    timbre_is_pinned,
     undescribed_mods,
 )
 
@@ -179,6 +180,18 @@ class NewerBuildMetadataTests(unittest.TestCase):
             for origin, backup in moved:
                 self.assertTrue(origin.is_file())
                 self.assertFalse(backup.exists())
+
+
+class TimbrePinTests(unittest.TestCase):
+    def test_detects_the_updater_disable_patch(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pinned = Path(tmp) / "pinned.exe"
+            pinned.write_bytes(b"MZ" + b"\x00" * 1024 + b"overtone-disabled")
+            self.assertTrue(timbre_is_pinned(pinned))
+            official = Path(tmp) / "official.exe"
+            official.write_bytes(b"MZ" + b"\x00" * 1024 + b"overtone-releases")
+            self.assertFalse(timbre_is_pinned(official))
+            self.assertFalse(timbre_is_pinned(Path(tmp) / "missing.exe"))
 
 
 class IntakeLockTests(unittest.TestCase):

@@ -156,6 +156,39 @@ def jasm_mods_dir() -> Path | None:
     return folder if folder.is_dir() else None
 
 
+def timbre_is_pinned(path: Path | str | None) -> bool:
+    """True when *timbre.exe* carries the launcher's updater-disable patch.
+
+    ``tools/build_payload.py`` replaces the official release repository
+    (``tonewright/overtone-releases``) with a 404 stub so the bundled Timbre
+    cannot self-update away from 26.1130.2.  Follow-official must not run
+    that copy: it would refuse the newer library instead of keeping it.
+    """
+    if path is None:
+        return False
+    target = Path(path)
+    found_disabled = False
+    found_live = False
+    tail = b""
+    try:
+        with target.open("rb") as handle:
+            while True:
+                chunk = handle.read(4 * 1024 * 1024)
+                if not chunk:
+                    break
+                data = tail + chunk
+                if b"overtone-disabled" in data:
+                    found_disabled = True
+                if b"overtone-releases" in data:
+                    found_live = True
+                if found_disabled and found_live:
+                    break
+                tail = data[-64:]
+    except OSError:
+        return False
+    return found_disabled and not found_live
+
+
 def timbre_processes() -> list[psutil.Process]:
     found: list[psutil.Process] = []
     for proc in psutil.process_iter(["name"]):
@@ -631,6 +664,13 @@ def _run_intake_locked(
         if config is not None
         else official_mode()
     )
+    if official and timbre_is_pinned(exe):
+        report.error = (
+            "官方托管模式需要带自更新的官方 Timbre；当前选中的是便携包自带/"
+            "已锁更新的 26.1130.2。请在 data\\config.json 里把 timbre_exe "
+            "指向官方 timbre.exe，或直接运行官方 Timbre 完成导入"
+        )
+        return report
     quarantined = [] if official else quarantine_newer_metadata(library.root)
     if quarantined:
         report.quarantined = [str(path) for path, _ in quarantined]
