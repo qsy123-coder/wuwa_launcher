@@ -71,6 +71,19 @@ def _unique_name(taken: set[str], name: str) -> str:
     return candidate
 
 
+def _copy_not_link(relative: Path) -> bool:
+    """Overtone writes its per-Mod state; a hardlink would leak those writes.
+
+    Timbre refuses a Mod that "changed while it was imported".  A Mod the
+    player is wearing gets `.overtone/state.toml` / `base/export.toml` writes
+    from the running Overtone; hardlinked into the staging tree, those writes
+    reach Timbre mid-import.  Copying the small description/state files keeps
+    the stage stable while the big meshes/textures stay hardlinked.
+    """
+    parts = {part.lower() for part in relative.parts}
+    return ".overtone" in parts or relative.name.lower() == MOD_TOML
+
+
 def _link_tree(source: Path, destination: Path) -> tuple[int, int]:
     """Hardlink files (same volume) or copy them; returns (linked, copied)."""
     linked = copied = 0
@@ -84,6 +97,13 @@ def _link_tree(source: Path, destination: Path) -> tuple[int, int]:
         for name in files:
             origin = Path(root) / name
             target = target_dir / name
+            if _copy_not_link(relative / name):
+                try:
+                    shutil.copy2(origin, target)
+                    copied += 1
+                except OSError:
+                    continue
+                continue
             try:
                 os.link(origin, target)
                 linked += 1

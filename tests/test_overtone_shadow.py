@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+import os
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from wuwa_dx12_launcher.core.overtone_shadow import shadow_intake
+from wuwa_dx12_launcher.core.overtone_shadow import _stage_mods, shadow_intake
 
 
 def make_mod(root: Path) -> Path:
@@ -21,6 +22,34 @@ def make_appdata(root: Path) -> Path:
     (real / "payload" / "dxcompiler.dll").write_bytes(b"dxc")
     (real / "payload.ini").write_text("; payload\n", encoding="utf-8")
     return real
+
+
+class StageTests(unittest.TestCase):
+    def test_overtone_state_is_copied_not_hardlinked(self) -> None:
+        """A worn Mod's live state writes must not reach Timbre mid-import."""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            mod = make_mod(base)
+            state = mod / ".overtone"
+            state.mkdir()
+            (state / "state.toml").write_text("x = 1\n", encoding="utf-8")
+            (mod / "texture.dds").write_bytes(b"tex")
+
+            mapping, linked, copied = _stage_mods([mod], base / "stage")
+            staged = mapping[mod]
+
+            (state / "state.toml").write_text("x = 2\n", encoding="utf-8")
+            self.assertEqual(
+                (staged / ".overtone" / "state.toml").read_text(
+                    encoding="utf-8"
+                ),
+                "x = 1\n",
+            )
+            # Big assets stay hardlinked, so staging is still cheap.
+            self.assertTrue(
+                os.path.samefile(mod / "texture.dds", staged / "texture.dds")
+            )
+            self.assertGreaterEqual(copied, 1)
 
 
 class ShadowIntakeTests(unittest.TestCase):

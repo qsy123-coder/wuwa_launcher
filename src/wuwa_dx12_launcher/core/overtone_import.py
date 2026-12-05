@@ -400,6 +400,23 @@ def _log_size(path: Path | None) -> int:
         return 0
 
 
+def intake_log_markers(chunk: str) -> tuple[bool, bool, bool]:
+    """``(taking in, intake result, describe summary)`` in one Timbre chunk.
+
+    The install line ("install wuwa: took the library Overtone draws") also
+    contains "took".  Treating any "took" after an "intake" line as completion
+    stopped Timbre about a second after intake began, so a fresh library got
+    only a handful of descriptions.  Only the ``intake  took N drops in: ...``
+    line is the result, and the ``describe N described ...`` summary that
+    follows is the end of the pass.
+    """
+    return (
+        re.search(r"intake\s+taking", chunk) is not None,
+        re.search(r"intake\s+took", chunk) is not None,
+        re.search(r"describe\s+\d+\s+described", chunk) is not None,
+    )
+
+
 def _log_since(path: Path | None, offset: int) -> str:
     if path is None:
         return ""
@@ -586,7 +603,7 @@ def _run_intake_locked(
         # release its mutex or the new one exits before logging anything.
         time.sleep(0.5)
     try:
-        _start_timbre(exe)
+        process = _start_timbre(exe)
     except OSError as exc:
         report.error = f"启动 Timbre 失败：{exc}"
         return report
@@ -596,31 +613,48 @@ def _run_intake_locked(
     deadline = started_at + max(15.0, float(timeout))
     saw_run = False
     saw_intake = False
+    saw_result = False
+    saw_describe = False
     completed = False
+    exited_at: float | None = None
     run_seen_at = 0.0
     last_growth = time.monotonic()
     previous_size = offset
     while time.monotonic() < deadline:
         time.sleep(0.8)
+        now = time.monotonic()
         size = _log_size(log)
         if size > previous_size:
             chunk = _log_since(log, previous_size)
             previous_size = size
-            last_growth = time.monotonic()
+            last_growth = now
             if "run started" in chunk:
                 saw_run = True
-                run_seen_at = time.monotonic()
-            if "intake" in chunk:
-                saw_intake = True
-            if saw_intake and "took" in chunk:
-                # Let the post-intake writes settle briefly.
-                time.sleep(1.0)
+                run_seen_at = now
+            taking, took, described = intake_log_markers(chunk)
+            saw_intake = saw_intake or taking
+            saw_result = saw_result or took
+            saw_describe = saw_describe or described
+            if saw_result and saw_describe:
+                # The describe summary is the last line of the pass; let the
+                # toml writes settle before Timbre is stopped.
+                time.sleep(0.5)
                 completed = True
                 break
-        elif saw_intake and time.monotonic() - last_growth > 3.0:
+        if process.poll() is not None:
+            # Timbre can relaunch itself (UAC) and exit while a child keeps
+            # writing; only treat it as finished once the log is quiet.
+            if exited_at is None:
+                exited_at = now
+            if now - last_growth > 3.0:
+                completed = saw_result
+                break
+        elif saw_result and now - last_growth > 2.5:
+            # No describe summary in this build/session; the intake result
+            # line is the end of the pass.
             completed = True
             break
-        elif saw_run and not saw_intake and time.monotonic() - run_seen_at > 45.0:
+        if saw_run and not saw_intake and now - run_seen_at > 45.0:
             # A session that logged no intake at all; do not sit for minutes.
             # The bundled Timbre may initialize its game data on a clean PC
             # before it prints the intake line, so allow longer than before.

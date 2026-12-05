@@ -10,6 +10,7 @@ from unittest import mock
 from wuwa_dx12_launcher.core.overtone_import import (
     IntakeReport,
     find_timbre,
+    intake_log_markers,
     mark_intake_result,
     mod_fingerprint,
     pending_undescribed,
@@ -171,6 +172,34 @@ class FindTimbreTests(unittest.TestCase):
             # Either a real install exists on this machine or none is found;
             # a missing explicit path must never be returned.
             self.assertNotEqual(found, missing)
+
+
+class IntakeLogTests(unittest.TestCase):
+    def test_install_took_line_is_not_the_intake_result(self) -> None:
+        """The install line's "took the library" stopped Timbre too early."""
+        chunk = (
+            "18:26:07:212 INFO  install  wuwa: took the library Overtone "
+            "draws, D:\\XXMI\\WWMI\\Mods\n"
+            "18:26:08:120 INFO  intake   taking in D:\\XXMI\\WWMI\\Mods "
+            "(organizing: true)\n"
+        )
+        taking, took, described = intake_log_markers(chunk)
+        self.assertTrue(taking)
+        self.assertFalse(took)
+        self.assertFalse(described)
+
+    def test_intake_result_and_describe_summary(self) -> None:
+        chunk = (
+            "18:26:37:247 INFO  intake   took 50 drops in: 46 described, "
+            "0 made native, 0 filed, 4 left where they are, 0 not described "
+            "| ms=12000\n"
+            "18:26:37:279 INFO  describe 0 described, 3 already, 1 refused "
+            "(1 busy) | ms=1157\n"
+        )
+        taking, took, described = intake_log_markers(chunk)
+        self.assertFalse(taking)
+        self.assertTrue(took)
+        self.assertTrue(described)
 
 
 class IntakeStateTests(unittest.TestCase):

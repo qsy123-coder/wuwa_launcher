@@ -287,4 +287,24 @@ Home 里始终看不到另外 7 个。
 - 在设置里选了自定义 WWMI 会清掉 `use_bundled_xxmi` 标记，下一次准备不会
   再被强制回内置。
 
-`295` 个测试通过。
+### Timbre 只描述了几个 Mod 就停了
+
+诊断包 DESKTOP-CFPH754-20261205-183104：全新库 50 个 Mod，
+`自动导入结果 … 新描述=4 仍缺=46 用时=5686ms`，`timbre.log` 停在
+`intake taking in …`，始终没有 `intake took …`。
+
+原因：`run_intake` 的完成判断是「同一段日志里出现 intake 和 took」，而
+Timbre 开头就会打印
+`install wuwa: took the library Overtone draws`。于是 intake 刚开始就被
+判完成，1 秒后 `close_after` 把 Timbre 杀掉，只来得及写 4 个描述。
+
+- 完成信号改成精确的 `intake  took N drops in:`，并等随后的
+  `describe N described …` 摘要（或 2.5 秒静默）再收尾；
+- Timbre 自我重启/子进程继续写日志时按日志静默判断结束，不再按父进程退出
+  提前收尾；
+- 影子导入暂存时，`.overtone` 状态和 `overtone.mod.toml` 改为复制而不是
+  硬链接：正在穿着的 Mod 被 Overtone 写入 `state.toml` / `export.toml` 时，
+  硬链接会让 Timbre 判定「changed while it was imported」而拒绝描述；
+- 新增日志判定与暂存复制的回归测试。
+
+`298` 个测试通过。
