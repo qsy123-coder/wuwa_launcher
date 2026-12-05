@@ -20,9 +20,12 @@ from wuwa_dx12_launcher.core.overtone_mode import (
     ensure_fade_key_free,
     ensure_overtone_library,
     find_payload_dir,
+    is_overtone_file,
     parse_run_line,
+    runtime_version,
     verify_payload,
 )
+from wuwa_dx12_launcher.core.overtone_mods import set_official_mode
 from wuwa_dx12_launcher.core.paths import build_game_paths
 
 
@@ -558,6 +561,92 @@ class EnsureOvertoneLibraryTests(unittest.TestCase):
                 info = ensure_overtone_library(mods, Path(tmp) / "Game")
             self.assertEqual((info["total"], info["described"]), (1, 0))
             self.assertIn("需要 Timbre 导入", info["note"])
+
+    def test_official_mode_counts_newer_descriptions(self) -> None:
+        """Official Timbre writes 66; the launcher must count it, not re-import."""
+        with tempfile.TemporaryDirectory() as tmp:
+            appdata = Path(tmp) / "appdata"
+            mods = Path(tmp) / "Mods"
+            self._mod(mods, "Newer", described=True)
+            (mods / "Newer" / "overtone.mod.toml").write_text(
+                'format = 66\nid = "x"\n', encoding="utf-8"
+            )
+            with mock.patch.dict(os.environ, {"APPDATA": str(appdata)}):
+                info = ensure_overtone_library(mods, Path(tmp) / "Game")
+            self.assertEqual((info["total"], info["described"]), (1, 0))
+            with mock.patch.dict(os.environ, {"APPDATA": str(appdata)}):
+                info = ensure_overtone_library(
+                    mods, Path(tmp) / "Game", official=True
+                )
+            self.assertEqual((info["total"], info["described"]), (1, 1))
+            self.assertIn("官方托管", info["note"])
+
+
+class OfficialHostTests(unittest.TestCase):
+    def test_signature_identifies_a_newer_host(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            host = Path(tmp) / "dxgi.dll"
+            host.write_bytes(
+                b"MZ" + b"\x00" * 1024 + b"by overtone" + b"\x00" * 128
+                + b"overtone.log"
+            )
+            self.assertTrue(is_overtone_file("overtone-dxgi.dll", host))
+            other = Path(tmp) / "other.dll"
+            other.write_bytes(b"MZ" + b"\x00" * 512 + b"ReShade")
+            self.assertFalse(is_overtone_file("overtone-dxgi.dll", other))
+
+    def test_runtime_version_is_read_from_the_host(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            host = Path(tmp) / "dxgi.dll"
+            host.write_bytes(b"MZ" + b"\x00" * 256 + b"26.1201.0\x00")
+            self.assertEqual(runtime_version(host), "26.1201.0")
+
+    def test_official_verify_checks_presence_not_pins(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            root = make_game(base)
+            game = build_game_paths(root)
+            launcher = OvertoneLauncher(
+                AppConfig(overtone_official=True),
+                game,
+            )
+            for name in launcher.deployed_files():
+                (game.win64 / name).write_bytes(b"official bytes " + name.encode())
+            self.assertEqual(launcher.verify(), [])
+            pinned = OvertoneLauncher(AppConfig(), game)
+            self.assertTrue(pinned.verify())
+
+
+class OfficialStoreTests(unittest.TestCase):
+    def test_official_restages_the_changing_appdata_payload(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            root = make_game(base)
+            game = build_game_paths(root)
+            (base / "appdata" / "Overtone").mkdir(parents=True)
+            payload = make_payload(base / "appdata" / "Overtone")
+            store = ModeAssetStore(
+                base / "appdata",
+                game,
+                base / "wwmi",
+                require_legacy_proxy=False,
+                overtone_payload=payload,
+                overtone_official=True,
+            )
+            store.ensure_overtone()
+            self.assertEqual(
+                (store.overtone / "dxgi.dll").read_bytes(),
+                (payload / "overtone-dxgi.dll").read_bytes(),
+            )
+            # The official Timbre updates the payload in place; the next
+            # launch must restage the new bytes even though the staged copy
+            # was complete.
+            (payload / "overtone-dxgi.dll").write_bytes(b"next official host")
+            store.ensure_overtone()
+            self.assertEqual(
+                (store.overtone / "dxgi.dll").read_bytes(),
+                b"next official host",
+            )
 
 
 if __name__ == "__main__":

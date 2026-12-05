@@ -138,8 +138,28 @@ Frida 守卫）都已接入。
 Timbre 与 Overtone 必须同一代：`overtone.mod.toml` 的 `format` 就是描述契约，
 26.1130.2 运行时读 `format 63 / export 26`，26.1114 的 Timbre 写的是 `format 43`，
 混用会报“打开 Timbre 更新”。便携包已自带 **Timbre 26.1130.2**；启动器把
-`format < 63` 的描述也算作“未描述”，下次启动会自动让 Timbre 重写旧库，升级后
-不需要手动删 `overtone.mod.toml`。
+`format` 不是 63 的描述（旧版 43、自更新到 26.1201 后的 66）也算作“未描述”，
+下次启动会把新版文件改名成 `*.newer-*.bak`、降回库标记，再让自带 Timbre 重写成
+63，不需要手动删 `overtone.mod.toml`。
+
+### 跟随官方 Overtone/Timbre（可选）
+
+默认仍是钉死的 26.1130.2 汉化版（中文界面、Frida 游戏内热导入可用）。如果你想
+跟着官方版本走，在「高级设置 → 路径」勾选 **跟随官方 Overtone/Timbre**（或命令行
+加 `--overtone-official`）：
+
+- 四件套不再从便携包取，而是每次启动从 `%APPDATA%\Overtone\payload` 重新暂存，
+  Timbre 自更新到哪一代，启动器就部署哪一代；不校验固定 SHA-256；
+- 描述格式不再判断 63，任何已存在的 `overtone.mod.toml` 都视为已描述；不移动
+  新版文件、不修改 `.overtone\library.toml`；
+- 启动器不再自动运行 Timbre（官方 Timbre 自己负责 intake/升级），游戏运行中的
+  影子导入和 Frida 护栏也停用，只保留 profile 热同步；
+- 官方 26.1201 的 `overtone.settings.json` 已带 `translations.zh-CN`，宿主也带
+  `Language`/`Names` 查表，中文系统仍会自动写 `Language=zh-CN`（实测以进游戏为准）。
+
+代价：游戏运行中安装的新 Mod 要等重启后由官方 Timbre 导入；如果官方某版改了
+描述格式而启动器仍是旧内核，自动导入/统计会以官方 Timbre 为准。切回默认模式时
+取消勾选即可，下一次启动会重新部署 26.1130.2 并自动修复 66 描述。
 
 ```powershell
 # 只切换文件（不启动）

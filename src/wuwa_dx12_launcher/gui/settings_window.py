@@ -68,6 +68,9 @@ class SettingsWindow(ctk.CTkToplevel):
         self.overtone_auto_intake_var = ctk.BooleanVar(
             value=bool(getattr(config, "overtone_auto_intake", True))
         )
+        self.overtone_official_var = ctk.BooleanVar(
+            value=bool(getattr(config, "overtone_official", False))
+        )
         self.status_var = ctk.StringVar(value="")
 
         self.grid_columnconfigure(0, weight=1)
@@ -173,6 +176,24 @@ class SettingsWindow(ctk.CTkToplevel):
             auto,
             text="JASM/XXMI 新装的 Mod 需要 Timbre 生成 overtone.mod.toml；"
             "勾选后启动前自动完成，Home 里直接可见。",
+            justify="left",
+            anchor="w",
+            wraplength=740,
+            text_color=("gray40", "gray65"),
+            font=ctk.CTkFont(size=11),
+        ).pack(anchor="w", pady=(4, 0))
+        ctk.CTkCheckBox(
+            auto,
+            text="跟随官方 Overtone/Timbre（不锁版本，使用官方 payload）",
+            variable=self.overtone_official_var,
+        ).pack(anchor="w", pady=(12, 0))
+        ctk.CTkLabel(
+            auto,
+            text="开启后不再部署内置 26.1130.2 汉化运行时，也不校验固定哈希；"
+            "四件套取自 %APPDATA%\\Overtone\\payload，由官方 Timbre 随版本更新。"
+            "自动导入交给官方 Timbre（上面的自动导入选项在此模式下不生效），"
+            "游戏运行中的热导入也会停用。官方新版已带 zh-CN 翻译表，"
+            "界面语言仍按 [Overtone] Language 自动选择。",
             justify="left",
             anchor="w",
             wraplength=740,
@@ -1031,6 +1052,10 @@ class SettingsWindow(ctk.CTkToplevel):
         config.reshade_overtone_chain = bool(self.reshade_chain_var.get())
         config.reshade_light_for_overtone = bool(self.reshade_light_var.get())
         config.overtone_auto_intake = bool(self.overtone_auto_intake_var.get())
+        config.overtone_official = bool(self.overtone_official_var.get())
+        from ..core.overtone_mods import set_official_mode
+
+        set_official_mode(config.overtone_official)
 
         self.app.save_config()
         if wwmi_text != old_wwmi or xxmi_text != old_xxmi:

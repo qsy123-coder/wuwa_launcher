@@ -39,6 +39,7 @@ from .overtone_mods import (
     OvertoneModLibrary,
     iter_mod_roots,
     normalize_library_marker,
+    official_mode,
     quarantine_newer_metadata,
     restore_quarantined,
 )
@@ -196,7 +197,12 @@ def description_is_current(path: Path) -> bool:
     runtime rejects those with "a newer build wrote this, open Timbre to
     update".  Counting them as undescribed makes the launcher hand them back
     to Timbre, which then rewrites them at 63.
+
+    In follow-official mode the runtime is the official build itself, so any
+    description the official Timbre wrote is readable.
     """
+    if official_mode():
+        return (path / MOD_TOML).is_file()
     return description_format(path) == MIN_DESCRIPTION_FORMAT
 
 
@@ -620,7 +626,12 @@ def _run_intake_locked(
     # ("a newer build wrote this; this build reads format 63").  Renaming the
     # newer metadata aside lets the intake rebuild it at 63; the old bytes stay
     # on disk as ``*.newer-*.bak`` for a manual rollback.
-    quarantined = quarantine_newer_metadata(library.root)
+    official = bool(
+        getattr(config, "overtone_official", False)
+        if config is not None
+        else official_mode()
+    )
+    quarantined = [] if official else quarantine_newer_metadata(library.root)
     if quarantined:
         report.quarantined = [str(path) for path, _ in quarantined]
         startup_log.log(

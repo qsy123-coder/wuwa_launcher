@@ -46,6 +46,7 @@ from .overtone_mods import (
     OvertoneModLibrary,
     description_is_too_new,
     iter_mod_roots,
+    set_official_mode,
 )
 from .timbre_guard import TimbreGuardRunner
 
@@ -67,6 +68,7 @@ class BridgeOptions:
     intake_timeout: float = 180.0
     idle_hours: float = 12.0
     shadow_intake: bool = True
+    official: bool = False
 
     def interval(self) -> float:
         return max(0.2, min(2.0, self.interval_ms / 1000.0))
@@ -555,6 +557,7 @@ def _wait_stable(
 def run_bridge(options: BridgeOptions) -> int:
     from .win32 import SingleInstance
 
+    set_official_mode(options.official)
     library = OvertoneModLibrary(options.library)
     _log(
         f"启动 library={library.root} pid={options.game_pid} "
@@ -801,6 +804,8 @@ def bridge_command(
     interval_ms: int,
     intake_timeout: float,
     idle_hours: float,
+    shadow_intake: bool = True,
+    official: bool = False,
 ) -> list[str]:
     command = _self_command() + [
         "--overtone-bridge",
@@ -823,6 +828,13 @@ def bridge_command(
         command += ["--bridge-cache", str(cache_root)]
     if timbre_dir is not None:
         command += ["--bridge-timbre", str(timbre_dir)]
+    if not shadow_intake:
+        # Follow-official: the Frida guard's RVAs are located on the pinned
+        # Timbre build; a newer official Timbre needs a new reverse-engineering
+        # pass.  Keep the profile hot-sync, drop only the shadow intake.
+        command += ["--no-bridge-intake"]
+    if official:
+        command += ["--bridge-official"]
     return command
 
 
@@ -836,6 +848,8 @@ def spawn_bridge(
     interval_ms: int = 400,
     intake_timeout: float = 180.0,
     idle_hours: float = 12.0,
+    shadow_intake: bool = True,
+    official: bool = False,
 ) -> int | None:
     """Start the detached bridge; returns its PID or ``None``."""
     command = bridge_command(
@@ -848,6 +862,8 @@ def spawn_bridge(
         interval_ms,
         intake_timeout,
         idle_hours,
+        shadow_intake,
+        official,
     )
     flags = 0
     for name in ("DETACHED_PROCESS", "CREATE_NEW_PROCESS_GROUP", "CREATE_NO_WINDOW"):

@@ -14,10 +14,14 @@ from wuwa_dx12_launcher.core.overtone_mods import (
     MIN_DESCRIPTION_FORMAT,
     OvertoneModLibrary,
     OvertoneModWatcher,
+    description_file_is_too_new,
+    description_is_current,
     disabled_folder_name,
     enabled_folder_name,
     iter_mod_roots,
     normalize_library_marker,
+    quarantine_newer_metadata,
+    set_official_mode,
     parse_profile_text,
     split_disabled,
     sync_overtone_mods,
@@ -625,6 +629,55 @@ class ProfileIdRemapTests(unittest.TestCase):
             self.assertFalse(report.written)
             self.assertEqual(report.removed, [])
             self.assertEqual(report.unmatched, [])
+
+
+class OfficialModeTests(unittest.TestCase):
+    """Follow-official trusts the official Timbre's own generation."""
+
+    def tearDown(self) -> None:
+        set_official_mode(False)
+
+    def test_official_mode_trusts_a_newer_description(self) -> None:
+        from wuwa_dx12_launcher.core.overtone_import import undescribed_mods
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "Mods"
+            mod = root / "character" / "lily" / "Newer"
+            mod.mkdir(parents=True)
+            (mod / "mod.ini").write_text("[TextureOverride]\n", encoding="utf-8")
+            (mod / "overtone.mod.toml").write_text(
+                'format = 66\nid = "x"\n', encoding="utf-8"
+            )
+            # Pinned mode: 66 is unreadable and must go through Timbre again.
+            self.assertFalse(description_is_current(mod))
+            self.assertTrue(
+                description_file_is_too_new(mod / "overtone.mod.toml")
+            )
+            self.assertEqual(undescribed_mods(root), [mod])
+
+            set_official_mode(True)
+            self.assertTrue(description_is_current(mod))
+            self.assertFalse(
+                description_file_is_too_new(mod / "overtone.mod.toml")
+            )
+            # Nothing is quarantined and nothing is pending.
+            self.assertEqual(quarantine_newer_metadata(root), [])
+            self.assertEqual(undescribed_mods(root), [])
+
+    def test_official_mode_leaves_the_library_marker_alone(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            marker = root / ".overtone" / "library.toml"
+            marker.parent.mkdir(parents=True)
+            marker.write_text(
+                "description = 66\nderive = 374\n", encoding="utf-8"
+            )
+            set_official_mode(True)
+            self.assertEqual(normalize_library_marker(root), "")
+            self.assertEqual(
+                marker.read_text(encoding="utf-8"),
+                "description = 66\nderive = 374\n",
+            )
 
 
 class LibraryMarkerTests(unittest.TestCase):

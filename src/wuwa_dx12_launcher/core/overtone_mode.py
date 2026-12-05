@@ -273,6 +273,8 @@ def ensure_overtone_library(
     mods_dir: Path | str,
     install_dir: Path | str,
     managed_mods: Path | str | list[Path | str] | tuple[Path | str, ...] | None = None,
+    *,
+    official: bool = False,
 ) -> dict[str, object]:
     """Point the Overtone runtime at the user's real Mods folder.
 
@@ -412,11 +414,22 @@ def ensure_overtone_library(
     roots = iter_mod_roots(effective)
     from .overtone_import import description_is_current
 
-    described = sum(1 for path in roots if description_is_current(path))
+    if official:
+        # The official Timbre writes descriptions in its own generation; a
+        # present overtone.mod.toml is the only thing the launcher can (and
+        # should) check.
+        described = sum(1 for path in roots if (path / MOD_TOML).is_file())
+    else:
+        described = sum(1 for path in roots if description_is_current(path))
     info["total"] = len(roots)
     info["described"] = described
     if not roots:
         info["note"] = "Overtone 库里没有 Mod：把 Mod 放进 WWMI\\Mods 后再试"
+    elif official:
+        info["note"] = (
+            f"官方托管模式：{described}/{len(roots)} 个 Mod 已有描述，"
+            "描述与运行时由官方 Timbre 维护"
+        )
     elif described == 0:
         info["note"] = (
             f"Overtone 库有 {len(roots)} 个 Mod，但没有一个已描述；"
@@ -551,17 +564,108 @@ def verify_payload(
     return hashes
 
 
+_HOST_MARKERS = (b"by overtone", b"overtone.log")
+_HOST_CACHE: dict[tuple[str, int, int], bool] = {}
+_RUNTIME_VERSION_RE = re.compile(rb"(2\d\.\d{4}\.\d{1,3})\x00")
+_RUNTIME_VERSION_CACHE: dict[tuple[str, int, int], str] = {}
+
+
+def runtime_version(path: Path | str | None) -> str:
+    """The build number embedded in an Overtone host (e.g. ``26.1201``)."""
+    if path is None:
+        return ""
+    target = Path(path)
+    try:
+        stat = target.stat()
+    except OSError:
+        return ""
+    key = (str(target).lower(), stat.st_mtime_ns, stat.st_size)
+    cached = _RUNTIME_VERSION_CACHE.get(key)
+    if cached is not None:
+        return cached
+    found = ""
+    tail = b""
+    try:
+        with target.open("rb") as handle:
+            while True:
+                chunk = handle.read(4 * 1024 * 1024)
+                if not chunk:
+                    break
+                data = tail + chunk
+                match = _RUNTIME_VERSION_RE.search(data)
+                if match:
+                    found = match.group(1).decode("ascii", "replace")
+                    break
+                tail = data[-64:]
+    except OSError:
+        return ""
+    if len(_RUNTIME_VERSION_CACHE) > 64:
+        _RUNTIME_VERSION_CACHE.clear()
+    _RUNTIME_VERSION_CACHE[key] = found
+    return found
+
+
+def _overtone_host_bytes(path: Path) -> bool:
+    """Version-independent Overtone host detection by embedded markers.
+
+    Follow-official deploys whatever payload the official Timbre staged, so
+    the SHA-256 pins no longer identify ``dxgi.dll``/``d3d12.dll``.  Both
+    generations carry the runtime's own log lines; requiring both markers
+    keeps a random DXGI proxy from being mistaken for Overtone.
+    """
+    try:
+        stat = path.stat()
+    except OSError:
+        return False
+    key = (str(path).lower(), stat.st_mtime_ns, stat.st_size)
+    cached = _HOST_CACHE.get(key)
+    if cached is not None:
+        return cached
+    found = [False, False]
+    tail = b""
+    try:
+        with path.open("rb") as handle:
+            while True:
+                chunk = handle.read(4 * 1024 * 1024)
+                if not chunk:
+                    break
+                data = tail + chunk
+                for index, marker in enumerate(_HOST_MARKERS):
+                    if not found[index] and marker in data:
+                        found[index] = True
+                if all(found):
+                    break
+                tail = data[-64:]
+    except OSError:
+        return False
+    value = all(found)
+    if len(_HOST_CACHE) > 64:
+        _HOST_CACHE.clear()
+    _HOST_CACHE[key] = value
+    return value
+
+
 def is_overtone_file(name: str, path: Path | str | None) -> bool:
-    """True when *path* is one of the pinned Overtone files."""
+    """True when *path* is an Overtone file this launcher recognizes.
+
+    The pinned hash is the strict test; in follow-official mode the deployed
+    host has a newer hash, so the host DLLs also pass the embedded-marker
+    check.  ``dxcompiler.dll`` and ``overtone.settings.json`` keep their exact
+    pin (the compiler hash is Microsoft's own published release).
+    """
     if path is None:
         return False
     target = Path(path)
     if not target.is_file() or name not in OVERTONE_PINS:
         return False
     try:
-        return sha256_file(target).lower() == OVERTONE_PINS[name].lower()
+        if sha256_file(target).lower() == OVERTONE_PINS[name].lower():
+            return True
     except OSError:
         return False
+    if name.startswith("overtone-"):
+        return _overtone_host_bytes(target)
+    return False
 
 
 def is_overtone_dxgi(path: Path | str | None) -> bool:
@@ -679,10 +783,15 @@ class OvertoneLauncher:
 
     def verify(self) -> list[str]:
         problems: list[str] = []
+        official = bool(getattr(self.config, "overtone_official", False))
         pins = {OVERTONE_DEPLOYED[src]: pin for src, pin in OVERTONE_PINS.items()}
         for name, path in self.deployed_files().items():
             if not path.is_file():
                 problems.append(f"缺失：{path}")
+                continue
+            if official:
+                # The payload is whatever the official Timbre last staged and
+                # deployed; its hashes move with every official release.
                 continue
             expected = pins.get(name)
             if expected and sha256_file(path).lower() != expected.lower():
@@ -701,10 +810,16 @@ class OvertoneLauncher:
             )
         except AppError:
             payload = ""
+        version = OVERTONE_VERSION
+        if bool(getattr(self.config, "overtone_official", False)):
+            version = (
+                runtime_version(self.deployed_files().get("dxgi.dll"))
+                or "official"
+            )
         return OvertoneStatus(
             deployed=not problems,
             payload=payload,
-            version=OVERTONE_VERSION,
+            version=version,
             problems=problems,
         )
 
@@ -722,6 +837,13 @@ class OvertoneLauncher:
         Mod revision: helper folders Timbre cannot describe are remembered in
         ``intake_state`` and do not add a Timbre start to every launch.
         """
+        if bool(getattr(self.config, "overtone_official", False)):
+            # Follow-official: the official Timbre owns the description
+            # generation, and the launcher does not ship that build.  New Mods
+            # are imported by Timbre itself, or by the manual Mod-window
+            # import with the official timbre.exe configured.
+            startup_log.log("overtone: 官方托管模式，跳过启动器自动导入")
+            return None
         if not bool(getattr(self.config, "overtone_auto_intake", True)):
             return None
         if not bool(getattr(self.config, "overtone_sync_mods", True)):
@@ -926,6 +1048,9 @@ class OvertoneLauncher:
                     preferred,
                     Path(self.game.root),
                     managed_mods=managed,
+                    official=bool(
+                        getattr(self.config, "overtone_official", False)
+                    ),
                 )
                 if on_status:
                     on_status(
@@ -977,6 +1102,9 @@ class OvertoneLauncher:
                     preferred,
                     Path(self.game.root),
                     managed_mods=managed,
+                    official=bool(
+                        getattr(self.config, "overtone_official", False)
+                    ),
                 )
                 if on_status:
                     on_status(

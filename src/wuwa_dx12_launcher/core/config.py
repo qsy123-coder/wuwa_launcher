@@ -105,6 +105,11 @@ class AppConfig:
     # start_client_directly option).
     overtone_payload: str = ""
     overtone_allow_drift: bool = False
+    # 跟随官方 Overtone/Timbre：payload 取自 Timbre 自己维护的
+    # %APPDATA%\Overtone\payload，不校验固定哈希、不改写描述格式/库标记，
+    # 启动器不再自动导入（官方 Timbre 负责描述）；timbre_exe 应指向官方
+    # Timbre。默认关闭，使用钉死的内置 26.1130.2 汉化版。
+    overtone_official: bool = False
     overtone_start_client_directly: bool = False
     # Overtone 的 Mod 库（含 overtone.profile.toml 的目录）。留空时按
     # %APPDATA%\Overtone\settings.ini 的 [Game.wuwa] Library= 自动发现。
@@ -196,6 +201,7 @@ class AppConfig:
                 "advanced_ui",
                 "use_bundled_xxmi",
                 "overtone_allow_drift",
+                "overtone_official",
                 "overtone_start_client_directly",
                 "overtone_sync_mods",
                 "overtone_auto_intake",

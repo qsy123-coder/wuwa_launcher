@@ -43,6 +43,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="覆盖 Overtone Mod 库目录（含 overtone.profile.toml 的目录）",
     )
     parser.add_argument(
+        "--overtone-official",
+        action="store_true",
+        help=(
+            "跟随官方 Overtone/Timbre：payload 取自 %APPDATA%\\Overtone\\payload，"
+            "不校验哈希、不改写描述/库标记；需要设置 timbre_exe 指向官方 Timbre"
+        ),
+    )
+    parser.add_argument(
         "--no-mod-sync",
         action="store_true",
         help="启动 Overtone 时不按文件夹 DISABLED_ 前缀自动同步 profile",
@@ -147,6 +155,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--bridge-interval-ms", type=int, default=400, help=argparse.SUPPRESS)
     parser.add_argument("--bridge-intake-timeout", type=float, default=180.0, help=argparse.SUPPRESS)
     parser.add_argument("--bridge-idle-hours", type=float, default=12.0, help=argparse.SUPPRESS)
+    parser.add_argument("--no-bridge-intake", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--bridge-official", action="store_true", help=argparse.SUPPRESS)
     # Hidden worker entry: the elevated bridge starts this with explorer's
     # medium token so Timbre's WebView2 can create its browser process.
     parser.add_argument("--timbre-worker", type=Path, help=argparse.SUPPRESS)
@@ -194,6 +204,11 @@ def _apply_overrides(app: Application, args: argparse.Namespace) -> None:
         app.config.overtone_start_client_directly = True
     if getattr(args, "overtone_library", None):
         app.config.overtone_library = str(args.overtone_library)
+    if getattr(args, "overtone_official", False):
+        from .core.overtone_mods import set_official_mode
+
+        app.config.overtone_official = True
+        set_official_mode(True)
     if getattr(args, "no_mod_sync", False):
         app.config.overtone_sync_mods = False
     if getattr(args, "timbre_exe", None):
@@ -666,6 +681,8 @@ def main(argv: list[str] | None = None) -> int:
                 interval_ms=int(args.bridge_interval_ms or 400),
                 intake_timeout=float(args.bridge_intake_timeout or 180.0),
                 idle_hours=float(args.bridge_idle_hours or 12.0),
+                shadow_intake=not bool(getattr(args, "no_bridge_intake", False)),
+                official=bool(getattr(args, "bridge_official", False)),
             )
         )
 

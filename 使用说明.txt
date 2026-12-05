@@ -14,6 +14,8 @@
   缺运行时文件会自动从内置 XXMI 补齐。
 - 没检测到 Mod 也可以启动游戏，主界面会显示黄色提示。
 - Overtone 模式自带 Timbre：新装的 Mod 首次启动会自动导入（约 10–60 秒），不弹管理器窗口，Home 直接可见。
+- 想跟随官方 Overtone/Timbre 版本：高级设置 → 路径 勾选「跟随官方 Overtone/Timbre」。
+  运行时取自 %APPDATA%\Overtone\payload，不锁版本；导入交给官方 Timbre，游戏内热导入停用。
 - DX11 启动会保留 XXMI 的自定义注入库（Extra Libraries），不会清空。
 - 启动失败时点“一键修复”；仍然不行就点“导出诊断”。
 - 想彻底撤销启动器对游戏/XXMI 的改动：点「一键回退」。第一次准备时会自动

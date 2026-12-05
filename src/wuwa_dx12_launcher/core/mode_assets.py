@@ -182,6 +182,7 @@ class ModeAssetStore:
         overtone_payload: Path | None = None,
         overtone_bundled: Path | None = None,
         overtone_allow_drift: bool = False,
+        overtone_official: bool = False,
         reshade_chain: bool = False,
         reshade_chain_source: Path | None = None,
         overtone_only: bool = False,
@@ -198,6 +199,7 @@ class ModeAssetStore:
         self.overtone_payload = Path(overtone_payload) if overtone_payload else None
         self.overtone_bundled = Path(overtone_bundled) if overtone_bundled else None
         self.overtone_allow_drift = overtone_allow_drift
+        self.overtone_official = bool(overtone_official)
         self.overtone_only = overtone_only
         self.reshade_chain = reshade_chain
         self.reshade_chain_source = (
@@ -280,6 +282,32 @@ class ModeAssetStore:
         the portable build (``payload\\overtone``), then Overtone's own cache
         at ``%APPDATA%\\Overtone\\payload``.
         """
+        if self.overtone_official:
+            # Follow-official: Timbre keeps %APPDATA%\Overtone\payload in
+            # step with the official release, so take the four files from
+            # there and restage whenever they changed.  No pin is checked
+            # (the hashes move with every official build).
+            payload = find_payload_dir(self.overtone_payload, None)
+            verify_payload(payload, allow_drift=True)
+            self.overtone.mkdir(parents=True, exist_ok=True)
+            hashes: dict[str, str] = {}
+            for src, (dst, _pin) in OVERTONE_FILES.items():
+                source = payload / src
+                target = self.overtone / dst
+                hashes[src] = sha256_file(source)
+                try:
+                    identical = (
+                        target.is_file()
+                        and sha256_file(target) == hashes[src]
+                    )
+                except OSError:
+                    identical = False
+                if not identical:
+                    copy_file_atomic(source, target)
+            startup_log.log(
+                f"overtone: 官方托管，payload 取自 {payload}（随官方 Timbre 更新）"
+            )
+            return hashes
         # Presence is not enough: a staged copy from an older Overtone build
         # stayed in place after a version bump (the 26.1114 runtimes next to a
         # 26.1130 payload), so the deploy kept the old, English host.  Restage
@@ -307,7 +335,10 @@ class ModeAssetStore:
             return (not problems, "; ".join(problems) or "已准备")
         try:
             payload = find_payload_dir(self.overtone_payload, self.overtone_bundled)
-            verify_payload(payload, allow_drift=self.overtone_allow_drift)
+            verify_payload(
+                payload,
+                allow_drift=self.overtone_allow_drift or self.overtone_official,
+            )
             return True, str(payload)
         except AppError as exc:
             return False, str(exc)
@@ -319,7 +350,11 @@ class ModeAssetStore:
             if not staged.is_file():
                 problems.append(f"缺少 Overtone 资产：{staged}")
                 continue
-            if not self.overtone_allow_drift and sha256_file(staged).lower() != pin.lower():
+            if (
+                not self.overtone_allow_drift
+                and not self.overtone_official
+                and sha256_file(staged).lower() != pin.lower()
+            ):
                 problems.append(f"Overtone 资产版本不一致：{staged}")
         return problems
 
@@ -329,6 +364,8 @@ class ModeAssetStore:
             path = self.game.win64 / dst
             if not path.is_file():
                 problems.append(f"缺失：{path}")
+                continue
+            if self.overtone_official:
                 continue
             if sha256_file(path).lower() != pin.lower():
                 problems.append(f"哈希不一致：{path}")

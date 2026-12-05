@@ -13,6 +13,7 @@ from .launcher import LaunchService
 from .mode_assets import ModeAssetStore
 from .mode_switcher import ModeSwitcher
 from .overtone_mode import OvertoneLauncher
+from .overtone_mods import set_official_mode
 from .paths import (
     build_game_paths,
     detect_wwmi_dirs,
@@ -73,6 +74,11 @@ class DualModeService:
                     )
                 wwmi = detected[0].path
                 self.config.wwmi_dir = str(wwmi)
+        official = bool(getattr(self.config, "overtone_official", False))
+        # Every description helper below reads this flag: in official mode a
+        # present description is trusted regardless of its format, nothing is
+        # quarantined, and the library marker is left to the official Timbre.
+        set_official_mode(official)
         store = ModeAssetStore(
             self.paths.base,
             game,
@@ -85,11 +91,18 @@ class DualModeService:
                 else None
             ),
             overtone_bundled=(
-                self.payload_root / "overtone"
-                if self.payload_root is not None
-                else None
+                None
+                if official
+                else (
+                    self.payload_root / "overtone"
+                    if self.payload_root is not None
+                    else None
+                )
             ),
-            overtone_allow_drift=bool(self.config.overtone_allow_drift),
+            overtone_allow_drift=bool(
+                self.config.overtone_allow_drift or official
+            ),
+            overtone_official=official,
             # Overtone never chains ReShade: the DX11/DX12 payload keeps its
             # ReShade, but the Overtone plan removes dxgi.reshade.dll and does
             # not apply filter settings.
@@ -128,9 +141,13 @@ class DualModeService:
             # are described automatically; a user-installed Timbre still wins
             # when config.timbre_exe points at it.
             timbre_dir=(
-                self.payload_root / "timbre"
-                if self.payload_root is not None
-                else None
+                None
+                if official
+                else (
+                    self.payload_root / "timbre"
+                    if self.payload_root is not None
+                    else None
+                )
             ),
             intake_state=Path(self.paths.base) / "overtone-intake.json",
             # Share the launcher's description vault, so a Mod JASM wipes is

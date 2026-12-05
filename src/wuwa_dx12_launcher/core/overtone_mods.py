@@ -60,6 +60,23 @@ LIBRARY_MARKER_SUPPORT = {
     "derive": 361,
 }
 
+# Follow-official mode.  In this mode the launcher deliberately does not own
+# the description generation: the official Timbre keeps the runtime and the
+# library in lockstep (today 26.1201 writes description 66 / derive 374), so
+# every description it wrote is readable and must not be judged against the
+# pinned 26.1130.2 contract.  The payload also comes from Timbre's own
+# %APPDATA%\Overtone\payload; nothing is pinned, quarantined or lowered.
+_OFFICIAL_MODE = False
+
+
+def set_official_mode(enabled: bool) -> None:
+    global _OFFICIAL_MODE
+    _OFFICIAL_MODE = bool(enabled)
+
+
+def official_mode() -> bool:
+    return _OFFICIAL_MODE
+
 
 # --------------------------------------------------------------------------- names
 def split_disabled(folder: str) -> tuple[str, bool]:
@@ -522,12 +539,21 @@ def description_is_current(path: Path) -> bool:
     older Timbre (43) is refused as "older than this build reads", and one from
     a newer self-updated Timbre (66) as "a newer build wrote this".  Both must
     go through Timbre again, so only 63 counts as described.
+
+    In follow-official mode the deployed runtime and Timbre are the same
+    generation, so any description Timbre wrote is readable: presence is the
+    only test.
     """
+    if _OFFICIAL_MODE:
+        return (path / MOD_TOML).is_file()
     return _toml_format(path / MOD_TOML) == MIN_DESCRIPTION_FORMAT
 
 
 def description_file_is_too_new(toml: Path) -> bool:
     """True when *toml* was written by a newer build (format > 63)."""
+    if _OFFICIAL_MODE:
+        # The official runtime reads whatever the official Timbre writes.
+        return False
     version = _toml_format(toml)
     return version is not None and version > MIN_DESCRIPTION_FORMAT
 
@@ -544,6 +570,8 @@ def description_is_too_new(path: Path) -> bool:
 
 def newer_description_files(root: Path | str) -> list[Path]:
     """Every ``overtone.mod.toml`` under *root* written by a newer build."""
+    if _OFFICIAL_MODE:
+        return []
     found: list[Path] = []
     for path in Path(root).rglob(MOD_TOML):
         value = _toml_format(path)
@@ -554,6 +582,8 @@ def newer_description_files(root: Path | str) -> list[Path]:
 
 def newer_import_files(root: Path | str) -> list[Path]:
     """Every ``.overtone/import.toml`` whose ``derive`` is newer than ours."""
+    if _OFFICIAL_MODE:
+        return []
     support = LIBRARY_MARKER_SUPPORT["derive"]
     found: list[Path] = []
     for path in Path(root).rglob("import.toml"):
@@ -644,6 +674,11 @@ def normalize_library_marker(root: Path | str) -> str:
     left alone.  A timestamped copy of the old marker is kept beside it.
     Returns the lowered stanzas ("" when unchanged).
     """
+    if _OFFICIAL_MODE:
+        # The marker names the generation the official Timbre just wrote;
+        # lowering it would make the official runtime treat its own library
+        # as newer/older than itself.
+        return ""
     marker = Path(root) / STATE_DIR / LIBRARY_MARKER
     try:
         text = marker.read_text(encoding="utf-8")

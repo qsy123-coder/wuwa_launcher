@@ -69,6 +69,9 @@ class Application:
             raise
         startup_log.mark_phase("logging-ready", logs=str(self.paths.logs))
 
+        from .core.overtone_mods import set_official_mode
+
+        set_official_mode(bool(getattr(self.config, "overtone_official", False)))
         self.backup = BackupService(self.paths.backups, keep=self.config.backup_keep)
         self.deployer = Deployer(self.config, self.paths, self.backup)
         self.launcher = LaunchService(self.config, self.deployer)
@@ -102,6 +105,10 @@ class Application:
     @property
     def timbre_bundle(self) -> Path | None:
         """The Timbre copy shipped in the portable payload, if present."""
+        if bool(getattr(self.config, "overtone_official", False)):
+            # The bundled Timbre is the pinned 26.1130.2 (updater disabled);
+            # official mode must use the official build the user installed.
+            return None
         portable = getattr(self, "portable", None)
         if portable is None:
             return None
@@ -528,6 +535,7 @@ class Application:
                 preferred,
                 Path(self.config.game_root),
                 managed_mods=managed,
+                official=bool(getattr(self.config, "overtone_official", False)),
             )
             startup_log.log(
                 f"app: Overtone 库={info.get('library')} "
@@ -661,6 +669,12 @@ class Application:
                 idle_hours=float(
                     getattr(self.config, "overtone_bridge_idle_hours", 12.0) or 12.0
                 ),
+                shadow_intake=not bool(
+                    getattr(self.config, "overtone_official", False)
+                ),
+                official=bool(
+                    getattr(self.config, "overtone_official", False)
+                ),
             )
             if pid:
                 startup_log.log(
@@ -683,6 +697,10 @@ class Application:
         per-Mod cooldown stops a folder JASM keeps writing from starting
         Timbre every tick.
         """
+        if bool(getattr(self.config, "overtone_official", False)):
+            # Official mode: Timbre owns the description generation; the
+            # launcher does not run a pinned intake against a newer library.
+            return
         if not bool(getattr(self.config, "overtone_auto_intake", True)):
             return
         if not bool(getattr(self.config, "overtone_sync_mods", True)):
