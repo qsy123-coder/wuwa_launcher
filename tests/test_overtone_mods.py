@@ -174,7 +174,9 @@ class DisplayNameTests(unittest.TestCase):
             (mod / "overtone.mod.toml").write_text(
                 'format = 63\nid = "bbb"\n', encoding="utf-8"
             )
-            OvertoneModLibrary(root).sync_from_prefix()
+            report = OvertoneModLibrary(root).sync_from_prefix()
+            self.assertTrue(report.written)
+            self.assertGreater(report.serial_after, 0)
             self.assertIn(
                 'name   = "Beta"',
                 (mod / "overtone.mod.toml").read_text(encoding="utf-8"),

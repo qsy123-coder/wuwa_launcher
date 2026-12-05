@@ -1287,10 +1287,12 @@ class OvertoneModLibrary:
         # has no `name`.  Give disabled Mods a clean display name before the
         # profile is written, so the same reload that applies the toggle also
         # fixes the Wardrobe row.
+        normalized = 0
         try:
             for path in iter_mod_roots(self.root):
                 try:
-                    ensure_disabled_description_name(path)
+                    if ensure_disabled_description_name(path):
+                        normalized += 1
                 except OSError:
                     pass
         except OSError:
@@ -1390,6 +1392,14 @@ class OvertoneModLibrary:
         written, serial_before, serial_after, added, removed, refreshed = self._commit(
             transform
         )
+        if normalized and not written:
+            # The description changed but [drawn] did not.  Overtone ignores a
+            # change to a file the plan was built from, so bump the serial to
+            # make it read the library again and pick up the clean name.
+            touched = self.touch_serial()
+            if touched is not None:
+                written = True
+                serial_before, serial_after = touched
         report.written = written
         report.serial_before = serial_before
         report.serial_after = serial_after
