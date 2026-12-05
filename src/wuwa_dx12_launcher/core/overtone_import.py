@@ -230,6 +230,15 @@ def mod_fingerprint(path: Path) -> str:
         return "0:0"
 
 
+# Version 2 drops legacy verdicts on DISABLED_ Mods: a build before the
+# shadow-batch fix wrote every undescribed Mod into the state, including the
+# ones the run never staged, so those folders look "Timbre tried and failed"
+# without ever being attempted.  Forgetting them once gives each its first
+# real intake; the save that follows stores the version, so a genuine failure
+# is not retried again.
+STATE_VERSION = 2
+
+
 def load_intake_state(path: Path | None) -> dict[str, str]:
     if path is None:
         return {}
@@ -242,11 +251,18 @@ def load_intake_state(path: Path | None) -> dict[str, str]:
     tried = data.get("tried")
     if not isinstance(tried, dict):
         return {}
-    return {
+    entries = {
         str(name): str(value)
         for name, value in tried.items()
         if isinstance(name, str) and isinstance(value, str)
     }
+    if data.get("version") != STATE_VERSION:
+        entries = {
+            name: value
+            for name, value in entries.items()
+            if not Path(name).name.upper().startswith("DISABLED")
+        }
+    return entries
 
 
 def save_intake_state(path: Path | None, tried: dict[str, str]) -> None:
@@ -255,7 +271,11 @@ def save_intake_state(path: Path | None, tried: dict[str, str]) -> None:
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(
-            json.dumps({"tried": tried}, ensure_ascii=False, indent=2),
+            json.dumps(
+                {"version": STATE_VERSION, "tried": tried},
+                ensure_ascii=False,
+                indent=2,
+            ),
             encoding="utf-8",
         )
     except OSError:

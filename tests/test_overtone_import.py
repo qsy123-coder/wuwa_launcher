@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import tempfile
 import threading
 import unittest
@@ -10,6 +11,7 @@ from wuwa_dx12_launcher.core.overtone_import import (
     IntakeReport,
     find_timbre,
     mark_intake_result,
+    mod_fingerprint,
     pending_undescribed,
     undescribed_mods,
 )
@@ -216,6 +218,34 @@ class IntakeStateTests(unittest.TestCase):
                 [path.name for path in pending_undescribed(root, state)],
                 ["FX"],
             )
+
+    def test_legacy_state_forgets_disabled_mods_once(self) -> None:
+        """Files written by the old whole-library mark get one clean retry."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "Mods"
+            root.mkdir()
+            disabled = add_mod(
+                root, "character/lily/DISABLED_Beta", converted=False
+            )
+            state = Path(tmp) / "overtone-intake.json"
+            state.write_text(
+                json.dumps(
+                    {
+                        "tried": {
+                            "character/lily/DISABLED_Beta": mod_fingerprint(
+                                disabled
+                            )
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            self.assertEqual(pending_undescribed(root, state), [disabled])
+            # Any save upgrades the schema; a genuine failure then sticks.
+            mark_intake_result(root, state, [disabled])
+            self.assertEqual(pending_undescribed(root, state), [])
+            saved = json.loads(state.read_text(encoding="utf-8"))
+            self.assertEqual(saved["version"], 2)
 
     def test_helper_mod_is_not_retried_until_it_changes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
