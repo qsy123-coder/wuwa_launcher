@@ -333,6 +333,7 @@ def describe_new_mods(
             and not report.described
             and report.drops != 0
             and not getattr(report, "written_format", None)
+            and getattr(report, "retryable", True)
             and "Timbre 正在运行" not in report.error
         ):
             _log("首次热导入没有描述出 Mod，隐藏游戏窗口重试一次")

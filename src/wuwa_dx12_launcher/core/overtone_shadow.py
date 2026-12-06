@@ -17,6 +17,7 @@ disturbed.  If the staging or Timbre run fails, nothing is copied back.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -29,6 +30,7 @@ from typing import Callable
 
 from . import startup_log
 from .overtone_mods import (
+    DISABLED_PREFIX,
     MIN_DESCRIPTION_FORMAT,
     MOD_TOML,
     STATE_DIR,
@@ -36,6 +38,7 @@ from .overtone_mods import (
     description_file_is_current,
     official_mode,
     quarantine_newer_metadata,
+    split_disabled,
     strip_newer_metadata,
 )
 
@@ -58,6 +61,9 @@ class ShadowIntakeReport:
     # is a version-pairing failure, not a slow import.
     written_format: int | None = None
     expected_format: int | None = None
+    # False when hiding the game window cannot help (e.g. JASM renamed the
+    # target during the import and the staged path no longer resolves).
+    retryable: bool = True
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -69,6 +75,7 @@ class ShadowIntakeReport:
             "drops": self.drops,
             "written_format": self.written_format,
             "expected_format": self.expected_format,
+            "retryable": self.retryable,
         }
 
     def summary(self) -> str:
@@ -168,6 +175,58 @@ def _zero_drops_reason() -> str:
         "检查 Mod 根目录是否有 mod.ini / 其他 *.ini，"
         "或 Timbre 是否已经载入该库"
     )
+
+
+def _jasm_id(path: Path) -> str:
+    try:
+        data = json.loads(
+            (path / ".JASM_ModConfig.json").read_text(
+                encoding="utf-8", errors="replace"
+            )
+        )
+        value = data.get("Id") if isinstance(data, dict) else None
+        return str(value or "")
+    except (OSError, ValueError):
+        return ""
+
+
+def _resolve_live_mod(live: Path, staged: Path) -> Path:
+    """Follow a Mod JASM renamed while Timbre was describing it.
+
+    JASM toggles a Mod by renaming its folder (``xxx`` <-> ``DISABLED_xxx``).
+    The staged Mod keeps the name it had when the import started, so the
+    copy-back path can disappear mid-import (WinError 3).  Prefer the exact
+    path, then the other prefix, then the same ``.JASM_ModConfig.json`` id
+    among the siblings.
+    """
+    if live.is_dir():
+        return live
+    parent = live.parent
+    clean, disabled = split_disabled(live.name)
+    candidates: list[Path] = []
+    if disabled:
+        candidates.append(parent / clean)
+    else:
+        candidates.append(parent / (DISABLED_PREFIX + live.name))
+        candidates.append(parent / ("DISABLED" + live.name))
+    for candidate in candidates:
+        try:
+            if candidate.is_dir():
+                return candidate
+        except OSError:
+            continue
+    wanted = _jasm_id(staged)
+    if wanted:
+        try:
+            for child in parent.iterdir():
+                try:
+                    if child.is_dir() and _jasm_id(child) == wanted:
+                        return child
+                except OSError:
+                    continue
+        except OSError:
+            pass
+    return live
 
 
 def _same_file(first: Path, second: Path) -> bool:
@@ -441,7 +500,12 @@ def shadow_intake(
             )
             toml = candidates[0]
             relative = toml.relative_to(staged)
-            target = live / relative
+            target_live = _resolve_live_mod(live, staged)
+            if target_live != live:
+                startup_log.log(
+                    f"overtone-shadow: 目标已改名 {live} -> {target_live}"
+                )
+            target = target_live / relative
             # A description from another Timbre generation is worse than no
             # description: the profile would name an id the runtime refuses,
             # and the whole library can drop to "0 mods drawn".  Quarantine it
@@ -464,11 +528,11 @@ def shadow_intake(
             # The live Mod may still carry a newer build's description and
             # import state; Timbre cannot overwrite that and the runtime
             # cannot read it.  Move it aside before the fresh copy lands.
-            moved = quarantine_newer_metadata(live)
+            moved = quarantine_newer_metadata(target_live)
             if moved:
                 startup_log.log(
                     "overtone-shadow: 移开新版描述/状态 "
-                    f"{live}: "
+                    f"{target_live}: "
                     + ", ".join(str(path) for path, _ in moved[:4])
                 )
             last_error: OSError | None = None
@@ -498,8 +562,11 @@ def shadow_intake(
                     copied = True
             if not copied:
                 startup_log.log(
-                    f"overtone-shadow: 写回 {live} 失败: {last_error}", "WARNING"
+                    f"overtone-shadow: 写回 {target_live} 失败: {last_error}", "WARNING"
                 )
+                # The target was deleted or is locked; hiding the game window
+                # cannot change either, so do not make the caller try it.
+                report.retryable = False
                 continue
             staged_meta = toml.parent / STATE_DIR
             if staged_meta.is_dir():
@@ -509,10 +576,11 @@ def shadow_intake(
                     )
                 except OSError as exc:
                     startup_log.log(
-                        f"overtone-shadow: 复制 {live}\\.overtone 失败: {exc}", "WARNING"
+                        f"overtone-shadow: 复制 {target_live}\\.overtone 失败: {exc}",
+                        "WARNING",
                     )
-            report.described.append(str(live))
-            startup_log.log(f"overtone-shadow: 已写回 {live}")
+            report.described.append(str(target_live))
+            startup_log.log(f"overtone-shadow: 已写回 {target_live}")
         if not report.described and not report.error:
             if report.drops == 0:
                 report.error = _zero_drops_reason()

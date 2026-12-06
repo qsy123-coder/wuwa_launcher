@@ -253,6 +253,64 @@ class ShadowIntakeTests(unittest.TestCase):
             self.assertIn("format 66", report.error)
             self.assertFalse((mod / "overtone.mod.toml").exists())
 
+    def test_copy_back_follows_a_jasm_rename_during_the_import(self) -> None:
+        """JASM toggles by renaming; the staged path goes stale mid-import."""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            mod = make_mod(base)
+            (mod / ".JASM_ModConfig.json").write_text(
+                '{"Id": "stable-id"}', encoding="utf-8"
+            )
+            real = make_appdata(base)
+            renamed = mod.parent / ("DISABLED_" + mod.name)
+
+            def fake(work: Path, env: dict[str, str], timeout: float):
+                stage = work / "Mods" / mod.name
+                (stage / "overtone.mod.toml").write_text(
+                    'format = 63\nid = "new"\n', encoding="utf-8"
+                )
+                log = Path(env["LOCALAPPDATA"]) / "Overtone" / "timbre.log"
+                log.parent.mkdir(parents=True, exist_ok=True)
+                log.write_text(
+                    "intake  took 1 drops in: 1 described | ms=1\n",
+                    encoding="utf-8",
+                )
+                mod.rename(renamed)
+                return True, log.read_text(encoding="utf-8")
+
+            report = self._run(mod, base, real, fake)
+
+            self.assertEqual(report.error, "")
+            self.assertEqual(report.described, [str(renamed)])
+            self.assertTrue((renamed / "overtone.mod.toml").is_file())
+            self.assertFalse(mod.exists())
+
+    def test_copy_back_follows_a_rename_by_jasm_id(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            mod = make_mod(base)
+            (mod / ".JASM_ModConfig.json").write_text(
+                '{"Id": "stable-id"}', encoding="utf-8"
+            )
+            real = make_appdata(base)
+            renamed = mod.parent / "Completely Different Name"
+
+            def fake(work: Path, env: dict[str, str], timeout: float):
+                stage = work / "Mods" / mod.name
+                (stage / "overtone.mod.toml").write_text(
+                    'format = 63\nid = "new"\n', encoding="utf-8"
+                )
+                log = Path(env["LOCALAPPDATA"]) / "Overtone" / "timbre.log"
+                log.parent.mkdir(parents=True, exist_ok=True)
+                log.write_text("intake took 1 drops\n", encoding="utf-8")
+                mod.rename(renamed)
+                return True, log.read_text(encoding="utf-8")
+
+            report = self._run(mod, base, real, fake)
+
+            self.assertEqual(report.error, "")
+            self.assertTrue((renamed / "overtone.mod.toml").is_file())
+
     def test_failure_leaves_the_live_mod_untouched(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
