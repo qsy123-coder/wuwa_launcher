@@ -53,20 +53,46 @@ class PayloadManifest:
             created=str(data.get("created", "")),
         )
 
-    def verify(self, payload_root: Path) -> list[str]:
+    def verify(
+        self,
+        payload_root: Path,
+        only: tuple[str, ...] | None = None,
+        hash: bool = True,
+    ) -> list[str]:
+        """Report every file that is missing, the wrong size or the wrong hash.
+
+        ``only`` limits the check to those top-level subtrees (``XXMI``,
+        ``dx12``...), so a mode that never touches a subtree does not fail on
+        it.  ``hash=False`` keeps the cheap stat pass for diagnostics.
+
+        A file that exists but cannot be opened is a problem, not an
+        exception: an OneDrive placeholder that is still syncing, an
+        antivirus scanning a fresh extraction and a half-copied tree all make
+        ``open`` raise here, and the old code turned that into a traceback
+        instead of E039 with the names in it.
+        """
         problems: list[str] = []
         if not self.files:
             return ["payload 清单为空"]
+        prefixes = tuple(f"{item.strip('/')}/" for item in (only or ()))
         for item in self.files:
+            if prefixes and not any(
+                item.path.replace("\\", "/").startswith(prefix)
+                for prefix in prefixes
+            ):
+                continue
             target = payload_root / item.path
-            if not target.is_file():
-                problems.append(f"缺失：{item.path}")
-                continue
-            if item.size and target.stat().st_size != item.size:
-                problems.append(f"大小不符：{item.path}")
-                continue
-            if item.sha256 and sha256_file(target) != item.sha256:
-                problems.append(f"哈希不符：{item.path}")
+            try:
+                if not target.is_file():
+                    problems.append(f"缺失：{item.path}")
+                    continue
+                if item.size and target.stat().st_size != item.size:
+                    problems.append(f"大小不符：{item.path}")
+                    continue
+                if hash and item.sha256 and sha256_file(target) != item.sha256:
+                    problems.append(f"哈希不符：{item.path}")
+            except OSError as exc:
+                problems.append(f"无法读取：{item.path}（{exc.strerror or exc}）")
         return problems
 
 
@@ -85,8 +111,10 @@ class PayloadStore:
             )
         return PayloadManifest.load(self.manifest_path)
 
-    def verify(self) -> list[str]:
-        return self.manifest().verify(self.root)
+    def verify(
+        self, only: tuple[str, ...] | None = None, hash: bool = True
+    ) -> list[str]:
+        return self.manifest().verify(self.root, only, hash)
 
     def ensure_xxmi(
         self,

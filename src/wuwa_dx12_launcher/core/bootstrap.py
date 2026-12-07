@@ -23,7 +23,7 @@ from .paths import (
     missing_xxmi_parts,
     normalize_game_path,
 )
-from .payload import PayloadStore
+from .payload import PayloadManifest, PayloadStore
 from .dlss5_runtime import select_runtime
 from .portable_paths import PortablePaths
 from .xxmi_security import normalize_extra_libraries, sign_config_values
@@ -284,6 +284,80 @@ class BootstrapService:
                 return resolved, missing_xxmi_parts(resolved.parent)
         return None
 
+    # --------------------------------------------------------------- payload
+    def _verify_payload(
+        self,
+        only: tuple[str, ...] | None,
+        manifest: PayloadManifest,
+    ) -> list[str]:
+        """Verify what this run will use; report the bad files before raising.
+
+        A payload check used to be silent: E039 reached the user with no file
+        names, 一键修复 re-ran the same check and nothing new was learnt.  The
+        full list now goes to startup.log and data\\logs\\payload-verify.txt,
+        which 导出诊断 carries.
+        """
+        if self.config.skip_payload_verify_for == manifest.version:
+            startup_log.log(
+                f"bootstrap: 用户选择跳过便携包校验（payload {manifest.version}）",
+                "WARNING",
+            )
+            return []
+        problems = self.payload.verify(only)
+        if problems:
+            self._report_payload_problems(problems)
+        return problems
+
+    def _report_payload_problems(self, problems: list[str]) -> None:
+        for line in problems[:200]:
+            startup_log.log(f"bootstrap: 便携包校验：{line}", "ERROR")
+        if len(problems) > 200:
+            startup_log.log(
+                f"bootstrap: 便携包校验：另有 {len(problems) - 200} 个文件未列出",
+                "ERROR",
+            )
+        try:
+            logs = self.portable.data / "logs"
+            logs.mkdir(parents=True, exist_ok=True)
+            (logs / "payload-verify.txt").write_text(
+                "\n".join(problems) + "\n", encoding="utf-8"
+            )
+        except OSError as exc:
+            startup_log.log(f"bootstrap: 写 payload-verify.txt 失败: {exc}", "WARNING")
+
+    @staticmethod
+    def _payload_problem_message(
+        problems: list[str],
+        manifest: PayloadManifest,
+        label: str = "便携包核心校验失败",
+    ) -> str:
+        head = "；".join(problems[:2])
+        extra = f" 等 {len(problems)} 个文件" if len(problems) > 2 else ""
+        return f"{label}：{head}{extra}（共 {len(manifest.files)} 个文件）"
+
+    def skip_payload_verify(self) -> str:
+        """Accept the current payload despite a failed check (user opt-in).
+
+        Scoped to this manifest version: a re-extracted or updated payload
+        gets verified again instead of inheriting the skip.
+        """
+        try:
+            version = self.payload.manifest().version
+        except AppError:
+            version = ""
+        self.config.skip_payload_verify_for = version
+        return version
+
+    def _mark_payload(self, manifest: PayloadManifest) -> None:
+        try:
+            (self.portable.data / "payload.version").write_text(
+                manifest.version, encoding="utf-8"
+            )
+        except OSError as exc:
+            startup_log.log(f"bootstrap: 写 payload.version 失败: {exc}", "WARNING")
+        if self.config.skip_payload_verify_for:
+            self.config.skip_payload_verify_for = ""
+
     # ------------------------------------------------------------------ run
     def _run_overtone_only(self, progress: Progress | None = None) -> BootstrapResult:
         """First run of a bundle that ships only the DX12 Overtone runtime.
@@ -304,15 +378,17 @@ class BootstrapService:
         if first_payload:
             if progress:
                 progress("正在校验 Overtone 便携包 ...")
-            problems = self.payload.verify()
+            problems = self._verify_payload(None, manifest)
             if problems:
                 raise AppError(
                     ErrorCode.ASSET_PREPARE_FAILED,
-                    "Overtone 便携包校验失败",
-                    hint="重新解压 Overtone 便携包",
+                    self._payload_problem_message(
+                        problems, manifest, "Overtone 便携包校验失败"
+                    ),
+                    hint="重新解压 Overtone 便携包，或点「跳过校验并继续」",
                     context={"problems": problems[:20]},
                 )
-            marker.write_text(manifest.version, encoding="utf-8")
+            self._mark_payload(manifest)
 
         if progress:
             progress("正在查找鸣潮 ...")
@@ -359,18 +435,6 @@ class BootstrapService:
             first_payload = marker.read_text(encoding="utf-8").strip() != manifest.version
         except OSError:
             pass
-        if first_payload:
-            if progress:
-                progress("正在校验便携包核心 ...")
-            problems = self.payload.verify()
-            if problems:
-                raise AppError(
-                    ErrorCode.ASSET_PREPARE_FAILED,
-                    "便携包核心校验失败",
-                    hint="重新解压完整便携包，或运行一键修复",
-                    context={"problems": problems[:20]},
-                )
-            marker.write_text(manifest.version, encoding="utf-8")
 
         if progress:
             progress("正在查找鸣潮 ...")
@@ -378,6 +442,26 @@ class BootstrapService:
         game = build_game_paths(game_root)
 
         existing = None if self.config.use_bundled_xxmi else self.find_existing_xxmi()
+
+        if first_payload:
+            # Check only the subtrees this run touches: with a working user
+            # install the bundled 580 MB XXMI is never opened, and one
+            # unreadable file in it used to block every launch with E039.
+            needed = ["dx12", "overtone", "runtimes", "timbre"]
+            if existing is None:
+                needed.append("XXMI")
+            if progress:
+                progress("正在校验便携包核心 ...")
+            problems = self._verify_payload(tuple(needed), manifest)
+            if problems:
+                raise AppError(
+                    ErrorCode.ASSET_PREPARE_FAILED,
+                    self._payload_problem_message(problems, manifest),
+                    hint="重新解压完整便携包，或点「跳过校验并继续」",
+                    context={"problems": problems[:20], "checked": needed},
+                )
+            self._mark_payload(manifest)
+
         hint = ""
         wwmi_found = ""
         if existing is not None:

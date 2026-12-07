@@ -335,11 +335,21 @@ def _summary(app: Any | None, reason: str, stage: Path) -> dict[str, object]:
         try:
             from .payload import PayloadStore
 
-            manifest = PayloadStore(Path(app.portable.payload)).manifest()
+            payload_root = Path(app.portable.payload)
+            manifest = PayloadStore(payload_root).manifest()
             data["payload_manifest"] = {
                 "version": manifest.version,
                 "created": manifest.created,
                 "files": len(manifest.files),
+            }
+            # Missing / half-copied files only: hashing 1.2 GB during
+            # 导出诊断 is not worth it, and those two failures are the ones
+            # that survive a re-extract badly enough to need support.
+            problems = manifest.verify(payload_root, hash=False)
+            data["payload_verify"] = {
+                "checked": len(manifest.files),
+                "problem_count": len(problems),
+                "problems": problems[:50],
             }
         except Exception as exc:
             data["payload_manifest_error"] = str(exc)

@@ -331,6 +331,7 @@ class SimpleWindow(ctk.CTk):
     # ------------------------------------------------------------------ prepare
     def _prepare(self) -> None:
         self._start_ready = False
+        self.download.grid_remove()
         self._set_busy(True, "正在准备运行环境 ...")
         self.primary.configure(text="正在准备 ...")
         self._thread(
@@ -342,6 +343,12 @@ class SimpleWindow(ctk.CTk):
     def _prepared(self, result) -> None:
         self._result = result if isinstance(result, dict) else self._result
         self._ready = True
+        if self.download.winfo_ismapped():
+            self.download.configure(
+                text="打开鸣潮官网下载",
+                command=lambda: webbrowser.open(GAME_DOWNLOAD),
+            )
+            self.download.grid_remove()
         self._prepared_wwmi = self.app.config.wwmi_dir
         self._refresh_values()
         self._set_busy(False, "准备好了。选择启动方式，点“开始游戏”。")
@@ -386,9 +393,35 @@ class SimpleWindow(ctk.CTk):
                 self.download.grid()
                 self.status.configure(text="第一次使用：先告诉我鸣潮装在哪里。")
                 return
+            if exc.code == ErrorCode.ASSET_PREPARE_FAILED:
+                self._offer_payload_skip()
         self.status.configure(text=f"准备失败：{exc}")
         self.primary.configure(text="一键修复", state="normal")
         self.primary.configure(command=self.repair)
+
+    def _offer_payload_skip(self) -> None:
+        """E039: the payload has files the launcher cannot read or hash.
+
+        The whole list is in data\\logs\\payload-verify.txt and in the
+        diagnostics bundle.  A file stuck in an OneDrive placeholder or held
+        by an antivirus is not a broken install, so offer the escape hatch
+        instead of leaving the user in a repair loop.
+        """
+        self.download.configure(
+            text="跳过校验并继续", command=self._skip_payload_verify
+        )
+        self.download.grid()
+
+    def _skip_payload_verify(self) -> None:
+        if self._busy:
+            return
+        if self.app.bootstrap is not None:
+            version = self.app.bootstrap.skip_payload_verify()
+        else:
+            version = ""
+        if version:
+            self.app.save_config()
+        self._prepare()
 
     def _refresh_values(self) -> None:
         config = self.app.config

@@ -11,6 +11,7 @@ from unittest.mock import patch
 from wuwa_dx12_launcher.core import bootstrap as bootstrap_module
 from wuwa_dx12_launcher.core.bootstrap import BootstrapService
 from wuwa_dx12_launcher.core.config import AppConfig
+from wuwa_dx12_launcher.core.errors import AppError, ErrorCode
 from wuwa_dx12_launcher.core.mods import count_mods
 from wuwa_dx12_launcher.core.paths import (
     expected_xxmi_exe,
@@ -205,6 +206,49 @@ class PayloadTests(unittest.TestCase):
             self.assertTrue(store.ensure_xxmi(dest))
             self.assertTrue((dest / "WWMI" / "d3dx.ini").is_file())
             self.assertFalse(store.ensure_xxmi(dest))
+
+    def test_verify_only_checks_requested_subtrees(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            payload = make_payload(base)
+            manifest = PayloadManifest.load(payload / "manifest.json")
+            # A damaged file that only the XXMI subtree covers must not leak
+            # into a dx12-only check, and vice versa.  Same length, so the
+            # size pass passes and the hash pass is what reports it.
+            (payload / "XXMI" / "WWMI" / "d3d11.dll").write_bytes(b"WWMI")
+            self.assertEqual(manifest.verify(payload, only=("dx12",)), [])
+            problems = manifest.verify(payload, only=("XXMI",))
+            self.assertEqual(len(problems), 1)
+            self.assertIn("XXMI/WWMI/d3d11.dll", problems[0])
+            self.assertIn("哈希不符", problems[0])
+
+    def test_verify_reports_unreadable_file_instead_of_raising(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            payload = make_payload(base)
+            manifest = PayloadManifest.load(payload / "manifest.json")
+            # OneDrive placeholders and an antivirus holding a freshly
+            # extracted DLL both surface as OSError from open(); E039 has to
+            # carry the name instead of a traceback.
+            thrown = OSError(22, "Invalid argument")
+
+            def boom(_path):
+                raise thrown
+
+            expected = [item.path for item in manifest.files if item.path.startswith("dx12/")]
+            with patch("wuwa_dx12_launcher.core.payload.sha256_file", boom):
+                problems = manifest.verify(payload, only=("dx12",))
+            self.assertEqual(len(problems), len(expected))
+            self.assertTrue(all(problem.startswith("无法读取：") for problem in problems))
+
+    def test_verify_without_hash_skips_reading(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            payload = make_payload(base)
+            manifest = PayloadManifest.load(payload / "manifest.json")
+            (payload / "dx12" / "dxgi.dll").write_bytes(b"x" * 20)
+            self.assertEqual(manifest.verify(payload, hash=False), ["大小不符：dx12/dxgi.dll"])
+            self.assertTrue(manifest.verify(payload))
 
 
 class XxmiSelectionTests(unittest.TestCase):
@@ -479,6 +523,101 @@ class BootstrapTests(unittest.TestCase):
             self.assertFalse(
                 (portable.xxmi / "WWMI" / "Mods" / "CharB").exists()
             )
+
+
+class PayloadFailureTests(unittest.TestCase):
+    def _patches(self, base: Path):
+        return (
+            patch.object(
+                bootstrap_module, "logical_drives", return_value=[]
+            ),
+            patch.dict(os.environ, {"APPDATA": str(base / "appdata")}),
+            patch(
+                "wuwa_dx12_launcher.core.mode_assets.get_file_version_info",
+                return_value={"ProductName": "ReShade", "FileVersion": "6.8.0.3"},
+            ),
+        )
+
+    def test_e039_names_the_bad_file_and_skip_unblocks(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            game_root = make_game(base)
+            payload = make_payload(base)
+            portable = PortablePaths.create(base)
+            portable.ensure()
+            (payload / "dx12" / "dxgi.dll").write_bytes(b"x" * 20)
+            config = AppConfig(
+                game_root=str(game_root), resource_tier="hd", portable=True
+            )
+            service = BootstrapService(portable, config)
+            drives, appdata, versions = self._patches(base)
+            with patch.object(
+                BootstrapService, "find_existing_xxmi", return_value=None
+            ), drives, appdata, versions:
+                with self.assertRaises(AppError) as caught:
+                    service.run()
+
+            self.assertEqual(caught.exception.code, ErrorCode.ASSET_PREPARE_FAILED)
+            message = str(caught.exception)
+            self.assertIn("dx12/dxgi.dll", message)
+            self.assertIn("大小不符", message)
+            self.assertTrue(
+                (portable.data / "logs" / "payload-verify.txt").is_file()
+            )
+
+            # The user accepts the payload; the next prepare must not re-run
+            # the check for this manifest version, and must clear the flag.
+            self.assertEqual(service.skip_payload_verify(), "test-1")
+            drives, appdata, versions = self._patches(base)
+            with patch.object(
+                BootstrapService, "find_existing_xxmi", return_value=None
+            ), drives, appdata, versions:
+                result = service.run()
+            self.assertEqual(result.payload_version, "test-1")
+            self.assertEqual(config.skip_payload_verify_for, "")
+            self.assertEqual(
+                (portable.data / "payload.version").read_text(encoding="utf-8"),
+                "test-1",
+            )
+
+    def test_damaged_bundled_xxmi_does_not_block_a_user_install(self) -> None:
+        """A broken file in the unused bundled XXMI must not raise E039."""
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            game_root = make_game(base)
+            payload = make_payload(base)
+            (payload / "XXMI" / "WWMI" / "d3dx_user.ini").write_text(
+                "[Constants]\n# damaged\n", encoding="utf-8"
+            )
+            portable = PortablePaths.create(base)
+            portable.ensure()
+            existing = base / "XXMI"
+            (existing / "WWMI" / "reshade").mkdir(parents=True)
+            (existing / "Resources" / "Bin").mkdir(parents=True)
+            (existing / "WWMI" / "d3dx.ini").write_text("[Loader]\n", encoding="utf-8")
+            (existing / "WWMI" / "d3dx_user.ini").write_text(
+                "[Constants]\n", encoding="utf-8"
+            )
+            (existing / "WWMI" / "d3d11.dll").write_bytes(b"wwmi")
+            (existing / "WWMI" / "d3dcompiler_47.dll").write_bytes(b"compiler")
+            (existing / "WWMI" / "reshade" / "d3d12.dll").write_bytes(b"reshade")
+            (existing / "Resources" / "Bin" / "XXMI Launcher.exe").write_bytes(b"MZ")
+            config = AppConfig(
+                game_root=str(game_root),
+                wwmi_dir=str(existing / "WWMI"),
+                xxmi_exe=str(existing / "Resources" / "Bin" / "XXMI Launcher.exe"),
+                resource_tier="hd",
+                portable=True,
+            )
+            service = BootstrapService(portable, config)
+            drives, appdata, versions = self._patches(base)
+            with patch.object(
+                bootstrap_module, "detect_xxmi_exe", return_value=None
+            ), drives, appdata, versions:
+                result = service.run()
+
+            self.assertFalse(result.bundled_xxmi)
+            self.assertEqual(result.xxmi, existing.resolve())
 
 
 if __name__ == "__main__":

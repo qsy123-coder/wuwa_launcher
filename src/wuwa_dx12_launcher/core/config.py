@@ -82,6 +82,10 @@ class AppConfig:
     portable: bool = False
     bootstrapped: bool = False
     payload_version: str = ""
+    # E039 的逃生口：用户确认便携包文件完好（OneDrive 未同步完、杀软占用
+    # 等情况会让哈希/读取失败）时，界面提供「跳过校验并继续」。只对这一个
+    # payload 版本生效：校验通过或换包后自动清空。
+    skip_payload_verify_for: str = ""
     update_base_url: str = "https://CDN_BASE_URL/wuwa/"
     auto_check_update: bool = True
     advanced_ui: bool = False
