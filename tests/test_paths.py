@@ -10,6 +10,7 @@ from wuwa_dx12_launcher.core.config import AppConfig
 from wuwa_dx12_launcher.core.paths import (
     build_game_paths,
     check_environment,
+    clean_path_input,
     detect_addon,
     detect_tiers,
     find_wwmi_near,
@@ -231,6 +232,27 @@ class PathTests(unittest.TestCase):
             empty = Path(temp) / "empty"
             empty.mkdir()
             self.assertIsNone(find_wwmi_near(empty))
+
+
+class CleanPathInputTests(unittest.TestCase):
+    def test_strips_explorer_copy_quotes(self) -> None:
+        self.assertEqual(
+            clean_path_input('"D:\\XXMI\\WWMI"'), "D:\\XXMI\\WWMI"
+        )
+        self.assertEqual(
+            clean_path_input("  'D:\\模组\\WWMI'  "), "D:\\模组\\WWMI"
+        )
+
+    def test_expands_environment_variables(self) -> None:
+        with patch.dict(os.environ, {"WUWA_TEST_ROOT": "D:\\XXMI"}):
+            self.assertEqual(
+                clean_path_input("%WUWA_TEST_ROOT%\\WWMI"), "D:\\XXMI\\WWMI"
+            )
+
+    def test_keeps_chinese_characters(self) -> None:
+        self.assertEqual(
+            clean_path_input("D:\\mod管理器\\WWMI"), "D:\\mod管理器\\WWMI"
+        )
 
 
 if __name__ == "__main__":

@@ -399,6 +399,20 @@ def wwmi_version(path: Path) -> str:
     return match.group(1) if match else ""
 
 
+def clean_path_input(value: str | Path) -> str:
+    """Normalize a path typed or pasted into a settings entry.
+
+    Explorer's "Copy as path" adds double quotes; users also paste
+    ``%USERPROFILE%``-style paths or surrounding whitespace.  None of those
+    should make a valid WWMI/XXMI folder look invalid.  The path itself is
+    left untouched otherwise (Chinese characters included).
+    """
+    text = str(value).strip()
+    if len(text) >= 2 and text[0] == text[-1] and text[0] in {"'", '"'}:
+        text = text[1:-1].strip()
+    return os.path.expandvars(os.path.expanduser(text))
+
+
 def validate_wwmi_dir(path: Path | str) -> bool:
     target = Path(path)
     try:

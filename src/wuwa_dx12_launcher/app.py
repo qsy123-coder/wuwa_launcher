@@ -119,12 +119,14 @@ class Application:
         self.config.save(self.paths.config)
 
     def _avoid_non_ascii_xxmi(self) -> None:
-        """Use the ASCII bundle when the configured XXMI path has CJK text.
+        """Warn about a CJK XXMI path without overriding the user's choice.
 
-        3DMigoto/XXMI can start a game from a path like ``C:\\新建文件夹\\XXMI``
-        and then the game exits right after swap-chain creation because the
-        loader cannot resolve its own relative files.  The bundled ``data\\XXMI``
-        is ASCII and already installed, so switch to it before preparing.
+        3DMigoto/XXMI may fail to load from a path like ``C:\\新建文件夹\\XXMI``
+        (the game exits right after swap-chain creation), but the launcher no
+        longer replaces the folder the user picked in settings: that made a
+        selected Chinese path look like it "could not be changed", with the
+        field silently snapping back to the bundle.  Keep the path and let the
+        existing launch-failure fallback offer the bundled XXMI.
         """
         portable = self.portable
         if portable is None or not self.config.wwmi_dir:
@@ -132,24 +134,16 @@ class Application:
         root = xxmi_root_from_wwmi(self.config.wwmi_dir)
         if str(root).isascii():
             return
-        bundled = portable.xxmi
-        if not is_xxmi_ready(bundled):
-            return
         try:
-            if root.resolve() == bundled.resolve():
+            if root.resolve() == portable.xxmi.resolve():
                 return
         except OSError:
             pass
         startup_log.log(
-            "app: 自选 XXMI 路径含非 ASCII 字符，3DMigoto 无法稳定加载: "
-            f"{root}；自动改用内置 {bundled}",
+            "app: XXMI 路径含非 ASCII 字符，仍按用户选择启动: "
+            f"{root}；若 DX11 启动后立即退出，请改用纯英文路径或内置 XXMI",
             "WARNING",
         )
-        self.config.wwmi_dir = str(bundled / "WWMI")
-        self.config.xxmi_exe = str(expected_xxmi_exe(bundled / "WWMI"))
-        self.config.use_bundled_xxmi = True
-        self.save_config()
-        self._reset_conflict_markers()
 
     def _reset_conflict_markers(self) -> None:
         if self.portable is None:

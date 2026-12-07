@@ -11,6 +11,7 @@ import customtkinter as ctk
 from ..core.diagnostics import get_logger, setup_logging
 from ..core.paths import (
     check_environment,
+    clean_path_input,
     detect_game_roots,
     detect_wwmi_dirs,
     detect_xxmi_exe,
@@ -72,6 +73,9 @@ class SettingsWindow(ctk.CTkToplevel):
             value=bool(getattr(config, "overtone_official", False))
         )
         self.status_var = ctk.StringVar(value="")
+        # Warn about a Chinese/non-ASCII XXMI path once per window instead of
+        # silently replacing the user's choice with the bundled tree.
+        self._non_ascii_warned = False
 
         self.grid_columnconfigure(0, weight=1)
         self.grid_rowconfigure(0, weight=1)
@@ -683,6 +687,25 @@ class SettingsWindow(ctk.CTkToplevel):
         self.status_var.set(f"已自动补全 XXMI：{root}")
         return True
 
+    def _warn_non_ascii(self, root: Path) -> None:
+        """Keep the user's Chinese path, but say clearly what may happen."""
+        if self._non_ascii_warned:
+            return
+        self._non_ascii_warned = True
+        get_logger().warning(
+            "设置：XXMI 路径含非 ASCII 字符 %s；按用户选择保存，"
+            "若 DX11 启动失败请改用纯英文路径或内置 XXMI",
+            root,
+        )
+        show_warning(
+            self,
+            "所选 XXMI 路径包含中文/非 ASCII 字符：\n"
+            f"{root}\n\n"
+            "部分 3DMigoto/XXMI 版本会因此启动失败。启动器会按你的选择保存并"
+            "使用这个目录；如果 DX11 启动后立即退出，请把 XXMI 放到纯英文路径，"
+            "或在主界面点“一键修复”改用内置 XXMI。",
+        )
+
     def _fallback_to_bundled(self, root: Path, reason: str) -> bool:
         """Switch the fields to data\\XXMI; True when the bundle exists."""
         bundled = self._bundled_wwmi()
@@ -696,6 +719,12 @@ class SettingsWindow(ctk.CTkToplevel):
         )
         self._apply_wwmi(bundled)
         self.status_var.set(f"已自动改用内置 XXMI：{bundled}")
+        show_warning(
+            self,
+            f"自选 XXMI 不可用（{reason}）：\n{root}\n\n"
+            f"已自动改用内置 XXMI：\n{bundled}\n\n"
+            "内置 XXMI 是默认兜底路径，不含你原来的 Mod。",
+        )
         return True
 
     def _warn_incomplete_xxmi(self, root: Path) -> bool:
@@ -705,10 +734,10 @@ class SettingsWindow(ctk.CTkToplevel):
             return True
         detail = "、".join(missing)
         get_logger().warning("设置：XXMI 不完整 %s（缺少 %s）", root, detail)
-        # 3DMigoto/XXMI frequently fails to load when its own directory contains
-        # non-ASCII characters (C:\新建文件夹\XXMI); repairing such a tree only
-        # makes the game start and exit immediately.  Use the ASCII bundle.
-        if str(root).isascii() and self._repair_incomplete_xxmi(root):
+        # Repair before judging the path: the copy is Unicode-safe, and the
+        # user may deliberately keep a Chinese folder.  Only fall back when the
+        # tree still cannot be made complete.
+        if self._repair_incomplete_xxmi(root):
             return True
         if self._fallback_to_bundled(root, f"缺少 {detail}"):
             return False
@@ -725,6 +754,7 @@ class SettingsWindow(ctk.CTkToplevel):
         path = filedialog.askdirectory(parent=self, title="选择 WWMI 目录（或 XXMI 根目录）")
         if not path:
             return
+        path = clean_path_input(path)
         normalized = normalize_wwmi_selection(path)
         if normalized is None:
             # Picking ...\WWMI\Mods, ...\WWMI\Core or the launcher root is the
@@ -733,10 +763,8 @@ class SettingsWindow(ctk.CTkToplevel):
             if nearby is not None:
                 get_logger().info("设置：WWMI 选择 %s 自动识别为 %s", path, nearby)
                 nearby_root = xxmi_root_from_wwmi(nearby)
-                if not str(nearby_root).isascii() and self._fallback_to_bundled(
-                    nearby_root, "路径包含非 ASCII 字符"
-                ):
-                    return
+                if not str(nearby_root).isascii():
+                    self._warn_non_ascii(nearby_root)
                 if not self._warn_incomplete_xxmi(nearby_root):
                     return
                 self._apply_wwmi(nearby)
@@ -783,10 +811,8 @@ class SettingsWindow(ctk.CTkToplevel):
             return
         get_logger().info("设置：WWMI 目录 %s", normalized)
         normalized_root = xxmi_root_from_wwmi(normalized)
-        if not str(normalized_root).isascii() and self._fallback_to_bundled(
-            normalized_root, "路径包含非 ASCII 字符"
-        ):
-            return
+        if not str(normalized_root).isascii():
+            self._warn_non_ascii(normalized_root)
         if not self._warn_incomplete_xxmi(normalized_root):
             return
         self._apply_wwmi(normalized)
@@ -799,6 +825,7 @@ class SettingsWindow(ctk.CTkToplevel):
         )
         if not path:
             return
+        path = clean_path_input(path)
         parent = Path(path).parent
         if parent.name.lower() == "bin" and parent.parent.name.lower() == "resources":
             root = parent.parent.parent
@@ -814,10 +841,8 @@ class SettingsWindow(ctk.CTkToplevel):
                 "保持使用内置 XXMI 即可，主界面“一键修复”会导入旧 Mods。",
             )
             return
-        if not str(root).isascii() and self._fallback_to_bundled(
-            root, "路径包含非 ASCII 字符"
-        ):
-            return
+        if not str(root).isascii():
+            self._warn_non_ascii(root)
         if not self._warn_incomplete_xxmi(root):
             return
         self.xxmi_var.set(path)
@@ -927,7 +952,9 @@ class SettingsWindow(ctk.CTkToplevel):
             show_error(self, exc)
 
     def save(self) -> None:
-        game_text = self.game_var.get().strip()
+        # Explorer's "copy as path" adds quotes and users paste %VAR% paths;
+        # normalize before validating so a pasted path is not silently lost.
+        game_text = clean_path_input(self.game_var.get())
         if game_text:
             normalized = normalize_game_path(game_text)
             if normalized is None:
@@ -935,7 +962,7 @@ class SettingsWindow(ctk.CTkToplevel):
                 return
             game_text = str(normalized)
 
-        wwmi_text = self.wwmi_var.get().strip()
+        wwmi_text = clean_path_input(self.wwmi_var.get())
         if wwmi_text:
             if not validate_wwmi_dir(wwmi_text):
                 fixed = find_wwmi_near(wwmi_text)
@@ -947,15 +974,11 @@ class SettingsWindow(ctk.CTkToplevel):
             else:
                 wwmi_text = str(Path(wwmi_text).resolve())
             xxmi_root = xxmi_root_from_wwmi(wwmi_text)
-            if not str(xxmi_root).isascii() and self._fallback_to_bundled(
-                xxmi_root, "路径包含非 ASCII 字符"
-            ):
-                wwmi_text = self.wwmi_var.get().strip()
-                xxmi_root = xxmi_root_from_wwmi(wwmi_text)
+            # A Chinese folder is the user's choice; warn, do not replace it.
+            if not str(xxmi_root).isascii():
+                self._warn_non_ascii(xxmi_root)
             missing = missing_xxmi_parts(xxmi_root)
-            if missing and str(xxmi_root).isascii() and self._repair_incomplete_xxmi(
-                xxmi_root
-            ):
+            if missing and self._repair_incomplete_xxmi(xxmi_root):
                 missing = []
             if missing:
                 if self._fallback_to_bundled(
@@ -978,26 +1001,29 @@ class SettingsWindow(ctk.CTkToplevel):
                     )
                     return
 
-        xxmi_text = self.xxmi_var.get().strip()
+        xxmi_text = clean_path_input(self.xxmi_var.get())
+        if wwmi_text:
+            expected = expected_xxmi_exe(wwmi_text)
+            if expected.is_file():
+                # Follow the WWMI tree.  A pasted WWMI path used to fail here
+                # because the entry still held the XXMI.exe from the previous
+                # selection ("not the same XXMI"), so the paste looked ignored.
+                if xxmi_text:
+                    try:
+                        same_tree = Path(xxmi_text).resolve() == expected.resolve()
+                    except OSError:
+                        same_tree = False
+                    if not same_tree:
+                        get_logger().info(
+                            "设置：XXMI 跟随 WWMI 目录更新 %s -> %s",
+                            xxmi_text,
+                            expected,
+                        )
+                xxmi_text = str(expected)
+                self.xxmi_var.set(xxmi_text)
         if xxmi_text and not Path(xxmi_text).is_file():
             show_error(self, "XXMI Launcher.exe 不存在")
             return
-        if wwmi_text:
-            expected = expected_xxmi_exe(wwmi_text)
-            if xxmi_text:
-                try:
-                    same_tree = Path(xxmi_text).resolve() == expected.resolve()
-                except OSError:
-                    same_tree = False
-                if expected.is_file() and not same_tree:
-                    show_error(
-                        self,
-                        "XXMI Launcher.exe 与 WWMI 目录不是同一套 XXMI。\n"
-                        "请重新选择 WWMI 目录，或点主界面“一键修复”改用内置 XXMI。",
-                    )
-                    return
-            elif expected.is_file():
-                xxmi_text = str(expected)
 
         try:
             keep = max(1, min(100, int(self.backup_keep_var.get().strip() or "10")))

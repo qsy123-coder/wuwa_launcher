@@ -24,29 +24,38 @@ def make_bundle(base: Path) -> PortablePaths:
 
 
 class AvoidNonAsciiXxmiTests(unittest.TestCase):
-    def test_switches_cjk_xxmi_to_bundle(self) -> None:
+    def test_keeps_cjk_xxmi_instead_of_silently_switching(self) -> None:
+        """The settings window must not be overridden at prepare time.
+
+        A first-time user picking ``D:\\mod管理器\\WWMI`` saw the field snap
+        back to the bundled tree with no error.  The launcher now keeps the
+        choice and only logs a warning; a real launch failure still offers the
+        bundle through ``prefer_bundled_xxmi``.
+        """
         with tempfile.TemporaryDirectory() as temp:
             base = Path(temp)
             paths = make_bundle(base)
+            chosen = base / "新建文件夹" / "XXMI" / "WWMI"
             app = object.__new__(Application)
             app.portable = paths
             app.config = AppConfig(
-                wwmi_dir=str(base / "新建文件夹" / "XXMI" / "WWMI"),
-                xxmi_exe=str(base / "新建文件夹" / "XXMI" / "Resources" / "Bin" / "XXMI Launcher.exe"),
+                wwmi_dir=str(chosen),
+                xxmi_exe=str(chosen.parent / "Resources" / "Bin" / "XXMI Launcher.exe"),
                 bootstrapped=True,
+                use_bundled_xxmi=False,
             )
             saved: list[bool] = []
             app.save_config = lambda: saved.append(True)  # type: ignore[method-assign]
 
             app._avoid_non_ascii_xxmi()
 
-            self.assertEqual(app.config.wwmi_dir, str(paths.xxmi / "WWMI"))
+            self.assertEqual(app.config.wwmi_dir, str(chosen))
             self.assertEqual(
                 app.config.xxmi_exe,
-                str(paths.xxmi / "Resources" / "Bin" / "XXMI Launcher.exe"),
+                str(chosen.parent / "Resources" / "Bin" / "XXMI Launcher.exe"),
             )
-            self.assertTrue(app.config.use_bundled_xxmi)
-            self.assertEqual(saved, [True])
+            self.assertFalse(app.config.use_bundled_xxmi)
+            self.assertEqual(saved, [])
 
     def test_launch_fallback_switches_custom_to_bundle(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
