@@ -232,11 +232,11 @@ class MainWindow(ctk.CTk):
             sticky="w",
         )
         self.follow_tier_var = ctk.BooleanVar(
-            value=bool(getattr(self.app.config, "overtone_follow_game_tier", True))
+            value=bool(getattr(self.app.config, "overtone_follow_game_tier", False))
         )
         self.follow_tier_check = ctk.CTkCheckBox(
             options,
-            text="Overtone 跟随游戏自己的画质档位（推荐，不写 -krqlv）",
+            text="实验：不传 -krqlv，跟随游戏档位（已知会让封装卡在启动前，别开）",
             variable=self.follow_tier_var,
             command=self._on_follow_tier,
             font=ctk.CTkFont(size=11),
@@ -582,7 +582,7 @@ class MainWindow(ctk.CTk):
         elif overtone_mode and overtone_prepared and report.game is not None:
             args_hint = (
                 "跟随游戏档位"
-                if getattr(self.app.config, "overtone_follow_game_tier", True)
+                if getattr(self.app.config, "overtone_follow_game_tier", False)
                 else "-krqlv=<档位>"
             )
             self._set_banner(

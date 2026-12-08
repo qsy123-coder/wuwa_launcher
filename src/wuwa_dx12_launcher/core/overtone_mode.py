@@ -28,14 +28,18 @@ Timbre's ``overtone-launch`` starts Wuthering Waves on DirectX 12 like this:
    ``dx12`` list; ``-krqlv`` from its ``[tier] argument``, with the first tier
    whose paks the install holds (HD first, then UHD, SD otherwise).
 
-   ``overtone_follow_game_tier`` (default on) drops ``-krqlv`` so the game
-   keeps its own saved tier, exactly like the official launcher.  Forcing a
-   different tier makes the hotfix remount the whole optional resource set at
-   startup; on 3.8.x the login UI then asks for atlases that are still being
+   ``-krqlv`` is required: with 3.8.x, dropping it leaves Kuro's wrapper with
+   a suspended client (``Client.log`` 0 bytes, 0 DXGI factories, the process
+   is killed 60 s later), so it is always passed.  ``overtone_follow_game_tier``
+   exists only for experiments and is off by default.
+
+   Forcing the tier makes the hotfix remount the optional resource set at
+   startup; on 3.8.x the UI can then ask for atlases that are still being
    mounted (``SP_FrmBgA``), the prefab loads null and the client dies with
    ``EXCEPTION_ACCESS_VIOLATION`` in ``__LoadPrefabWithAsset_Internal``.
-   ``overtone_tier_fallback`` watches the first two minutes and retries with
-   the next tier when that exact crash shows up in ``Client.log``.
+   ``overtone_tier_fallback`` watches the first two minutes and retries once
+   on SD (no HD override paks) when that exact crash shows up in
+   ``Client.log``.
 
 3. Confirm the run from ``%LOCALAPPDATA%\\Overtone\\wuwa\\overtone.log``:
 
@@ -725,25 +729,15 @@ def build_overtone_args(
     return [*arguments, *filtered]
 
 
-def tier_fallback_plan(current: str, follow_game: bool) -> list[tuple[str, bool]]:
-    """换档顺序：先跟随游戏，再退到没有 HD 覆盖包的 SD。
+def tier_fallback_plan(current: str) -> list[tuple[str, bool]]:
+    """崩溃后只回退到 SD：它没有 HD 覆盖包，不会在 UI 初始化时重挂载。
 
-    当前已经是「跟随游戏」就只剩 SD；当前是 SD 就只试一次「跟随游戏」。
+    当前已经是 SD 就没有可回退的档位。
     """
     current = (current or "").lower().strip()
-    plan: list[tuple[str, bool]] = []
-    if not follow_game:
-        plan.append((current if current in TIERS else "hd", True))
-    if current != "sd":
-        plan.append(("sd", False))
-    unique: list[tuple[str, bool]] = []
-    seen: set[tuple[str, bool]] = set()
-    for item in plan:
-        if item in seen:
-            continue
-        seen.add(item)
-        unique.append(item)
-    return unique
+    if current == "sd":
+        return []
+    return [("sd", False)]
 
 
 def overtone_log_path() -> Path | None:
@@ -1061,7 +1055,7 @@ class OvertoneLauncher:
 
         if follow_game is None:
             follow_game = bool(
-                getattr(self.config, "overtone_follow_game_tier", True)
+                getattr(self.config, "overtone_follow_game_tier", False)
             )
 
         running, process_name = LaunchService.is_game_running()
@@ -1211,7 +1205,7 @@ class OvertoneLauncher:
             selected = detect_installed_tier(self.game)
         arguments = build_overtone_args(selected, extra_args, follow_game=follow_game)
         if _fallback_plan is None:
-            _fallback_plan = tier_fallback_plan(selected, follow_game)
+            _fallback_plan = tier_fallback_plan(selected)
 
         if direct is None:
             direct = bool(getattr(self.config, "overtone_start_client_directly", False))

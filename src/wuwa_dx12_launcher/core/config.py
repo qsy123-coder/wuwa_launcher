@@ -115,13 +115,12 @@ class AppConfig:
     # Timbre。默认关闭，使用钉死的内置 26.1130.2 汉化版。
     overtone_official: bool = False
     overtone_start_client_directly: bool = False
-    # 默认不把 -krqlv 写死成启动器里的档位，让游戏沿用自己保存的画质档位
-    # （官方启动器就是这么做的）。写死另一档会触发整套可选资源包重挂载，
-    # 3.8.x 实测会在「热更完成」后 UI 初始化时撞上还没挂完的 HD 覆盖包，
-    # 图集 SP_FrmBgA 缺失 → prefab 空指针 → UE4 Fatal。
-    overtone_follow_game_tier: bool = True
-    # 上面那条也不能保证躲开资源竞态时，启动后 2 分钟内若检测到「图集缺失 +
-    # EXCEPTION_ACCESS_VIOLATION」，自动换档重试（最多 2 次）并把结论写日志。
+    # 实验开关：不传 -krqlv，让游戏沿用自己保存的画质档位。实测 3.8.x 的
+    # Kuro 封装在缺少 -krqlv 时会卡在引擎初始化前（Client.log 0 字节、
+    # 0 DXGI factories、60 秒后进程被关），所以默认关闭，只在排查时打开。
+    overtone_follow_game_tier: bool = False
+    # 启动后 2 分钟内若检测到「图集缺失 + EXCEPTION_ACCESS_VIOLATION」，
+    # 自动换到 SD（没有 HD 覆盖包）重试一次，并把结论写日志。
     overtone_tier_fallback: bool = True
     # Overtone 的 Mod 库（含 overtone.profile.toml 的目录）。留空时按
     # %APPDATA%\Overtone\settings.ini 的 [Game.wuwa] Library= 自动发现。

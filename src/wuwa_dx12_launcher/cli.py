@@ -166,13 +166,13 @@ def build_parser() -> argparse.ArgumentParser:
         dest="follow_game_tier",
         action="store_true",
         default=None,
-        help="Overtone 跟随游戏自己保存的画质档位，不传 -krqlv（默认开）",
+        help="实验：Overtone 不传 -krqlv，跟随游戏档位（会卡在启动前，默认关）",
     )
     parser.add_argument(
         "--no-follow-game-tier",
         dest="follow_game_tier",
         action="store_false",
-        help="Overtone 强制写 -krqlv=<档位>（显式 --tier 时自动如此）",
+        help="Overtone 写 -krqlv=<档位>（默认行为）",
     )
     parser.add_argument(
         "--no-tier-fallback",

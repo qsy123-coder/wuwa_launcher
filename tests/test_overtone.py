@@ -84,25 +84,21 @@ class OvertoneArgsTests(unittest.TestCase):
 
 
 class TierFallbackPlanTests(unittest.TestCase):
-    def test_explicit_tier_tries_follow_game_then_sd(self) -> None:
-        self.assertEqual(
-            tier_fallback_plan("hd", False),
-            [("hd", True), ("sd", False)],
-        )
+    def test_explicit_tier_falls_back_to_sd(self) -> None:
+        self.assertEqual(tier_fallback_plan("hd"), [("sd", False)])
+        self.assertEqual(tier_fallback_plan("uhd"), [("sd", False)])
 
-    def test_follow_game_tier_falls_back_to_sd(self) -> None:
-        self.assertEqual(tier_fallback_plan("hd", True), [("sd", False)])
-        self.assertEqual(tier_fallback_plan("uhd", True), [("sd", False)])
+    def test_sd_has_nothing_to_fall_back_to(self) -> None:
+        self.assertEqual(tier_fallback_plan("sd"), [])
 
-    def test_sd_falls_back_to_follow_game_only(self) -> None:
-        self.assertEqual(tier_fallback_plan("sd", False), [("sd", True)])
-        self.assertEqual(tier_fallback_plan("sd", True), [])
+    def test_unknown_tier_still_falls_back_to_sd(self) -> None:
+        self.assertEqual(tier_fallback_plan(""), [("sd", False)])
 
-    def test_unknown_tier_normalises_to_hd(self) -> None:
-        self.assertEqual(
-            tier_fallback_plan("", False),
-            [("hd", True), ("sd", False)],
-        )
+    def test_follow_game_is_off_by_default(self) -> None:
+        # 3.8.x 的 Kuro 封装缺少 -krqlv 时会卡在引擎初始化前，见
+        # overtone_mode 模块注释；这个开关只留作排查。
+        self.assertFalse(AppConfig().overtone_follow_game_tier)
+        self.assertTrue(AppConfig().overtone_tier_fallback)
 
 
 class OvertoneLogTests(unittest.TestCase):
