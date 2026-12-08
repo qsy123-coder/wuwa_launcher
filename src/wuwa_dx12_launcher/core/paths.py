@@ -907,11 +907,14 @@ def check_environment(config: "AppConfig") -> EnvironmentReport:
                 )
             )
         else:
-            wanted = (
-                config.resource_tier
-                if config.resource_tier in {t.name for t in installed}
-                else installed[0].name
-            )
+            # 用户手选过的档位优先：目录探测会把没装全的档位也当成已安装，
+            # 再把他的选择改回去，游戏就会去找不存在的资源。
+            if getattr(config, "resource_tier_user_set", False):
+                wanted = config.resource_tier
+            elif config.resource_tier in {t.name for t in installed}:
+                wanted = config.resource_tier
+            else:
+                wanted = installed[0].name
             report.selected_tier = wanted
 
     report.issues = _dedupe_issues(report.issues)

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -124,6 +125,11 @@ class SnapshotTests(unittest.TestCase):
 
             # A description appearing counts as a change.
             (mod / "overtone.mod.toml").write_text('id = "aaa"\n', encoding="utf-8")
+            # Windows 的文件时间戳按系统时钟 tick 更新，创建文件和上一次
+            # 目录写入落在同一 tick 时 mtime 看起来没变，快照因此相等。
+            # 显式把目录 mtime 往前推一秒，避免这条测试偶发失败。
+            moment = mod.stat().st_mtime_ns
+            os.utime(mod, ns=(moment, moment + 1_000_000_000))
             second = snapshot(library)
             self.assertIsNotNone(second)
             added, removed, changed = diff(first, second)

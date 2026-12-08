@@ -207,8 +207,9 @@ def _apply_overrides(app: Application, args: argparse.Namespace) -> None:
     if args.xxmi:
         app.config.xxmi_exe = str(args.xxmi)
     if args.tier:
-        # 命令行显式给了档位就照做，不跟随游戏。
+        # 命令行显式给了档位就照做，不跟随游戏，自动检测也不再覆盖。
         app.config.resource_tier = args.tier
+        app.config.resource_tier_user_set = True
         app.config.overtone_follow_game_tier = False
     if getattr(args, "follow_game_tier", None) is not None:
         app.config.overtone_follow_game_tier = bool(args.follow_game_tier)

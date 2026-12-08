@@ -216,9 +216,29 @@ class ModeSwitcher:
     def status(self) -> dict[str, object]:
         self.store.ensure()
         overtone_ready, overtone_detail = self.store.overtone_ready()
+        tiers: dict[str, object] = {}
+        game_root = getattr(self.config, "game_root", "") or ""
+        if game_root:
+            try:
+                from .paths import detect_tiers
+
+                tiers = {
+                    "selected": self.config.resource_tier,
+                    "user_set": bool(
+                        getattr(self.config, "resource_tier_user_set", False)
+                    ),
+                    "installed": [
+                        tier.name
+                        for tier in detect_tiers(Path(game_root))
+                        if tier.installed
+                    ],
+                }
+            except Exception as exc:
+                tiers = {"error": f"{type(exc).__name__}: {exc}"}
         return {
             "detected_mode": self.store.detect_mode(),
             "config_mode": self.config.mode,
+            "tiers": tiers,
             "dx11_problems": self.store.verify_plan(self.store.dx11_plan()),
             "dx12_problems": self.store.verify_plan(self.store.dx12_plan()),
             "overtone_problems": [] if overtone_ready else [overtone_detail],

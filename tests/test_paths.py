@@ -112,6 +112,28 @@ class PathTests(unittest.TestCase):
             self.assertEqual(report.selected_tier, "hd")
             self.assertEqual(report.issues, [])
 
+    def test_user_selected_tier_is_not_overridden(self) -> None:
+        # 目录检测会把 UHD 和 HD 都算成已安装；用户手选 uhd 时不能被
+        # 自动检测改回 hd，否则游戏会去找没装的 HD 资源。
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            root = base / "Wuthering Waves Game"
+            make_game(root)
+            wwmi = make_wwmi(base)
+            make_addon(root / "Client" / "Binaries" / "Win64")
+            config = AppConfig(
+                game_root=str(root),
+                wwmi_dir=str(wwmi),
+                resource_tier="uhd",
+                resource_tier_user_set=True,
+            )
+            with patch(
+                "wuwa_dx12_launcher.core.paths.get_file_version_info",
+                return_value={"ProductName": "ReShade", "FileVersion": "6.8.1.0"},
+            ):
+                report = check_environment(config)
+            self.assertEqual(report.selected_tier, "uhd")
+
     def test_reshade_log_limited_addon(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             win64 = Path(temp)

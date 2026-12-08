@@ -178,6 +178,7 @@ class CliTierOverrideTests(unittest.TestCase):
         app = self._app()
         cli._apply_overrides(app, self._args(tier="uhd"))
         self.assertEqual(app.config.resource_tier, "uhd")
+        self.assertTrue(app.config.resource_tier_user_set)
         self.assertFalse(app.config.overtone_follow_game_tier)
 
     def test_follow_flag_wins_over_tier(self) -> None:

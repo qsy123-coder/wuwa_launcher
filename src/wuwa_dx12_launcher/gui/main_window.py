@@ -423,7 +423,11 @@ class MainWindow(ctk.CTk):
         if report.wwmi.path is not None and self.app.config.wwmi_dir != str(report.wwmi.path):
             self.app.config.wwmi_dir = str(report.wwmi.path)
             changed = True
-        if report.selected_tier and self.app.config.resource_tier != report.selected_tier:
+        if (
+            report.selected_tier
+            and not getattr(self.app.config, "resource_tier_user_set", False)
+            and self.app.config.resource_tier != report.selected_tier
+        ):
             self.app.config.resource_tier = report.selected_tier
             changed = True
         if changed:
@@ -563,15 +567,33 @@ class MainWindow(ctk.CTk):
                     )
 
         installed = [tier for tier in report.tiers if tier.installed]
-        labels = [tier.label for tier in installed] or ["UHD", "HD", "SD"]
-        current = report.selected_tier.upper()
+        detected = {tier.label for tier in installed}
+        # 三个档位始终可选：探测只看目录，会把没装全的档位也算进来；真正
+        # 有没有资源，启动前会再确认一次。否则只装极致包的机器上会连
+        # UHD 都选不到。
+        labels = ["UHD", "HD", "SD"]
+        if getattr(self.app.config, "resource_tier_user_set", False):
+            current = (self.app.config.resource_tier or "hd").upper()
+        else:
+            current = (
+                report.selected_tier
+                or self.app.config.resource_tier
+                or "hd"
+            ).upper()
         if current not in labels:
-            current = labels[0]
+            current = (report.selected_tier or "hd").upper()
+        if current not in labels:
+            current = "HD"
         self.tier_segment.configure(values=labels)
         self.tier_var.set(current)
-        self.tier_hint.configure(
-            text=("已安装：" + " / ".join(labels)) if installed else "未检测到已安装画质资源"
-        )
+        if installed:
+            hint = "检测到：" + " / ".join(tier.label for tier in installed)
+            missing = [label for label in labels if label not in detected]
+            if missing:
+                hint += "；未检测到：" + " / ".join(missing)
+        else:
+            hint = "未检测到已安装画质资源"
+        self.tier_hint.configure(text=hint)
 
         dx11_ready = bool(report.game is not None and report.wwmi.ok)
         if self._overtone_only and report.game is not None:
@@ -747,6 +769,7 @@ class MainWindow(ctk.CTk):
 
     def _on_tier(self, value: str) -> None:
         self.app.config.resource_tier = value.lower()
+        self.app.config.resource_tier_user_set = True
         self.app.save_config()
 
     def _on_follow_tier(self) -> None:
@@ -774,23 +797,27 @@ class MainWindow(ctk.CTk):
         follow_game = bool(self.follow_tier_var.get())
         auto_fallback = bool(self.auto_fallback_var.get())
         installed = {item.name for item in self.report.tiers if item.installed}
-        # 跟随游戏时不会传 -krqlv，档位没装齐也不该拦住启动。
+        # 目录探测不可靠：只装极致包的机器上 HD 目录也可能在，反之亦然。
+        # 没探测到就提醒一次，用户确认是这个档位就照他的选择启动。
         if (
             target in {"dx12", "overtone"}
             and not (target == "overtone" and follow_game)
             and tier not in installed
         ):
-            show_error(
-                self,
-                AppError(
-                    ErrorCode.TIER_NOT_INSTALLED,
-                    f"画质档位 {tier.upper()} 未安装",
-                    hint="选择已安装的档位，或用官方启动器修复资源",
-                ),
-            )
-            return
+            from tkinter import messagebox
+
+            if not messagebox.askyesno(
+                "画质档位未检测到",
+                f"没有在游戏目录里检测到 {tier.upper()} 的资源包。\n\n"
+                "如果这台机器确实下载的是这一档（例如只下了极致包），"
+                "可以继续，启动器会按这个档位传 -krqlv。\n\n"
+                f"仍要用 {tier.upper()} 启动吗？",
+                parent=self,
+            ):
+                return
 
         self.app.config.resource_tier = tier
+        self.app.config.resource_tier_user_set = True
         self.app.config.overtone_follow_game_tier = follow_game
         self.app.config.overtone_tier_fallback = auto_fallback
         self._set_busy(True, f"正在切换到 {target.upper()} 并启动 ...")

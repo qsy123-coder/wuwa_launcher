@@ -73,6 +73,9 @@ class AppConfig:
     xxmi_exe: str = ""
     mode: str = "dx12"  # dx12 | dx11 | overtone
     resource_tier: str = "hd"  # uhd | hd | sd
+    # 用户在界面上手动选过档位后置 True：自动检测不再覆盖他的选择
+    # （3.8.x 的目录探测会把没装全的档位也算成已安装）。
+    resource_tier_user_set: bool = False
     proxy: ProxyConfig = field(default_factory=ProxyConfig)
     debug_log: bool = False
     backup_keep: int = 10
@@ -214,6 +217,7 @@ class AppConfig:
                 "overtone_allow_drift",
                 "overtone_official",
                 "overtone_start_client_directly",
+                "resource_tier_user_set",
                 "overtone_follow_game_tier",
                 "overtone_tier_fallback",
                 "overtone_sync_mods",
