@@ -231,6 +231,42 @@ class MainWindow(ctk.CTk):
             pady=(6, 10),
             sticky="w",
         )
+        self.follow_tier_var = ctk.BooleanVar(
+            value=bool(getattr(self.app.config, "overtone_follow_game_tier", True))
+        )
+        self.follow_tier_check = ctk.CTkCheckBox(
+            options,
+            text="Overtone 跟随游戏自己的画质档位（推荐，不写 -krqlv）",
+            variable=self.follow_tier_var,
+            command=self._on_follow_tier,
+            font=ctk.CTkFont(size=11),
+        )
+        self.follow_tier_check.grid(
+            row=tier_row + 1,
+            column=0,
+            columnspan=5,
+            padx=(18, 18),
+            pady=(0, 2),
+            sticky="w",
+        )
+        self.auto_fallback_var = ctk.BooleanVar(
+            value=bool(getattr(self.app.config, "overtone_tier_fallback", True))
+        )
+        self.auto_fallback_check = ctk.CTkCheckBox(
+            options,
+            text="启动后 2 分钟内因资源图集缺失崩溃时，自动换档重试",
+            variable=self.auto_fallback_var,
+            command=self._on_tier_fallback,
+            font=ctk.CTkFont(size=11),
+        )
+        self.auto_fallback_check.grid(
+            row=tier_row + 2,
+            column=0,
+            columnspan=5,
+            padx=(18, 18),
+            pady=(0, 6),
+            sticky="w",
+        )
         # One full-width start button under the mode cards: the hero column is
         # too narrow for it once the window is clamped to a small work area.
         self.launch_button = ctk.CTkButton(
@@ -242,7 +278,7 @@ class MainWindow(ctk.CTk):
             command=self.on_launch,
         )
         self.launch_button.grid(
-            row=tier_row + 1,
+            row=tier_row + 3,
             column=0,
             columnspan=5,
             padx=(18, 18),
@@ -544,8 +580,13 @@ class MainWindow(ctk.CTk):
                 "#4ade80",
             )
         elif overtone_mode and overtone_prepared and report.game is not None:
+            args_hint = (
+                "跟随游戏档位"
+                if getattr(self.app.config, "overtone_follow_game_tier", True)
+                else "-krqlv=<档位>"
+            )
             self._set_banner(
-                "DX12 Overtone 就绪：复制 Overtone 运行时并以 -dx12 -d3d12 -krqlv=<档位> 启动。",
+                f"DX12 Overtone 就绪：复制 Overtone 运行时并以 -dx12 -d3d12（{args_hint}）启动。",
                 "#4ade80",
             )
         elif dx11_mode and dx11_ready:
@@ -596,6 +637,8 @@ class MainWindow(ctk.CTk):
         for radio in self.mode_radios.values():
             radio.configure(state=state)
         self.tier_segment.configure(state=state)
+        self.follow_tier_check.configure(state=state)
+        self.auto_fallback_check.configure(state=state)
         if busy:
             self.progress.grid()
             self.progress.configure(mode="indeterminate")
@@ -623,6 +666,13 @@ class MainWindow(ctk.CTk):
             text=f"用 {MODE_LABELS.get(target, 'DX12 WWMI')} 开始游戏",
             state="normal" if ready else "disabled",
         )
+        # 这两项只对 Overtone 生效，别的模式藏起来免得误改。
+        overtone = target == "overtone"
+        for widget in (self.follow_tier_check, self.auto_fallback_check):
+            if overtone:
+                widget.grid()
+            else:
+                widget.grid_remove()
 
     def _set_banner(self, text: str, color: str) -> None:
         self.banner.configure(text=text, text_color=color)
@@ -699,6 +749,15 @@ class MainWindow(ctk.CTk):
         self.app.config.resource_tier = value.lower()
         self.app.save_config()
 
+    def _on_follow_tier(self) -> None:
+        self.app.config.overtone_follow_game_tier = bool(self.follow_tier_var.get())
+        self.app.save_config()
+        self._update_launch_state()
+
+    def _on_tier_fallback(self) -> None:
+        self.app.config.overtone_tier_fallback = bool(self.auto_fallback_var.get())
+        self.app.save_config()
+
     def on_launch(self) -> None:
         if self.report is None:
             self.refresh()
@@ -712,8 +771,15 @@ class MainWindow(ctk.CTk):
 
         target = self.mode_var.get()
         tier = self.tier_var.get().lower()
+        follow_game = bool(self.follow_tier_var.get())
+        auto_fallback = bool(self.auto_fallback_var.get())
         installed = {item.name for item in self.report.tiers if item.installed}
-        if target in {"dx12", "overtone"} and tier not in installed:
+        # 跟随游戏时不会传 -krqlv，档位没装齐也不该拦住启动。
+        if (
+            target in {"dx12", "overtone"}
+            and not (target == "overtone" and follow_game)
+            and tier not in installed
+        ):
             show_error(
                 self,
                 AppError(
@@ -725,6 +791,8 @@ class MainWindow(ctk.CTk):
             return
 
         self.app.config.resource_tier = tier
+        self.app.config.overtone_follow_game_tier = follow_game
+        self.app.config.overtone_tier_fallback = auto_fallback
         self._set_busy(True, f"正在切换到 {target.upper()} 并启动 ...")
         self._run_async(
             lambda: self.app.dual_mode.switch(

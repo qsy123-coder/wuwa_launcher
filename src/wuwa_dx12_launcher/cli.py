@@ -30,7 +30,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--overtone-payload",
         type=Path,
-        help="Overtone payload 目录（默认 %APPDATA%%\\Overtone\\payload）",
+        help="Overtone payload 目录（默认 %%APPDATA%%\\Overtone\\payload）",
     )
     parser.add_argument(
         "--overtone-direct",
@@ -46,7 +46,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--overtone-official",
         action="store_true",
         help=(
-            "跟随官方 Overtone/Timbre：payload 取自 %APPDATA%\\Overtone\\payload，"
+            "跟随官方 Overtone/Timbre：payload 取自 %%APPDATA%%\\Overtone\\payload，"
             "不校验哈希、不改写描述/库标记；需要设置 timbre_exe 指向官方 Timbre"
         ),
     )
@@ -161,6 +161,26 @@ def build_parser() -> argparse.ArgumentParser:
     # medium token so Timbre's WebView2 can create its browser process.
     parser.add_argument("--timbre-worker", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--tier", choices=["uhd", "hd", "sd"], help="画质档位")
+    parser.add_argument(
+        "--follow-game-tier",
+        dest="follow_game_tier",
+        action="store_true",
+        default=None,
+        help="Overtone 跟随游戏自己保存的画质档位，不传 -krqlv（默认开）",
+    )
+    parser.add_argument(
+        "--no-follow-game-tier",
+        dest="follow_game_tier",
+        action="store_false",
+        help="Overtone 强制写 -krqlv=<档位>（显式 --tier 时自动如此）",
+    )
+    parser.add_argument(
+        "--no-tier-fallback",
+        dest="tier_fallback",
+        action="store_false",
+        default=None,
+        help="关闭启动后「资源图集缺失崩溃 → 自动换档重试」",
+    )
     parser.add_argument("--zip", type=Path, help="使用本地 wwmi-dx12 zip")
     parser.add_argument("--game-root", type=Path, help="覆盖游戏根目录")
     parser.add_argument("--wwmi-dir", type=Path, help="覆盖 WWMI 目录")
@@ -187,7 +207,13 @@ def _apply_overrides(app: Application, args: argparse.Namespace) -> None:
     if args.xxmi:
         app.config.xxmi_exe = str(args.xxmi)
     if args.tier:
+        # 命令行显式给了档位就照做，不跟随游戏。
         app.config.resource_tier = args.tier
+        app.config.overtone_follow_game_tier = False
+    if getattr(args, "follow_game_tier", None) is not None:
+        app.config.overtone_follow_game_tier = bool(args.follow_game_tier)
+    if getattr(args, "tier_fallback", None) is not None:
+        app.config.overtone_tier_fallback = bool(args.tier_fallback)
     if args.debug:
         app.config.debug_log = True
     if args.advanced:

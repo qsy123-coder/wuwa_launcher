@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from . import startup_log
+from .game_log import decode_kuro_log, is_kuro_game_log
 
 if TYPE_CHECKING:
     from ..app import Application
@@ -140,6 +141,9 @@ _TAIL_NAMES = {"d3d11_log.txt", "overtone.log"}
 def _tail_limit(name: str) -> int | None:
     """Large per-frame logs are shipped by tail instead of being skipped."""
     lowered = name.lower()
+    if is_kuro_game_log(name):
+        # 游戏日志解密后才有阅读价值；大文件按尾部截断。
+        return _TAIL_LIMIT
     if lowered in _TAIL_NAMES:
         return _TAIL_LIMIT
     if lowered.startswith("wuthering waves") and lowered.endswith(".log"):
@@ -822,6 +826,7 @@ def _readme(reason: str, sources: list[tuple[Path, str]]) -> str:
             "  nvidia-sm.txt  英伟达 AI 插帧（Smooth Motion）是否进入游戏进程",
             "  wwmi.txt       WWMI 目录结构、d3dx.ini 关键开关、Mod 数量",
             "  logs/          所有日志、启动日志、崩溃记录、上次运行阶段",
+            "  logs/game/     游戏 Client.log 已解密成可读文本（不再是乱码）",
             "  logs/INDEX.txt 每个已收集日志的来源/大小/原始路径",
             "  config/        启动器与 XXMI 配置副本",
             "",
@@ -1202,6 +1207,27 @@ def build_diagnostics(
                 target.write_text(
                     f"(0 bytes at export)\nsource={source}\n", encoding="utf-8"
                 )
+            elif is_kuro_game_log(source.name):
+                # 原始字节是逐字节混淆的，解出来才是可读的 UE4 日志；解码
+                # 逐字节无状态，所以大文件直接读尾部再解，不用整个进内存。
+                limit = _tail_limit(source.name)
+                size_now = source.stat().st_size
+                if limit is not None and size_now > limit:
+                    with source.open("rb") as handle:
+                        handle.seek(-limit, os.SEEK_END)
+                        raw = handle.read()
+                    header = (
+                        f"----- decoded tail {limit} of {size_now} bytes -----\n"
+                    )
+                    payload = header.encode("ascii") + decode_kuro_log(raw)
+                else:
+                    payload = (
+                        "----- decoded from the game's obfuscated log -----\n".encode(
+                            "ascii"
+                        )
+                        + decode_kuro_log(source.read_bytes())
+                    )
+                target.write_bytes(payload)
             else:
                 size_now = source.stat().st_size
                 limit = _tail_limit(source.name)

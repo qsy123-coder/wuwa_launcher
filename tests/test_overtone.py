@@ -17,6 +17,7 @@ from wuwa_dx12_launcher.core.overtone_mode import (
     OvertoneLauncher,
     build_overtone_args,
     detect_installed_tier,
+    tier_fallback_plan,
     ensure_fade_key_free,
     ensure_overtone_library,
     find_payload_dir,
@@ -61,6 +62,16 @@ class OvertoneArgsTests(unittest.TestCase):
         with self.assertRaises(AppError):
             build_overtone_args("4k")
 
+    def test_follow_game_drops_krqlv(self) -> None:
+        args = build_overtone_args("hd", "", follow_game=True)
+        self.assertEqual(args, ["-dx12", "-d3d12"])
+        args = build_overtone_args("hd", "-novid", follow_game=True)
+        self.assertEqual(args, ["-dx12", "-d3d12", "-novid"])
+
+    def test_follow_game_still_filters_user_krqlv(self) -> None:
+        args = build_overtone_args("uhd", "-krqlv=sd -dx11", follow_game=True)
+        self.assertEqual(args, ["-dx12", "-d3d12"])
+
     def test_tier_detection_prefers_hd(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = make_game(Path(tmp))
@@ -70,6 +81,28 @@ class OvertoneArgsTests(unittest.TestCase):
             self.assertEqual(detect_installed_tier(game), "uhd")
             (game.content_dir / "HD").mkdir()
             self.assertEqual(detect_installed_tier(game), "hd")
+
+
+class TierFallbackPlanTests(unittest.TestCase):
+    def test_explicit_tier_tries_follow_game_then_sd(self) -> None:
+        self.assertEqual(
+            tier_fallback_plan("hd", False),
+            [("hd", True), ("sd", False)],
+        )
+
+    def test_follow_game_tier_falls_back_to_sd(self) -> None:
+        self.assertEqual(tier_fallback_plan("hd", True), [("sd", False)])
+        self.assertEqual(tier_fallback_plan("uhd", True), [("sd", False)])
+
+    def test_sd_falls_back_to_follow_game_only(self) -> None:
+        self.assertEqual(tier_fallback_plan("sd", False), [("sd", True)])
+        self.assertEqual(tier_fallback_plan("sd", True), [])
+
+    def test_unknown_tier_normalises_to_hd(self) -> None:
+        self.assertEqual(
+            tier_fallback_plan("", False),
+            [("hd", True), ("sd", False)],
+        )
 
 
 class OvertoneLogTests(unittest.TestCase):

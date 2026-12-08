@@ -23,9 +23,19 @@ Timbre's ``overtone-launch`` starts Wuthering Waves on DirectX 12 like this:
 
 2. Start Kuro's thin wrapper ``Wuthering Waves.exe`` (not the shipping exe: a
    direct start crashed NVIDIA Optimus and some Steam installs) with
-   ``-dx12 -d3d12 -krqlv=<tier>``.  ``-dx12``/``-d3d12`` come from the wuwa
-   profile's ``dx12`` list; ``-krqlv`` from its ``[tier] argument``, with the
-   first tier whose paks the install holds (HD first, then UHD, SD otherwise).
+   ``-dx12 -d3d12`` and, only when the user picked an explicit tier,
+   ``-krqlv=<tier>``.  ``-dx12``/``-d3d12`` come from the wuwa profile's
+   ``dx12`` list; ``-krqlv`` from its ``[tier] argument``, with the first tier
+   whose paks the install holds (HD first, then UHD, SD otherwise).
+
+   ``overtone_follow_game_tier`` (default on) drops ``-krqlv`` so the game
+   keeps its own saved tier, exactly like the official launcher.  Forcing a
+   different tier makes the hotfix remount the whole optional resource set at
+   startup; on 3.8.x the login UI then asks for atlases that are still being
+   mounted (``SP_FrmBgA``), the prefab loads null and the client dies with
+   ``EXCEPTION_ACCESS_VIOLATION`` in ``__LoadPrefabWithAsset_Internal``.
+   ``overtone_tier_fallback`` watches the first two minutes and retries with
+   the next tier when that exact crash shows up in ``Client.log``.
 
 3. Confirm the run from ``%LOCALAPPDATA%\\Overtone\\wuwa\\overtone.log``:
 
@@ -42,6 +52,7 @@ from __future__ import annotations
 import os
 import re
 import tempfile
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -51,6 +62,7 @@ import psutil
 
 from . import startup_log
 from .errors import AppError, ErrorCode
+from .game_log import client_log_path, detect_tier_asset_crash, read_kuro_log
 
 # payload name -> (deployed name, SHA-256)
 # dxgi/settings: Overtone 26.1130.2 zh-CN (衣柜简中) build, which renders the
@@ -682,7 +694,14 @@ def detect_installed_tier(game) -> str:
     return "sd"
 
 
-def build_overtone_args(tier: str, extra_args: str = "") -> list[str]:
+def build_overtone_args(
+    tier: str, extra_args: str = "", follow_game: bool = False
+) -> list[str]:
+    """命令行参数。
+
+    ``follow_game=True`` 时不写 ``-krqlv``，让游戏沿用自己保存的档位——官方
+    启动器就是这样，也不会触发整套可选资源包在启动中途重挂载。
+    """
     from .launcher import split_extra_args
 
     normalized = (tier or "").lower().strip()
@@ -700,7 +719,31 @@ def build_overtone_args(tier: str, extra_args: str = "") -> list[str]:
             r"^-(?:dx11|dx12|d3d11|d3d12|krqlv)(?:=|$)", token, re.IGNORECASE
         )
     ]
-    return ["-dx12", "-d3d12", f"-krqlv={normalized}", *filtered]
+    arguments = ["-dx12", "-d3d12"]
+    if not follow_game:
+        arguments.append(f"-krqlv={normalized}")
+    return [*arguments, *filtered]
+
+
+def tier_fallback_plan(current: str, follow_game: bool) -> list[tuple[str, bool]]:
+    """换档顺序：先跟随游戏，再退到没有 HD 覆盖包的 SD。
+
+    当前已经是「跟随游戏」就只剩 SD；当前是 SD 就只试一次「跟随游戏」。
+    """
+    current = (current or "").lower().strip()
+    plan: list[tuple[str, bool]] = []
+    if not follow_game:
+        plan.append((current if current in TIERS else "hd", True))
+    if current != "sd":
+        plan.append(("sd", False))
+    unique: list[tuple[str, bool]] = []
+    seen: set[tuple[str, bool]] = set()
+    for item in plan:
+        if item in seen:
+            continue
+        seen.add(item)
+        unique.append(item)
+    return unique
 
 
 def overtone_log_path() -> Path | None:
@@ -1004,6 +1047,9 @@ class OvertoneLauncher:
         on_status: Callable[[str], None] | None = None,
         timeout: float = 180.0,
         direct: bool | None = None,
+        follow_game: bool | None = None,
+        _fallback_attempt: int = 0,
+        _fallback_plan: list[tuple[str, bool]] | None = None,
     ) -> dict[str, object]:
         from .launcher import (
             ERROR_CANCELLED,
@@ -1012,6 +1058,11 @@ class OvertoneLauncher:
             LaunchService,
             shell_execute_runas,
         )
+
+        if follow_game is None:
+            follow_game = bool(
+                getattr(self.config, "overtone_follow_game_tier", True)
+            )
 
         running, process_name = LaunchService.is_game_running()
         if running:
@@ -1156,7 +1207,11 @@ class OvertoneLauncher:
                     on_status(f"Mod 状态同步失败（不影响启动）：{exc}")
 
         selected = (tier or detect_installed_tier(self.game)).lower()
-        arguments = build_overtone_args(selected, extra_args)
+        if selected not in TIERS:
+            selected = detect_installed_tier(self.game)
+        arguments = build_overtone_args(selected, extra_args, follow_game=follow_game)
+        if _fallback_plan is None:
+            _fallback_plan = tier_fallback_plan(selected, follow_game)
 
         if direct is None:
             direct = bool(getattr(self.config, "overtone_start_client_directly", False))
@@ -1275,6 +1330,9 @@ class OvertoneLauncher:
             "cwd": str(cwd),
             "exe": str(exe),
             "tier": selected,
+            "tier_arg": "" if follow_game else f"-krqlv={selected}",
+            "follow_game": follow_game,
+            "fallback_attempt": _fallback_attempt,
             "direct": direct,
             "overtone_version": run["version"] if run else "",
             "overtone_log": str(self.log_path) if self.log_path else "",
@@ -1284,4 +1342,118 @@ class OvertoneLauncher:
             "intake": intake_info,
             "bridge_pid": bridge_pid,
         }
+        self._schedule_tier_fallback(
+            pid,
+            extra_args,
+            direct,
+            on_status,
+            started_at,
+            _fallback_attempt,
+            list(_fallback_plan),
+        )
         return payload
+
+    # ------------------------------------------------------------------
+    # 资源档位崩溃自愈
+    # ------------------------------------------------------------------
+    CRASH_WINDOW_S = 120.0
+    MAX_WAIT_S = 900.0
+    TIER_FALLBACK_LIMIT = 2
+
+    def _schedule_tier_fallback(
+        self,
+        pid: int | None,
+        extra_args: str,
+        direct: bool | None,
+        on_status: Callable[[str], None] | None,
+        started_at: float,
+        attempt: int,
+        plan: list[tuple[str, bool]],
+    ) -> None:
+        """Start the crash watcher for this launch (one daemon thread)."""
+        if not pid:
+            return
+        if not bool(getattr(self.config, "overtone_tier_fallback", True)):
+            return
+        if attempt >= min(len(plan), self.TIER_FALLBACK_LIMIT):
+            return
+        thread = threading.Thread(
+            target=self._watch_tier_crash,
+            args=(pid, extra_args, direct, on_status, started_at, attempt, plan),
+            name="overtone-tier-fallback",
+            daemon=True,
+        )
+        thread.start()
+
+    def _watch_tier_crash(
+        self,
+        pid: int,
+        extra_args: str,
+        direct: bool | None,
+        on_status: Callable[[str], None] | None,
+        started_at: float,
+        attempt: int,
+        plan: list[tuple[str, bool]],
+    ) -> None:
+        """Wait for the game to exit; retry with the next tier on the atlas crash."""
+        from .launcher import LaunchService
+
+        try:
+            psutil.Process(pid).wait()
+        except psutil.Error:
+            return
+        waited = time.monotonic() - started_at
+        # 崩溃对话框可能被晾很久；用日志里的时间戳判断，而不是进程寿命。
+        if waited > self.MAX_WAIT_S:
+            return
+        try:
+            text = read_kuro_log(client_log_path(self.game.root))
+        except OSError as exc:
+            startup_log.log(f"overtone: 读不到 Client.log，跳过自动换档: {exc}", "WARNING")
+            return
+        crash = detect_tier_asset_crash(text)
+        if crash is None:
+            return
+        if crash.elapsed_s is not None:
+            if crash.elapsed_s > self.CRASH_WINDOW_S:
+                return
+        elif waited > self.CRASH_WINDOW_S:
+            return
+        elapsed = crash.elapsed_s if crash.elapsed_s is not None else waited
+        if attempt >= min(len(plan), self.TIER_FALLBACK_LIMIT):
+            startup_log.log(
+                "overtone: 所有档位都试过了仍崩溃，请导出诊断包", "WARNING"
+            )
+            return
+        next_tier, next_follow = plan[attempt]
+        label = "跟随游戏" if next_follow else next_tier.upper()
+        startup_log.log(
+            f"overtone: 启动 {elapsed:.0f}s 后在 UI 图集缺失处崩溃"
+            f"（{crash.summary()}），自动改用档位={label} 重试"
+        )
+        if on_status:
+            on_status(f"检测到资源档位崩溃，自动换成「{label}」重试 ...")
+        # 让旧进程（含 Wuthering Waves.exe）和旧桥接彻底退出后再起。
+        for _ in range(30):
+            try:
+                running, _name = LaunchService.is_game_running()
+            except Exception:
+                running = False
+            if not running:
+                break
+            time.sleep(1.0)
+        time.sleep(2.0)
+        try:
+            self.launch(
+                tier=next_tier,
+                extra_args=extra_args,
+                on_status=on_status,
+                direct=direct,
+                follow_game=next_follow,
+                _fallback_attempt=attempt + 1,
+                _fallback_plan=plan,
+            )
+        except Exception as exc:  # 自愈失败不能把启动器带崩
+            startup_log.log(f"overtone: 自动换档重试失败: {exc}", "WARNING")
+            if on_status:
+                on_status(f"自动换档重试失败：{exc}")

@@ -99,6 +99,10 @@ class StartupLogTests(unittest.TestCase):
         self.assertTrue(text.rstrip().endswith("only-once"))
 
 
+def _obfuscate(plain: bytes) -> bytes:
+    return bytes(value ^ (0xEF if value & 1 else 0xA5) for value in plain)
+
+
 class DiagnosticsBundleTests(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
@@ -155,6 +159,28 @@ class DiagnosticsBundleTests(unittest.TestCase):
             )
             summary = json.loads(zf.read("summary.json"))
             self.assertEqual(summary["reason"], "unit-reason")
+
+    def test_game_client_log_is_decoded_in_bundle(self) -> None:
+        app_logs = self.root / "app-data" / "logs"
+        app_logs.mkdir(parents=True)
+        app = _FakeApp(app_logs)
+        game = self.root / "game"
+        logs = game / "Client" / "Saved" / "Logs"
+        logs.mkdir(parents=True)
+        plain = (
+            "﻿Log file open, [2026.12.08-21.39.55]\n"
+            "热更完成\n"
+            "Unhandled Exception: EXCEPTION_ACCESS_VIOLATION reading 0x178\n"
+        ).encode("utf-8")
+        (logs / "Client.log").write_bytes(_obfuscate(plain))
+        app.config.game_root = str(game)
+
+        archive = diag_bundle.build_diagnostics(app, reason="game-log")
+        with zipfile.ZipFile(archive) as zf:
+            text = zf.read("logs/game/Client.log").decode("utf-8", "replace")
+        self.assertIn("decoded", text)
+        self.assertIn("热更完成", text)
+        self.assertIn("EXCEPTION_ACCESS_VIOLATION", text)
 
     def test_overtone_snapshot_includes_mod_inventory_and_vault(self) -> None:
         from wuwa_dx12_launcher.core.overtone_vault import save_description

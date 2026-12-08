@@ -63,7 +63,7 @@ powershell -ExecutionPolicy Bypass -File .\build_release.ps1
 |---|---|---|---|
 | DX11 | `XXMI Launcher.exe -x WWMI -n`（无窗口） | XXMI 配置 + `d3d11_mode_cmd_args=-dx11` | `3dmloader` + `d3d11.dll` + ReShade/RenoDX `d3d12.dll` |
 | DX12 | `Wuthering Waves.exe`（UAC 提升） | `-krqlv=<uhd\|hd\|sd> -dx12` | ReShade `dxgi.dll` + `wwmi_dx12.addon64` |
-| DX12 Overtone | `Wuthering Waves.exe`（UAC 提升；可改为直启客户端） | `-dx12 -d3d12 -krqlv=<uhd\|hd\|sd>` | Overtone `dxgi.dll` + `d3d12.dll` + `dxcompiler.dll` |
+| DX12 Overtone | `Wuthering Waves.exe`（UAC 提升；可改为直启客户端） | `-dx12 -d3d12`（默认跟随游戏档位；取消勾选才写 `-krqlv=<uhd\|hd\|sd>`） | Overtone `dxgi.dll` + `d3d12.dll` + `dxcompiler.dll` |
 
 DX11 不自行调用 `3dmloader.Inject`：XXMI 已经处理注入时机和 `extra_libraries`，重复注入会触发 1114。启动器只调用 XXMI 自带的 `-n/--nogui` 与 `-x WWMI`。
 
@@ -94,8 +94,12 @@ XXMI 检测与 DX11/DX12 资产准备。
    （`en`/`zh-CN`/`ko`/`ja`/`de`/`fr`/`es`，缺省英文）。启动器按 Windows
    界面语言写入该键（中文系统 `zh-CN`），已有文件只补空值、不覆盖用户选择。
 
-2. 启动 Kuro 薄封装 `Wuthering Waves.exe`，参数 `-dx12 -d3d12 -krqlv=<档位>`。
-   档位默认自动判断：`Client\Content\HD` 存在 → `hd`，否则 `UHD` → `uhd`，都没有 → `sd`。
+2. 启动 Kuro 薄封装 `Wuthering Waves.exe`，参数 `-dx12 -d3d12`。
+   默认**不写** `-krqlv`，让游戏沿用自己保存的画质档位（和官方启动器一致）；
+   取消「跟随游戏档位」后才写入 `-krqlv=<档位>`，档位按
+   `Client\Content\HD` → `UHD` → `sd` 的顺序自动判断。
+   启动后 2 分钟内若日志出现「图集缺失 + EXCEPTION_ACCESS_VIOLATION」，
+   自动换档重试（`hd → 跟随游戏 → sd`），可用 `--no-tier-fallback` 关闭。
 3. 以 `%LOCALAPPDATA%\Overtone\wuwa\overtone.log` 的
    `=== run started ... by overtone <版本> in Wuthering Waves, process <PID> ===`
    作为注入成功判据。
@@ -298,7 +302,7 @@ wuwa-dx12-launcher --no-reshade                          # DX11/DX12 启动时�
 - 代理：自动 / 手动 / WinINET 系统代理 / 直连。
 - DX11 入口：`XXMI Launcher.exe -x WWMI -n`，自动同步 `resource_tier`，不改 `extra_libraries`/签名/`d3dx.ini`。
 - 三模式切换：一次点击结束游戏/XXMI → 备份 → 安装 → 哈希校验 → 启动；失败自动回滚并清理新文件。
-- DX12 Overtone：从 Timbre 的 payload 部署 `dxgi.dll`/`d3d12.dll`/`dxcompiler.dll`/`overtone.settings.json`，按 `-dx12 -d3d12 -krqlv=<档位>` 启动，并用 `overtone.log` 的 run 记录确认注入。
+- DX12 Overtone：从 Timbre 的 payload 部署 `dxgi.dll`/`d3d12.dll`/`dxcompiler.dll`/`overtone.settings.json`，按 `-dx12 -d3d12`（默认跟随游戏档位）启动，并用 `overtone.log` 的 run 记录确认注入；图集缺失型崩溃会在 2 分钟内自动换档重试。
 - ReShade 滤镜：DX11/DX12 共用；Overtone 不加载 ReShade。
 - RenoDX 1114：自动结束进程并重试一次。
 - 日志与错误码。
@@ -390,8 +394,13 @@ WuWaLauncher-Standard.exe --diagnose   # 生成 WuWaDiagnostics-*.zip
 
 ```text
 DX12          Wuthering Waves.exe -krqlv=<uhd|hd|sd> -dx12
-DX12 Overtone Wuthering Waves.exe -dx12 -d3d12 -krqlv=<uhd|hd|sd>
+DX12 Overtone Wuthering Waves.exe -dx12 -d3d12                # 默认：跟随游戏档位
+DX12 Overtone Wuthering Waves.exe -dx12 -d3d12 -krqlv=<档位>  # 取消勾选后
 ```
+
+Overtone 默认不传 `-krqlv`（`overtone_follow_game_tier`，CLI 用
+`--no-follow-game-tier` 关掉）。启动后 2 分钟内检测到 UI 图集缺失导致的
+`EXCEPTION_ACCESS_VIOLATION` 时会自动换档重试，`--no-tier-fallback` 关闭。
 
 附加参数里的 `-dx11`、`-dx12`、`-d3d11`、`-d3d12`、`-krqlv` 会被过滤，避免冲突。
 
