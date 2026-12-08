@@ -1,6 +1,9 @@
 ﻿param(
     [string]$XxmiRoot = "F:\XXMI",
     [string]$Win64 = "F:\Wuthering Waves\Wuthering Waves Game\Client\Binaries\Win64",
+    # 同一天用同一个版本号重打包时，用 -Stamp 20261208b 之类区分，
+    # 否则会覆盖已经发出去的那个 zip。
+    [string]$Stamp = "",
     [switch]$SkipAdminBuild,
     [switch]$SkipStandardBuild,
     [switch]$SkipZip
@@ -21,7 +24,7 @@ if (-not $Python) {
 $env:WUWA_PYTHON = $Python
 
 $Version = (Select-String -Path (Join-Path $Root "pyproject.toml") -Pattern '^version\s*=\s*"(.+)"').Matches[0].Groups[1].Value
-$Stamp = Get-Date -Format "yyyyMMdd"
+if (-not $Stamp) { $Stamp = Get-Date -Format "yyyyMMdd" }
 $Portable = Join-Path $Root "dist\WuWaLauncher"
 $StandardDir = Join-Path $Root ".build\nuitka-standard"
 
