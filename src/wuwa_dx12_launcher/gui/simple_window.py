@@ -12,7 +12,7 @@ from .. import APP_NAME, __version__
 from ..core.diagnostics import get_logger, log_error
 from ..core.errors import AppError, ErrorCode
 from ..core.mods import count_mods
-from ..core.paths import normalize_game_path
+from ..core.paths import detect_tiers, normalize_game_path
 from ..core.process_guard import ProcessGuard
 from .settings_window import SettingsWindow
 from .widgets import show_error, show_info
@@ -118,6 +118,33 @@ class SimpleWindow(ctk.CTk):
         for index, (key, title, desc) in enumerate(options):
             self._mode_card(2 + index, index, key, title, desc)
         base_row = 2 + len(options)
+
+        # 画质档位：简易界面以前完全没有这一项，只装某一档的机器只能靠
+        # 命令行传 --tier，用户没法自己选。
+        tier_frame = ctk.CTkFrame(self, fg_color="transparent")
+        tier_frame.grid(row=base_row, column=0, padx=24, pady=(8, 0), sticky="ew")
+        ctk.CTkLabel(
+            tier_frame, text="画质", width=44, anchor="w"
+        ).grid(row=0, column=0, padx=(6, 6), sticky="w")
+        self.tier_var = ctk.StringVar(
+            value=(self.app.config.resource_tier or "hd").upper()
+        )
+        self.tier_segment = ctk.CTkSegmentedButton(
+            tier_frame,
+            values=["UHD", "HD", "SD"],
+            variable=self.tier_var,
+            command=self._on_tier,
+        )
+        self.tier_segment.grid(row=0, column=1, sticky="w")
+        self.tier_hint = ctk.CTkLabel(
+            tier_frame,
+            text="",
+            anchor="w",
+            font=ctk.CTkFont(size=10),
+            text_color=("gray40", "gray65"),
+        )
+        self.tier_hint.grid(row=0, column=2, padx=(8, 6), sticky="w")
+        base_row += 1
 
         self.primary = ctk.CTkButton(
             self,
@@ -276,6 +303,11 @@ class SimpleWindow(ctk.CTk):
     def _on_mode(self, key: str) -> None:
         self._select_mode(key)
 
+    def _on_tier(self, value: str) -> None:
+        self.app.config.resource_tier = value.lower()
+        self.app.config.resource_tier_user_set = True
+        self.app.save_config()
+
     def _on_start(self) -> None:
         if not self._ready:
             self._prepare()
@@ -325,6 +357,8 @@ class SimpleWindow(ctk.CTk):
         self.primary.configure(state=state)
         for radio in self.mode_radios.values():
             radio.configure(state=state)
+        if hasattr(self, "tier_segment"):
+            self.tier_segment.configure(state=state)
         if text is not None:
             self.status.configure(text=text)
 
@@ -441,6 +475,23 @@ class SimpleWindow(ctk.CTk):
             )
         titles = {key: title for key, title, _desc in MODE_OPTIONS}
         self.mode_value.configure(text=titles.get(self.mode_var.get(), "DX11 XXMI（推荐）"))
+        if hasattr(self, "tier_segment"):
+            self.tier_var.set((config.resource_tier or "hd").upper())
+            installed: list[str] = []
+            if config.game_root:
+                try:
+                    installed = [
+                        tier.label
+                        for tier in detect_tiers(Path(config.game_root))
+                        if tier.installed
+                    ]
+                except OSError:
+                    installed = []
+            self.tier_hint.configure(
+                text=("检测到：" + " / ".join(installed))
+                if installed
+                else "未检测到画质资源，选对了也能启动"
+            )
 
     # ------------------------------------------------------------------ actions
     def choose_game(self) -> None:
