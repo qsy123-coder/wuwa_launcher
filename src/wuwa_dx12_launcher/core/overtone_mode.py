@@ -729,13 +729,18 @@ def build_overtone_args(
     return [*arguments, *filtered]
 
 
-def tier_fallback_plan(current: str) -> list[tuple[str, bool]]:
+def tier_fallback_plan(
+    current: str, installed: set[str] | None = None
+) -> list[tuple[str, bool]]:
     """崩溃后只回退到 SD：它没有 HD 覆盖包，不会在 UI 初始化时重挂载。
 
-    当前已经是 SD 就没有可回退的档位。
+    当前已经是 SD，或者这台机器根本没装 SD 包时，没有可回退的档位——
+    强行传 ``-krqlv=sd`` 只会让下次启动更糟。
     """
     current = (current or "").lower().strip()
     if current == "sd":
+        return []
+    if installed is not None and "sd" not in {name.lower() for name in installed}:
         return []
     return [("sd", False)]
 
@@ -812,6 +817,14 @@ class OvertoneLauncher:
         self.intake_state = Path(intake_state) if intake_state else None
         self.cache_root = Path(cache_root) if cache_root else None
         self.log_path = overtone_log_path()
+
+    def _installed_tiers(self) -> set[str]:
+        """``Client/Content/{UHD,HD,SD}`` 里实际存在的那几档。"""
+        content = getattr(self.game, "content_dir", None)
+        if content is None:
+            return set()
+        base = Path(content)
+        return {name for name in TIERS if (base / name.upper()).is_dir()}
 
     # ------------------------------------------------------------------ checks
     def deployed_files(self) -> dict[str, Path]:
@@ -1205,7 +1218,7 @@ class OvertoneLauncher:
             selected = detect_installed_tier(self.game)
         arguments = build_overtone_args(selected, extra_args, follow_game=follow_game)
         if _fallback_plan is None:
-            _fallback_plan = tier_fallback_plan(selected)
+            _fallback_plan = tier_fallback_plan(selected, self._installed_tiers())
 
         if direct is None:
             direct = bool(getattr(self.config, "overtone_start_client_directly", False))

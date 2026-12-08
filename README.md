@@ -100,7 +100,8 @@ XXMI 检测与 DX11/DX12 资产准备。
    （`Client.log` 0 字节、0 DXGI factories、60 秒后进程被关）；界面上的
    「实验：跟随游戏档位」默认关闭。
    启动后 2 分钟内若日志出现「图集缺失 + EXCEPTION_ACCESS_VIOLATION」，
-   自动换到 SD 重试一次（SD 没有 HD 覆盖包），可用 `--no-tier-fallback` 关闭。
+   且这台机器确实装了 SD 包，才自动换到 SD 重试一次（SD 没有 HD 覆盖包）；
+   没装 SD 就不动。可用 `--no-tier-fallback` 关闭。
 3. 以 `%LOCALAPPDATA%\Overtone\wuwa\overtone.log` 的
    `=== run started ... by overtone <版本> in Wuthering Waves, process <PID> ===`
    作为注入成功判据。
@@ -303,7 +304,7 @@ wuwa-dx12-launcher --no-reshade                          # DX11/DX12 启动时�
 - 代理：自动 / 手动 / WinINET 系统代理 / 直连。
 - DX11 入口：`XXMI Launcher.exe -x WWMI -n`，自动同步 `resource_tier`，不改 `extra_libraries`/签名/`d3dx.ini`。
 - 三模式切换：一次点击结束游戏/XXMI → 备份 → 安装 → 哈希校验 → 启动；失败自动回滚并清理新文件。
-- DX12 Overtone：从 Timbre 的 payload 部署 `dxgi.dll`/`d3d12.dll`/`dxcompiler.dll`/`overtone.settings.json`，按 `-dx12 -d3d12 -krqlv=<档位>` 启动，并用 `overtone.log` 的 run 记录确认注入；图集缺失型崩溃会在 2 分钟内自动换到 SD 重试。
+- DX12 Overtone：从 Timbre 的 payload 部署 `dxgi.dll`/`d3d12.dll`/`dxcompiler.dll`/`overtone.settings.json`，按 `-dx12 -d3d12 -krqlv=<档位>` 启动，并用 `overtone.log` 的 run 记录确认注入；图集缺失型崩溃会在 2 分钟内自动换到 SD 重试（仅当已安装 SD 包）。
 - ReShade 滤镜：DX11/DX12 共用；Overtone 不加载 ReShade。
 - RenoDX 1114：自动结束进程并重试一次。
 - 日志与错误码。

@@ -94,6 +94,23 @@ class TierFallbackPlanTests(unittest.TestCase):
     def test_unknown_tier_still_falls_back_to_sd(self) -> None:
         self.assertEqual(tier_fallback_plan(""), [("sd", False)])
 
+    def test_missing_sd_packs_mean_no_fallback(self) -> None:
+        # 只有 HD 的机器上回退到 SD 会又踩空，必须什么都不做。
+        self.assertEqual(tier_fallback_plan("hd", {"hd"}), [])
+        self.assertEqual(tier_fallback_plan("hd", {"uhd", "hd"}), [])
+        self.assertEqual(
+            tier_fallback_plan("hd", {"hd", "sd"}), [("sd", False)]
+        )
+
+    def test_installed_tiers_reads_content_dirs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = make_game(Path(tmp))
+            game = build_game_paths(root)
+            launcher = OvertoneLauncher(AppConfig(), game)
+            self.assertEqual(launcher._installed_tiers(), set())
+            (game.content_dir / "HD").mkdir()
+            self.assertEqual(launcher._installed_tiers(), {"hd"})
+
     def test_follow_game_is_off_by_default(self) -> None:
         # 3.8.x 的 Kuro 封装缺少 -krqlv 时会卡在引擎初始化前，见
         # overtone_mode 模块注释；这个开关只留作排查。
