@@ -182,7 +182,7 @@ def snapshot(library: OvertoneModLibrary) -> dict[str, SnapshotItem] | None:
             str(path),
             path.name,
             # "has a description the deployed runtime can read", not merely a
-            # file: a 43 from 26.1114 or a 66 from 26.1201 is refused by the
+            # file: an old format (43/63/66) is refused by the
             # pinned host and must go through Timbre again.
             description_is_current(path),
             mtime,
@@ -225,7 +225,7 @@ def vault_pass(cache_root: Path, library: OvertoneModLibrary) -> int:
         relatives.append(relative)
         try:
             # Keep whatever description is on disk: JASM can wipe it while
-            # re-extracting, and a restored 43/66 is still better than none
+            # re-extracting, and a restored old-format copy is still better than none
             # (the intake then rewrites or quarantines it).
             if (path / MOD_TOML).is_file():
                 save_description(cache_root, path, relative)
@@ -274,7 +274,7 @@ def _pending_from_snapshot(
         path = Path(item[1])
         # The vault pass above may have just restored the description; the
         # snapshot was taken before it ran, so trust the filesystem.  A
-        # description from another Timbre generation (43 or 66) is unreadable
+        # description from another Timbre generation (e.g. 43, 63, 66) is unreadable
         # for this runtime and counts as missing: Timbre must rewrite it.
         if description_is_current(path):
             continue

@@ -156,7 +156,7 @@ def save_description(
     if not toml.is_file():
         return False
     if description_file_is_too_new(toml):
-        # A newer build's format-66 description is unreadable for this
+        # A newer build's description is unreadable for this
         # runtime; vaulting it would only let it come back later and block
         # Timbre again.  Leave the vault's previous entry alone.
         return False
@@ -257,8 +257,9 @@ def restore_description(
     if not toml.is_file():
         return False
     if description_file_is_too_new(toml):
-        # Restoring a format-66 copy would put back exactly the description
-        # the pinned runtime refuses; only Timbre's fresh 63 may land.
+        # Restoring a newer-format copy would put back exactly the
+        # description the pinned runtime refuses; only Timbre's fresh 82 may
+        # land.
         return False
     meta = _read_meta(source / META_NAME)
     saved_fingerprint = meta.get("fingerprint")

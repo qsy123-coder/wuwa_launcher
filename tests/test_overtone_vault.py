@@ -79,9 +79,9 @@ class VaultTests(unittest.TestCase):
             self.assertTrue((disabled / "overtone.mod.toml").is_file())
 
     def test_newer_format_description_is_not_vaulted_or_restored(self) -> None:
-        """A 26.1201 description must not come back from the vault.
+        """A newer-format description must not come back from the vault.
 
-        Restoring it would put back exactly the format-66 file the pinned
+        Restoring it would put back exactly the newer-format file the pinned
         runtime refuses ("a newer build wrote this"), and Timbre cannot
         overwrite it without the launcher moving it aside again.
         """
@@ -91,7 +91,7 @@ class VaultTests(unittest.TestCase):
             mod = make_mod(base / "Mods")
             relative = "character/lily/NewMod"
             (mod / "overtone.mod.toml").write_text(
-                'format = 66\nid = "abc"\n', encoding="utf-8"
+                'format = 90\nid = "abc"\n', encoding="utf-8"
             )
             self.assertFalse(save_description(cache, mod, relative))
             self.assertFalse(has_description(cache, relative))
@@ -100,7 +100,7 @@ class VaultTests(unittest.TestCase):
             target = vault_path(cache, relative)
             target.mkdir(parents=True)
             (target / "overtone.mod.toml").write_text(
-                'format = 66\nid = "abc"\n', encoding="utf-8"
+                'format = 90\nid = "abc"\n', encoding="utf-8"
             )
             (mod / "overtone.mod.toml").unlink()
             self.assertFalse(restore_description(cache, mod, relative))

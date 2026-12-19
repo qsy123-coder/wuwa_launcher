@@ -79,17 +79,17 @@ XXMI 检测与 DX11/DX12 资产准备。
 `--switch overtone` 复刻 Timbre 26.1114 的 `overtone-launch`：
 
 1. 把 payload 拷进 `Client\Binaries\Win64`，四个文件与 Overtone 自己部署的字节一致
-   （宿主与设置表是 **Overtone 26.1130.2 衣柜简中** 汉化版，托盘/设置页显示中文）：
+   （宿主与设置表是 **Overtone 26.1212.1 衣柜简中** 汉化版，托盘/设置页显示中文）：
 
    | payload | 落盘名 | 作用 |
    |---|---|---|
-   | `overtone-dxgi.dll` | `dxgi.dll` | DXGI/D3D12 Present 宿主（26.1130.2 zh-CN） |
+   | `overtone-dxgi.dll` | `dxgi.dll` | DXGI/D3D12 Present 宿主（26.1212.1 zh-CN） |
    | `overtone-d3d12.dll` | `d3d12.dll` | `D3D12CreateDevice` 桩，转给宿主 |
    | `dxcompiler.dll` | `dxcompiler.dll` | DXC v1.9.2607（固定版本） |
    | `overtone.settings.json` | `overtone.settings.json` | 版本 2 设置表（含 `translations.zh-CN`） |
 
    汉化只能在宿主里：26.1114.0 的 `dxgi.dll` 把英文标签编译进去、没有翻译查表，
-   单改 JSON 不会变中文；26.1130.2 的宿主内置 zh-CN 文案，由
+   单改 JSON 不会变中文；26.1212.1 的宿主内置 zh-CN 文案，由
    `%APPDATA%\Overtone\settings.ini` 的 `[Overtone] Language=` 选择
    （`en`/`zh-CN`/`ko`/`ja`/`de`/`fr`/`es`，缺省英文）。启动器按 Windows
    界面语言写入该键（中文系统 `zh-CN`），已有文件只补空值、不覆盖用户选择。
@@ -142,32 +142,32 @@ intake（首次 10–60 秒），不需要另装 Timbre 或设置路径；状态
 Frida 守卫）都已接入。
 
 Timbre 与 Overtone 必须同一代：`overtone.mod.toml` 的 `format` 就是描述契约，
-26.1130.2 运行时读 `format 63 / export 26`，26.1114 的 Timbre 写的是 `format 43`，
-混用会报“打开 Timbre 更新”。便携包已自带 **Timbre 26.1130.2**；启动器把
-`format` 不是 63 的描述（旧版 43、自更新到 26.1201 后的 66）也算作“未描述”，
-下次启动会把新版文件改名成 `*.newer-*.bak`、降回库标记，再让自带 Timbre 重写成
-63，不需要手动删 `overtone.mod.toml`。
+26.1212.1 运行时读 `format 82 / export 30`，旧版 Timbre 写的是 `format 43 / 63 / 66`，
+混用会报“描述比本版本旧/新，打开 Timbre 更新”。便携包已自带 **Timbre 26.1212.1**；
+启动器把 `format` 不是 82 的描述（旧版 43/63/66，或更新版本写的 > 82）也算作
+“未描述”，下次启动会把更新版本写的文件改名成 `*.newer-*.bak`、降回库标记，再让
+自带 Timbre 重写成 82，不需要手动删 `overtone.mod.toml`。
 
 ### 跟随官方 Overtone/Timbre（可选）
 
-默认仍是钉死的 26.1130.2 汉化版（中文界面、Frida 游戏内热导入可用）。如果你想
+默认仍是钉死的 26.1212.1 汉化版（中文界面、Frida 游戏内热导入可用）。如果你想
 跟着官方版本走，在「高级设置 → 路径」勾选 **跟随官方 Overtone/Timbre**（或命令行
 加 `--overtone-official`）：
 
 - 四件套不再从便携包取，而是每次启动从 `%APPDATA%\Overtone\payload` 重新暂存，
   Timbre 自更新到哪一代，启动器就部署哪一代；不校验固定 SHA-256；
-- 描述格式不再判断 63，任何已存在的 `overtone.mod.toml` 都视为已描述；不移动
+- 描述格式不再判断 82，任何已存在的 `overtone.mod.toml` 都视为已描述；不移动
   新版文件、不修改 `.overtone\library.toml`；
 - 启动器不再自动运行 Timbre（官方 Timbre 自己负责 intake/升级），游戏运行中的
   影子导入和 Frida 护栏也停用，只保留 profile 热同步；手动「Timbre 导入」需要把
   `data\config.json` 的 `timbre_exe` 指向官方 `timbre.exe`（带自更新），指向
-  便携包自带的 26.1130.2 会被拒绝；
-- 官方 26.1201 的 `overtone.settings.json` 已带 `translations.zh-CN`，宿主也带
+  便携包自带的 26.1212.1 会被拒绝；
+- 官方较新版本的 `overtone.settings.json` 已带 `translations.zh-CN`，宿主也带
   `Language`/`Names` 查表，中文系统仍会自动写 `Language=zh-CN`（实测以进游戏为准）。
 
 代价：游戏运行中安装的新 Mod 要等重启后由官方 Timbre 导入；如果官方某版改了
 描述格式而启动器仍是旧内核，自动导入/统计会以官方 Timbre 为准。切回默认模式时
-取消勾选即可，下一次启动会重新部署 26.1130.2 并自动修复 66 描述。
+取消勾选即可，下一次启动会重新部署 26.1212.1 并自动修复更新版本的描述。
 
 ```powershell
 # 只切换文件（不启动）

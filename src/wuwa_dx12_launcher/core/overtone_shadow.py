@@ -418,11 +418,10 @@ def shadow_intake(
         localappdata.mkdir(parents=True, exist_ok=True)
         stage_started = time.monotonic()
         mapping, linked, copied = _stage_mods(mods, stage_mods)
-        # A self-updated Timbre (26.1201) left ``format = 66`` descriptions and
-        # ``derive = 374`` import state inside the Mods.  This build cannot
-        # read them and Timbre refuses to overwrite them, so drop them from
-        # the throw-away stage: Timbre then describes the Mods from scratch at
-        # format 63.
+        # A newer build left newer ``format`` descriptions and ``derive``
+        # import state inside the Mods.  This build cannot read them and
+        # Timbre refuses to overwrite them, so drop them from the throw-away
+        # stage: Timbre then describes the Mods from scratch at format 82.
         stripped = strip_newer_metadata(stage_mods)
         startup_log.log(
             "overtone-shadow: 影子库已准备 "

@@ -161,7 +161,7 @@ def timbre_is_pinned(path: Path | str | None) -> bool:
 
     ``tools/build_payload.py`` replaces the official release repository
     (``tonewright/overtone-releases``) with a 404 stub so the bundled Timbre
-    cannot self-update away from 26.1130.2.  Follow-official must not run
+    cannot self-update away from 26.1212.1.  Follow-official must not run
     that copy: it would refuse the newer library instead of keeping it.
     """
     if path is None:
@@ -204,11 +204,10 @@ def timbre_running() -> bool:
     return bool(timbre_processes())
 
 
-# The bundled Timbre 26.1130.2 writes description format 63 / export 26 and
-# Overtone 26.1212.1 reads it.  A library
-# written by Timbre 26.1114 is format 43 and the runtime refuses every one of
-# those mods ("open Timbre and update"), so an old-format description counts
-# as undescribed and the launcher asks Timbre to rewrite it.
+# The bundled Timbre 26.1212.1 writes description format 82 / export 30 and
+# Overtone 26.1212.1 reads it.  A library written by an older Timbre (43/63/66)
+# is refused by the runtime ("older than this build reads"), so an old-format
+# description counts as undescribed and the launcher asks Timbre to rewrite it.
 # MIN_DESCRIPTION_FORMAT lives in overtone_mods (the profile writer also needs
 # it to lower a newer build's read-only library marker).
 
@@ -225,12 +224,12 @@ def description_format(path: Path) -> int | None:
 
 
 def description_is_current(path: Path) -> bool:
-    """Only format 63 is written by the bundled Timbre 26.1130.2.
+    """Only format 82 is written by the bundled Timbre 26.1212.1.
 
-    A newer build (26.1201) wrote ``format = 66`` into the library; the
-    runtime rejects those with "a newer build wrote this, open Timbre to
-    update".  Counting them as undescribed makes the launcher hand them back
-    to Timbre, which then rewrites them at 63.
+    Older descriptions (e.g. 63/66) are refused as "older than this build
+    reads" and a newer build's as "a newer build wrote this".  Counting them
+    as undescribed makes the launcher hand them back to Timbre, which then
+    rewrites them at 82.
 
     In follow-official mode the runtime is the official build itself, so any
     description the official Timbre wrote is readable.
@@ -646,20 +645,20 @@ def _run_intake_locked(
     if running and restart:
         # Stop the old Timbre before touching the library: a running instance
         # may hold a description open, and a failed rename would leave a
-        # format-66 file that blocks this pass.
+        # newer-format file that blocks this pass.
         _stop_timbre()
         report.restarted = True
         # Timbre is a single-instance app; give the old process a moment to
         # release its mutex or the new one exits before logging anything.
         time.sleep(0.5)
 
-    # A self-updated Timbre/Overtone (26.1201) rewrites the library to
-    # ``format = 66`` / ``derive = 374``.  This build (63/361) then refuses the
-    # whole library ("this build leaves the library alone: a newer build wrote
-    # this library") and Timbre will not overwrite a newer description
-    # ("a newer build wrote this; this build reads format 63").  Renaming the
-    # newer metadata aside lets the intake rebuild it at 63; the old bytes stay
-    # on disk as ``*.newer-*.bak`` for a manual rollback.
+    # A self-updated Timbre/Overtone rewrites the library to a newer
+    # ``format`` / ``derive`` than this build reads.  This build (82/443) then
+    # refuses the whole library ("this build leaves the library alone: a newer
+    # build wrote this library") and Timbre will not overwrite a newer
+    # description ("a newer build wrote this; this build reads format 82").
+    # Renaming the newer metadata aside lets the intake rebuild it at 82; the
+    # old bytes stay on disk as ``*.newer-*.bak`` for a manual rollback.
     official = bool(
         getattr(config, "overtone_official", False)
         if config is not None
@@ -668,7 +667,7 @@ def _run_intake_locked(
     if official and timbre_is_pinned(exe):
         report.error = (
             "官方托管模式需要带自更新的官方 Timbre；当前选中的是便携包自带/"
-            "已锁更新的 26.1130.2。请在 data\\config.json 里把 timbre_exe "
+            "已锁更新的 26.1212.1。请在 data\\config.json 里把 timbre_exe "
             "指向官方 timbre.exe，或直接运行官方 Timbre 完成导入"
         )
         return report

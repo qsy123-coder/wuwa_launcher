@@ -414,7 +414,7 @@ class AutoIntakeTests(unittest.TestCase):
                 # Timbre describes the folder but the prefix stays, so the
                 # profile keeps it disabled and Overtone never draws it.
                 (mod / "overtone.mod.toml").write_text(
-                    'format = 63\nid = "x"\n', encoding="utf-8"
+                    'format = 82\nid = "x"\n', encoding="utf-8"
                 )
                 return IntakeReport(before_converted=0, after_converted=1)
 
@@ -440,7 +440,7 @@ class EnsureOvertoneLibraryTests(unittest.TestCase):
         (path / ".JASM_ModConfig.json").write_text("{}", encoding="utf-8")
         if described:
             (path / "overtone.mod.toml").write_text(
-                chr(10).join(['format = 63', 'id = "x"', 'name = "x"', ""]),
+                chr(10).join(['format = 82', 'id = "x"', 'name = "x"', ""]),
                 encoding="utf-8",
             )
 
@@ -609,13 +609,13 @@ class EnsureOvertoneLibraryTests(unittest.TestCase):
             self.assertIn("需要 Timbre 导入", info["note"])
 
     def test_official_mode_counts_newer_descriptions(self) -> None:
-        """Official Timbre writes 66; the launcher must count it, not re-import."""
+        """Official Timbre writes a newer format; the launcher must count it, not re-import."""
         with tempfile.TemporaryDirectory() as tmp:
             appdata = Path(tmp) / "appdata"
             mods = Path(tmp) / "Mods"
             self._mod(mods, "Newer", described=True)
             (mods / "Newer" / "overtone.mod.toml").write_text(
-                'format = 66\nid = "x"\n', encoding="utf-8"
+                'format = 90\nid = "x"\n', encoding="utf-8"
             )
             with mock.patch.dict(os.environ, {"APPDATA": str(appdata)}):
                 info = ensure_overtone_library(mods, Path(tmp) / "Game")

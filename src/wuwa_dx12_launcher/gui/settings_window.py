@@ -193,7 +193,7 @@ class SettingsWindow(ctk.CTkToplevel):
         ).pack(anchor="w", pady=(12, 0))
         ctk.CTkLabel(
             auto,
-            text="开启后不再部署内置 26.1130.2 汉化运行时，也不校验固定哈希；"
+            text="开启后不再部署内置 26.1212.1 汉化运行时，也不校验固定哈希；"
             "四件套取自 %APPDATA%\\Overtone\\payload，由官方 Timbre 随版本更新。"
             "自动导入交给官方 Timbre（上面的自动导入选项在此模式下不生效），"
             "游戏运行中的热导入也会停用。官方新版已带 zh-CN 翻译表，"
