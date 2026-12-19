@@ -1,12 +1,13 @@
 """Overtone DX12 launch mode, replicated from Timbre 26.1114.
 
-The runtime this launcher ships is the localized Overtone 26.1130.2 build
-(``Overtone 衣柜简中``): its ``dxgi.dll`` carries the zh-CN overlay strings and
-its ``overtone.settings.json`` carries the matching ``translations`` table.
-Overtone 26.1114.0 could not be localized that way — its labels are compiled
-in English, with no translation lookup — so the overlay stayed English
-whatever the JSON said.  ``overtone-d3d12.dll`` and ``dxcompiler.dll`` are
-unchanged across the two builds.
+The runtime this launcher ships is the localized Overtone 26.1212.1 build
+(``Overtone 衣柜简中 26.1212.1.zip``): its ``dxgi.dll`` carries the zh-CN
+overlay strings and its ``overtone.settings.json`` carries the matching
+``translations`` table.  Overtone 26.1114.0 could not be localized that way —
+its labels are compiled in English, with no translation lookup — so the
+overlay stayed English whatever the JSON said.  The zh-CN patch only replaces
+those two files; ``overtone-d3d12.dll`` and ``dxcompiler.dll`` keep the
+official payload's hashes.
 
 Timbre's ``overtone-launch`` starts Wuthering Waves on DirectX 12 like this:
 
@@ -47,8 +48,9 @@ Timbre's ``overtone-launch`` starts Wuthering Waves on DirectX 12 like this:
    Waves, process 35872 ===``
 
 The payload is byte-identical to the files Overtone deploys itself.  The pins
-below are the zh-CN 26.1130.2 build (``overtone_汉化`` patches); the other two
-files still match Timbre's Overtone 26.1114.0 payload.
+below are the zh-CN 26.1212.1 build (``overtone_汉化`` patches); the other two
+files still match the official payload's ``overtone-d3d12.dll`` and
+``dxcompiler.dll``.
 """
 
 from __future__ import annotations
@@ -69,13 +71,13 @@ from .errors import AppError, ErrorCode
 from .game_log import client_log_path, detect_tier_asset_crash, read_kuro_log
 
 # payload name -> (deployed name, SHA-256)
-# dxgi/settings: Overtone 26.1130.2 zh-CN (衣柜简中) build, which renders the
-# overlay in Chinese on a zh-CN Windows.  d3d12: the official 26.1130.2 stub
-# (newer than 26.1114's).  dxcompiler: unchanged.
+# dxgi/settings: Overtone 26.1212.1 zh-CN (衣柜简中) build, which renders the
+# overlay in Chinese on a zh-CN Windows.  d3d12: the official stub (unchanged
+# since 26.1130.2).  dxcompiler: unchanged.
 OVERTONE_FILES: dict[str, tuple[str, str]] = {
     "overtone-dxgi.dll": (
         "dxgi.dll",
-        "613acaf37b755c4c3a9b9c5de9d5b0bbe5f532ec1eba05d220800909f879c8de",
+        "ac988c3c222664080659469d839b087a2f97ada048ec10eadb8bbdccb9e65f6c",
     ),
     "overtone-d3d12.dll": (
         "d3d12.dll",
@@ -87,13 +89,13 @@ OVERTONE_FILES: dict[str, tuple[str, str]] = {
     ),
     "overtone.settings.json": (
         "overtone.settings.json",
-        "8a8c50abd84c8540ac08d379f905b3289501c5bfda2f36024d11952a678edc26",
+        "3afce7e0ab45f29508f914d3958df335a1c1377eeabbe8741990fe716bfd39af",
     ),
 }
 
 OVERTONE_DEPLOYED = {src: dst for src, (dst, _) in OVERTONE_FILES.items()}
 OVERTONE_PINS = {src: digest for src, (_, digest) in OVERTONE_FILES.items()}
-OVERTONE_VERSION = "26.1130.2"
+OVERTONE_VERSION = "26.1212.1"
 
 # Overtone persists the Settings page in %APPDATA%\Overtone\settings.ini under
 # [Runtime.<game>] (NoProximityFade lands there when its hotkey is used).  The
@@ -108,7 +110,7 @@ RUNTIME_SECTION = "Runtime.wuwa"
 # Overtone picks its overlay language from ``[Overtone] Language=`` in
 # settings.ini.  It accepts the BCP-47 codes its own locale table lists
 # (en, zh-CN, ko, ja, de, fr, es); an absent key is English.  Without this the
-# 26.1130.2 zh-CN build still draws its rail in English on a Chinese Windows
+# zh-CN build still draws its rail in English on a Chinese Windows
 # ("names in English" in overtone.log), so the launcher writes it whenever the
 # file is created and fills it in on an existing file that leaves it unset.
 OVERTONE_LANGUAGES = {

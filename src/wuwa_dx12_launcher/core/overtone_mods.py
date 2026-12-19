@@ -46,7 +46,8 @@ JASM_CONFIG = ".JASM_ModConfig.json"
 DISABLED_PREFIX = "DISABLED_"
 BACKUP_KEEP = 30
 
-# Overtone 26.1130.2 reads and writes description format 63.  The library
+# Overtone 26.1212.1 reads description format 63, which the bundled
+# Timbre 26.1130.2 writes.  The library
 # records the newest writer of each subsystem in ``.overtone/library.toml``;
 # a newer Overtone/Timbre leaves e.g. ``description = 66`` or ``derive = 374``
 # there and then the pinned zh-CN runtime goes read-only ("a newer build
@@ -535,7 +536,7 @@ def _marker_is_supported(root: Path, key: str, support: int) -> bool:
 
 
 def description_is_current(path: Path) -> bool:
-    """True when this build (26.1130.2) reads the Mod's description as-is.
+    """True when this build (Overtone 26.1212.1) reads the Mod's description as-is.
 
     The runtime names exactly one format it reads: 63.  A description from an
     older Timbre (43) is refused as "older than this build reads", and one from

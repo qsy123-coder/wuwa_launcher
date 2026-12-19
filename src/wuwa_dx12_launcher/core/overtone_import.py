@@ -204,7 +204,8 @@ def timbre_running() -> bool:
     return bool(timbre_processes())
 
 
-# Overtone 26.1130.2 reads description format 63 / export 26.  A library
+# The bundled Timbre 26.1130.2 writes description format 63 / export 26 and
+# Overtone 26.1212.1 reads it.  A library
 # written by Timbre 26.1114 is format 43 and the runtime refuses every one of
 # those mods ("open Timbre and update"), so an old-format description counts
 # as undescribed and the launcher asks Timbre to rewrite it.
@@ -224,7 +225,7 @@ def description_format(path: Path) -> int | None:
 
 
 def description_is_current(path: Path) -> bool:
-    """Only format 63 is readable by the pinned runtime.
+    """Only format 63 is written by the bundled Timbre 26.1130.2.
 
     A newer build (26.1201) wrote ``format = 66`` into the library; the
     runtime rejects those with "a newer build wrote this, open Timbre to

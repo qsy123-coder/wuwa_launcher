@@ -107,7 +107,7 @@ class AppConfig:
     swapchain_proxy: str = ""
     # Overtone DX12 mode (replicated from Timbre).  Payload defaults to
     # %APPDATA%\Overtone\payload; pin_drift allows a payload newer than the
-    # pinned Overtone build hashes (26.1130.2 zh-CN); direct starts
+    # pinned Overtone build hashes (26.1212.1 zh-CN); direct starts
     # Client-Win64-Shipping.exe instead of Kuro's wrapper (Timbre's
     # start_client_directly option).
     overtone_payload: str = ""
@@ -115,7 +115,7 @@ class AppConfig:
     # 跟随官方 Overtone/Timbre：payload 取自 Timbre 自己维护的
     # %APPDATA%\Overtone\payload，不校验固定哈希、不改写描述格式/库标记，
     # 启动器不再自动导入（官方 Timbre 负责描述）；timbre_exe 应指向官方
-    # Timbre。默认关闭，使用钉死的内置 26.1130.2 汉化版。
+    # Timbre。默认关闭，使用钉死的内置 26.1212.1 汉化版。
     overtone_official: bool = False
     overtone_start_client_directly: bool = False
     # 实验开关：不传 -krqlv，让游戏沿用自己保存的画质档位。实测 3.8.x 的
