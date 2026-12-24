@@ -8,12 +8,15 @@
 
 ## 1. 固定规则（用户定的，必须遵守）
 
-### 1.1 未经明确命令，不得推送
+### 1.1 每次任务完成后自行提交并推送
 
-- 禁止主动执行任何写远端的操作：`git push`、`git push --tags`、创建/更新 PR、上传 Release 资产、调用写 GitHub API。
-- 本地 `git add` / `git commit` 可以做；做完停下，等用户明确说「推送 / push / 发上去」再推。
-- 之前推送过某次提交，不代表后续提交获得推送授权；每次推送都要单独得到当次指令。
-- 需要用户确认的远端动作，把命令列出来等确认，不要代替执行。
+- **每次完成任务后必须提交并推送**（参考其它项目工作流，无需每次先问）：
+  只 `git add` 本次任务相关的文件 → `git commit`（提交信息末尾带
+  `Co-Authored-By: Claude Code <noreply@anthropic.com>`）→ `git push origin <当前分支>`。
+- 禁止提交 `data/`、`dist/`、`.build/`、`.diag/`、日志、截图、媒体、备份、本地密钥或大文件
+  （已在 `.gitignore`）；不要把无关的未提交改动一并提交。
+- 只有用户明说「先别提交 / 先别推送 / 不要推」时才停下等待。
+- 创建/更新 PR、上传 Release 资产、`force-push`、打 tag 等高风险远端动作仍需用户明确指示。
 
 ### 1.2 开发新功能必须先建分支
 
@@ -21,11 +24,11 @@
   - 新功能：`git switch -c feat/<简述>`
   - 缺陷修复：`git switch -c fix/<简述>`
 - 不在 `main` 上直接开发新功能或做实验性改动。
-- 分支内完成后提交到该分支；是否合并、是否推送，由用户决定。
+- 分支内完成后自行提交并推送到该分支；是否合并到 `main`、是否开 PR，由用户决定（用户明确要求合并时再合并）。
 
 ### 1.3 收尾动作
 
-- 任务结束时报告：当前分支、提交号、是否已推送（默认「未推送」）。
+- 任务结束时报告：当前分支、提交号、是否已推送（已推则给出远端分支）。
 - 每次完成改动 / 打包后必须做**真实启动验收测试**：实际运行构建产物（打包后的 exe / 桌面 GUI / CLI 链路），不接受只凭单元测试或口头说“通过”。如实报告已测与未测项。
 
 ---
@@ -218,7 +221,10 @@ powershell -ExecutionPolicy Bypass -File .\build_overtone_only.ps1
 - 提交前缀用 Conventional Commits：`feat:` / `fix:` / `docs:` / `test:` / `refactor:` / `chore:`，
   提交信息末尾带：
   `Co-Authored-By: Claude Code <noreply@anthropic.com>`
-- **不要推送**（见 1.1）；推送命令写好等用户确认。
+- 提交后直接 `git push origin <当前分支>`（见 1.1，无需先问）；提交信息与改动相符，失败时先查明
+  原因（网络/代理）再重试，不跳过提交或推送。
+- 本机代理（`127.0.0.1:7897`）偶发 TLS 握手失败而直连 GitHub 正常；push 失败时可尝试绕过代理：
+  `env -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY git -c http.proxy= -c https.proxy= push origin <当前分支>`。
 
 ## 10. 文档与代码索引
 
