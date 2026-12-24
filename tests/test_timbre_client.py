@@ -270,6 +270,18 @@ class ServiceTests(unittest.TestCase):
                       "launch_arguments": "-krqlv=sd", "keys_held": 0}},
         )
 
+    def test_game_config_reads_timbre_json(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.json"
+            path.write_text('{"mods_root": "D:/Mods", "game_folder": "D:/Game"}',
+                            encoding="utf-8")
+            service = TimbreService(SimpleNamespace(game_config_path=path))
+            self.assertEqual(service.game_config()["mods_root"], "D:/Mods")
+            service2 = TimbreService(
+                SimpleNamespace(game_config_path=Path(tmp) / "missing.json")
+            )
+            self.assertEqual(service2.game_config(), {})
+
     def test_check_updates_and_helpers(self) -> None:
         self.client.invoke.return_value = {"update": {"version": "26.1224.0"}}
         check = self.service.check_updates()

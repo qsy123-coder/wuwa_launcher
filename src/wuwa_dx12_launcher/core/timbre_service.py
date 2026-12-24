@@ -50,6 +50,17 @@ class TimbreService:
                 checks[command] = {"ok": False, "error": str(exc)}
         return checks
 
+    def game_config(self) -> dict[str, Any]:
+        """Timbre's per-game config (mods_root, game_folder, ...)."""
+        import json
+
+        path = self.client.game_config_path
+        try:
+            data = json.loads(path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            return {}
+        return data if isinstance(data, dict) else {}
+
     # ---------------------------------------------------------------- runtime
     def standing(self) -> dict[str, Any]:
         return self.client.invoke("runtime_standing") or {}

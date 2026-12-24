@@ -505,6 +505,9 @@ class Application:
         toggling in its configured ``ModsFolderPath`` (often ``C:/XXMI/WWMI``),
         so Overtone must watch that folder instead of the stale copy.
         """
+        if bool(getattr(self.config, "overtone_native_backend", True)):
+            # Native Timbre shell: settings/config/Mods are managed by Timbre.
+            return
         if self._deployed_win64() is None or not self.overtone_deployed():
             return
         wwmi_dir = self.config.wwmi_dir or ""
@@ -620,6 +623,8 @@ class Application:
         not on the saved mode, because a player can run Overtone while the
         launcher is left in DX11/DX12.  Returns True when the bridge is up.
         """
+        if bool(getattr(self.config, "overtone_native_backend", True)):
+            return False
         if not bool(getattr(self.config, "overtone_bridge", True)):
             return False
         if not self.overtone_installed():
@@ -691,6 +696,8 @@ class Application:
         per-Mod cooldown stops a folder JASM keeps writing from starting
         Timbre every tick.
         """
+        if bool(getattr(self.config, "overtone_native_backend", True)):
+            return
         if bool(getattr(self.config, "overtone_official", False)):
             # Official mode: Timbre owns the description generation; the
             # launcher does not run a pinned intake against a newer library.
@@ -870,14 +877,16 @@ class Application:
         # Start the detached bridge before deciding on the in-window watcher.
         # When the bridge is up it owns the profile and the old watcher (which
         # refuses intake while the game runs) must not compete with it.
-        bridge_ready = self.ensure_overtone_bridge()
+        native_backend = bool(getattr(self.config, "overtone_native_backend", True))
+        bridge_ready = False if native_backend else self.ensure_overtone_bridge()
 
         # JASM's desktop overlay only renames mod folders; Overtone reloads its
         # profile on F10.  Watch the library while the launcher window is open
         # so a tick in JASM lands in Overtone within a couple of seconds.
         watcher = None
         if (
-            bool(getattr(self.config, "overtone_sync_mods", True))
+            not native_backend
+            and bool(getattr(self.config, "overtone_sync_mods", True))
             and not bridge_ready
         ):
             try:

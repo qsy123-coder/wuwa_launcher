@@ -197,6 +197,8 @@ class LiveOvertoneIntakeTests(unittest.TestCase):
             new_mod = base / "Mods" / "NewMod"
             new_mod.mkdir()
             app = self._app(base)
+            # Legacy intake path (rollback flag); native mode returns early.
+            app.config.overtone_native_backend = False
 
             with mock.patch.object(
                 app, "overtone_deployed", return_value=True

@@ -204,6 +204,14 @@ class DualModeService:
         except Exception as exc:
             return {"error": str(exc)}
 
+    def native_mod_service(self):
+        """The native TimbreService used by the Mod management window."""
+        launcher = self._native_overtone_launcher()
+        if launcher is None:
+            return None
+        launcher.native_provision()
+        return launcher.native_service()
+
     def install_overtone_update(self) -> object:
         """Install a Timbre update using Timbre's own update package."""
         launcher = self._native_overtone_launcher()
