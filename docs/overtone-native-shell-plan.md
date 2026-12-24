@@ -1,9 +1,23 @@
 # Overtone 启动模式重构计划：Timbre 原生能力的壳子
 
-- 状态：计划稿（待评审后实施）
+- 状态：计划稿 v2（已确认 2026-12-24 决策，待实施）
 - 日期：2026-12-24
 - 适用：0.5.18 之后（当前内置 Timbre / Overtone **26.1223.0**）
 - 分支：`feat/overtone-native-shell`
+
+## 0. 已确认决策（2026-12-24）
+
+1. **更新策略**：自动检查上游 Timbre 更新；壳子界面加手动「更新」按钮——**只检查、
+   不自动下载/安装**；用户点按钮后直接走 Timbre 自己的更新包 / 更新通道
+   （原生命令 `release::*` / `install_update`），不自己造更新器。
+2. **热更新**：Timbre 原生支持游戏运行中下载安装/导入 Mod 并让游戏内同步出现
+   （用户已实测）；壳子直接使用原生热更新/热导入能力，**不再自建影子库和
+   `timbre_guard` 内存补丁**。
+3. **壳子辅助能力全部交给原生**：FadeKey 避让、语言写入、图集缺失崩溃自动换档、
+   描述仓库/备份、profile 同步等一律以原生行为为准；壳子不再改写 `settings.ini`、
+   不再做自研兜底。
+4. **联网范围**：**不接在线模组库**（`site::*` 的浏览/下载界面不做）；**接入检查更新
+   与安装更新**（Timbre/Overtone 版本检查、更新说明展示、手动更新按钮）。
 
 ## 1. 目标与边界
 
@@ -21,8 +35,10 @@
   启用/停用、选项开关、分组、预设、角色/服装/体型/表情等管理操作全部由本启动器的
   窗口承载，底层调用 Timbre 原生命令。Timbre 自身的前端窗口/托盘/菜单永不向用户
   暴露，也不引导用户去安装或打开官方 Timbre。
-- 升级方式 = 整体替换 `payload\timbre` + `payload\overtone` + 版本索引，不再逐版
-  改 Python 常量或二进制偏移。
+- 升级方式：首次安装带一份随包 baseline（`payload\timbre` + `payload\overtone` +
+  `kept.toml`）；此后自动检查上游 Timbre 更新，由用户点壳子的「更新」按钮调用
+  Timbre 原生更新通道完成更新。不再逐版改 Python 常量或二进制偏移。
+- 联网只做更新检查/安装；不做在线模组库浏览/下载界面。
 
 不在本计划内：DX11 / DX12（ReShade）两条链路保持现状；Overtone 运行时本体与
 Timbre 本体不做任何魔改（仅保留现有的 updater 锁，见 3.4）。
@@ -124,6 +140,7 @@ timbre.exe
 | `outfit_mods` / `outfit::save_outfit` | 待探 | — | 服装/换装 |
 | `body_reach` / `body_sheet` / `body_save` | 待探 | — | 体型（Body 页的原生实现） |
 | `setup_locate` / `finish_setup` / `setup_library_pick` / `adopt_suggested_library` / `setup_write_keys` | 待探 | — | 首次设置（游戏目录、Mods 库） |
+| `release::release_list` / `release::look_at_releases` / `release::release_notes` / `release::install_update` / `release::open_installed` | 待 Phase 0 固定 | 待探 | **上游 Timbre/Overtone 更新检查、更新说明与手动安装更新**（壳子更新按钮的原生通道） |
 
 > 注：`play_tiers` 在 `keep_play_tier` 连续调用之后的一次探测中返回了 `null`，
 > 需要在 Phase 0 固定调用顺序与参数（是否 `play_tiers` 自身接受参数、是否需要先
@@ -159,20 +176,25 @@ timbre.exe
 
 完整清单与参数结构在 Phase 0 落到 `docs/timbre-ipc.md` 和 `tools/timbre_probe.py`。
 
-### 3.4 锁版本 + 离线部署的关键发现（已验证）
+### 3.4 版本索引、离线首启与原生更新（已验证 + 已定策略）
 
 - Timbre 的版本索引缓存位于
   `%APPDATA%\com.timbre.app\releases\kept.toml`（当前 sequence = 66，expires 2027-02-21）。
-- 锁了 updater 的 `timbre.exe`（`tonewright/overtone-disabled`）在**没有** `kept.toml`
-  时调用 `deploy_runtime` 会直接失败：
+- 隔离实测过的失败：如果 `timbre.exe` 的更新源被锁到死仓库且**没有** `kept.toml`，
+  `deploy_runtime` 会直接失败：
   `The list of releases couldn't be downloaded: github.com answered 404 Not Found; dl.tonewright.dev answered 404 Not Found`。
-- 隔离实测：把 `kept.toml` 预置到 `%APPDATA%\com.timbre.app\releases\kept.toml`，
+- 隔离实测过的成功：预置 `kept.toml` 到 `%APPDATA%\com.timbre.app\releases\kept.toml`，
   并在 `%APPDATA%\Overtone\payload` 放齐 26.1223.0 的官方文件 + `payload.ini`，
-  **锁 updater 的 Timbre 26.1223.0 可以完全离线成功执行 `deploy_runtime`**，
-  部署出与官方逐个字节一致的五个文件（`dxgi.dll`、`d3d12.dll`、`version.dll`、
-  `dxcompiler.dll`、`overtone.settings.json`）。
-- 因此壳子方案需要把 `kept.toml` 作为 payload 的一部分随包分发，并在启动原生桥
-  前把它 seed 到 Timbre 的 appdata（不存在或版本不匹配时拷贝）。
+  **即使 updater 被锁，26.1223.0 也能完全离线执行 `deploy_runtime`**，部署出与官方
+  逐个字节一致的五个文件（`dxgi.dll`、`d3d12.dll`、`version.dll`、`dxcompiler.dll`、
+  `overtone.settings.json`）。
+- **已定更新策略**：随包 baseline 仍带 `kept.toml` + `payload\overtone` 作为首次/离线
+  启动保障；但 `timbre.exe` **不再锁 updater**（保留官方更新源
+  `tonewright/overtone-releases`），壳子通过原生 `release::*` 检查上游新版本，
+  用户点「更新」后调用原生 `install_update` 使用 Timbre 自己的更新包安装。
+- 壳子的原生配置里应保持 `auto_update = false`（只自动检查，不自动安装）；更新
+  完成后重启隐藏 Timbre 并重新探测命令契约。seed 规则：只在 appdata 缺失/版本低于
+  随包 baseline 时拷贝，**绝不覆盖原生更新后的更新版本**。
 
 ## 4. 目标架构
 
@@ -183,18 +205,21 @@ timbre.exe
 │        │ 按钮/开关/列表/进度消息                                            │
 │        ▼                                                                  │
 │ OvertoneShellService  ── 只做 UI 编排、状态缓存、错误翻译、诊断打包        │
+│   - 更新检查：启动后调原生 release::release_list → 有新版显示「更新」按钮  │
+│   - 手动更新：用户点击 → release::install_update（Timbre 自己的更新包）    │
 │        │                                                                  │
 │        ▼                                                                  │
 │ TimbreClient（改造 timbre_cdp.py）                                         │
 │   - 启动隐藏的 payload\timbre\timbre.exe（WebView2 remote-debugging-port）  │
 │   - 等待 /json 页面就绪；单例长连接；超时/重连/进程回收                     │
 │   - invoke(command, args, game="wuwa") → 统一错误 envelope 解析            │
-│   - 复用 timbre_window.py 隐藏窗口；可选 Frida guard 仅作兼容补丁           │
+│   - 复用 timbre_window.py 隐藏窗口；不使用 Frida/内存补丁                   │
 └──────────────────────────────┬────────────────────────────────────────────┘
                                │ loopback CDP (127.0.0.1)
                                ▼
 ┌──────────────────── 内置 Timbre 26.1223.0（隐藏，原生） ───────────────────┐
 │ Rust 后端：deploy_runtime / play_game / describe_library / rescan / ...    │
+│ 更新通道：release::* / install_update（官方更新源，手动按钮触发）           │
 │ 数据：%APPDATA%\Overtone（settings.ini + payload）                        │
 │       %APPDATA%\com.timbre.app（config/releases/games/wuwa/index...）     │
 │       <Mods 库>（overtone.profile.toml、overtone.mod.toml、.overtone/）    │
@@ -209,24 +234,29 @@ timbre.exe
 1. 用户首次触发任意 Overtone 操作（启动 / 打开 Mod 页 / 刷新）→
    `TimbreClient.ensure()`：
    - 若已有隐藏 Timbre 进程和可用端口，直接复用；
-   - 否则 seed `%APPDATA%\Overtone\payload`（从 `payload\overtone` 同步官方
-     26.1223.0 文件 + `payload.ini`）和 `%APPDATA%\com.timbre.app\releases\kept.toml`，
+   - 否则仅在 `%APPDATA%\Overtone\payload` / `%APPDATA%\com.timbre.app\releases\kept.toml`
+     缺失或低于随包 baseline 时 seed 随包的 `payload\overtone`（26.1223.0 文件 +
+     `payload.ini`）与 `kept.toml`（绝不降级原生更新后的版本）；
      启动 `payload\timbre\timbre.exe`（隐藏窗口），等待 CDP 页面，探测关键命令是否存在。
 2. 交互期间保持同一个 Timbre 进程（避免每次操作重新拉起 WebView2 的 1–3 秒开销和
    单实例冲突）。
 3. 启动器退出 / 空闲超时 / 检测到异常退出 → 结束进程、清理端口；下次操作自动重启。
 4. 若用户机器上已有官方 Timbre 在运行（`timbre.exe` 进程存在），先提示关闭/复用策略，
    避免 Tauri 单实例导致新进程立即退出或抢锁（Phase 0 验证单实例行为）。
+5. **更新流程**：启动后自动调原生 `release::release_list` / `look_at_releases` 检查上游
+   Timbre/Overtone 版本（失败静默，不阻塞离线使用）；有新版时在界面显示「更新」按钮
+   和 `release_notes`；用户点击后先停掉隐藏 Timbre，调用原生 `install_update`
+   （Timbre 自己的更新包），完成后重启 Timbre 并重新握手。**绝不自动安装更新**。
 
 ### 4.2 文件与配置归属
 
 | 路径 | 归属 | 说明 |
 |---|---|---|
-| `payload\timbre` | 启动器随包 | 26.1223.0 官方 exe + games + updater 锁 |
-| `payload\overtone` | 启动器随包 | 26.1223.0 官方 5 文件 + `dxcompiler.dll` + `payload.ini` + `kept.toml` |
-| `%APPDATA%\Overtone\payload` | 原生 Timbre 读写 | 启动器首次启动从 `payload\overtone` seed；之后由原生 `deploy_runtime` 校验/使用 |
-| `%APPDATA%\Overtone\settings.ini` | 原生 Timbre 读写 | 语言 `[Overtone] Language=zh-CN`、库路径、FadeKey 等；启动器不再自己重写，仅必要时做一次迁移（见 6.3） |
-| `%APPDATA%\com.timbre.app\*` | 原生 Timbre 读写 | `releases/kept.toml` 随包 seed；`games/wuwa/config.json` 存库/安装路径 |
+| `payload\timbre` | 启动器随包（首次 baseline） | 官方 26.1223.0 exe + games；**不锁 updater**，允许原生检查/安装更新 |
+| `payload\overtone` | 启动器随包（首次 baseline） | 26.1223.0 官方 5 文件 + `dxcompiler.dll` + `payload.ini` + `kept.toml` |
+| `%APPDATA%\Overtone\payload` | 原生 Timbre 读写 | 首次启动从 `payload\overtone` seed（仅缺失/更旧时）；之后由原生 `deploy_runtime`/更新流程维护 |
+| `%APPDATA%\Overtone\settings.ini` | 原生 Timbre 读写 | 语言、库路径、FadeKey 等**全部由原生写入/维护**；壳子不再改写 |
+| `%APPDATA%\com.timbre.app\*` | 原生 Timbre 读写 | `releases/kept.toml`（baseline seed；原生更新后以新版为准）；`config.json` 中 `auto_update=false`（只自动检查，手动按钮安装）；`games/wuwa/config.json` 存库/安装路径 |
 | `<Mods 库>\.overtone\library.toml`、`overtone.profile.toml`、`overtone.mod.toml` | 原生 Timbre / Overtone 读写 | 启动器**不再解析、改写、升降标记、隔离或恢复**；只读原生返回结果 |
 | `%LOCALAPPDATA%\Overtone\timbre.log` / `wuwa\overtone.log` | 原生日志 | 启动器仅用于诊断包收集/状态展示 |
 
@@ -237,16 +267,18 @@ timbre.exe
 | `OVERTONE_FILES` 五件套 pin + `verify_payload` + `deploy_runtime` 等价逻辑 | `deploy_runtime`（失败步骤 `did=Held/Wrote`） | 删除复刻；payload 仍随包分发并保留一致性校验（仅构建期/seed 期） |
 | `OvertoneLauncher.verify()/status()` | `runtime_standing`、`runtime_launcher` | 删除 `verify()`；状态直接读原生 |
 | `build_overtone_args()`、`detect_installed_tier()`、`_installed_tiers()` | `play_tiers`、`keep_play_tier`（档位）、`play_game`（启动） | 删除自拼参数；UI 的 UHD/HD/SD 选择改为调用 `keep_play_tier` |
-| `tier_fallback_plan()` + `_watch_tier_crash()` | 原生 `play_game` 行为 +（可选）壳子层 watchdog：崩溃后调用 `keep_play_tier("sd")` + `play_game` | 保留为**壳子层可选自愈**，不改原生逻辑 |
-| `ensure_overtone_library()` 手写 settings.ini/profile | 原生设置命令（`setup_locate`/`finish_setup`/`set_runtime`/`runtime_settings` 等）+ 首次缺失时的最小 seed | 删除手写 profile；settings.ini 由原生写 |
-| `ensure_fade_key_free()` | 原生 `runtime_settings`/`set_runtime` 或保留一次性迁移 | Phase 0 确认 FadeKey 对应的原生 key，否则保留最小一次性迁移 |
+| `tier_fallback_plan()` + `_watch_tier_crash()` | 交给原生（`play_tiers`/`keep_play_tier`/`play_game` 自身行为） | 删除，不做壳子 watchdog/自愈 |
+| `ensure_overtone_library()` 手写 settings.ini/profile | 原生首次设置/运行时命令 + 原生写入 | 删除手写 profile 与 settings.ini；首次只做缺失时的最小 seed 或不 seed（Phase 0 确认） |
+| `ensure_fade_key_free()` | 交给原生默认行为 | 删除，不迁移、不改写 FadeKey |
 | `overtone_import.run_intake`（启动 Timbre、读日志判断 intake 完成） | `describe_library` 直接返回 `{written, already, refused, noted, unread}` | 删除日志等待与状态 JSON（`overtone-intake.json`） |
-| `overtone_shadow.shadow_intake`（影子库 + APPDATA 隔离） | 原生 `describe_library`（现有代码注释已确认不检查游戏是否运行；Phase 0 复验） | 删除影子库；若原生在游戏运行时拒绝，退化为"关游戏→导入→重启"的壳子流程 |
+| `overtone_shadow.shadow_intake`（影子库 + APPDATA 隔离） | 原生热导入/热更新：`describe_library`、`rescan` 等（用户已在游戏运行时通过 Timbre 安装 Mod 并同步出现在游戏内） | 删除影子库；直接走原生热更新，不再要求关游戏 |
 | `overtone_mods.profile` 解析/重写/序列号/`DISABLED_` 前缀同步 | `rescan`、`set_mod_states`、`mod_press_switches`、`library`/`loadout` | 删除自解析/重写；Mod 窗口直接调用原生命令 |
 | `overtone_mods` 的 format/derive/库标记逻辑（`MIN_DESCRIPTION_FORMAT`、`normalize_library_marker`、`quarantine_newer_metadata`、`recover_quarantined_descriptions`、`description_is_current`） | 原生 Timbre/Overtone 同代锁步，无需启动器判断 | 删除整套逻辑及测试 |
-| `overtone_vault` 描述备份/恢复 | 原生 Timbre 自带备份/恢复（`library`/`rescan`/`redo_last`/`revert_moment`/`undo_last`） | 先保留只读诊断，Phase 4 删除 |
+| `overtone_vault` 描述备份/恢复 | 交给原生 Timbre 自带备份/恢复（`library`/`rescan`/`redo_last`/`revert_moment`/`undo_last`） | 删除 |
 | `overtone_bridge` 文件快照监视/热同步/后台导入 | 原生 `rescan`、`library`、`describe_library`、`set_mod_states`；壳子只负责在窗口可见期间轮询原生状态 | 删除自研 profile 热同步与后台 worker |
-| `timbre_guard`（RVA 内存补丁 + Frida） | 正常路径不再需要 | 保留为**可选的游戏运行中兼容补丁**，随 Timbre 版本升级只在 e2e 验证失败时启用；Phase 0 验证无补丁时 `describe_library` 在游戏运行时是否可用 |
+| `timbre_guard`（RVA 内存补丁 + Frida） | 原生热更新已支持游戏运行中操作（用户实测）；不再需要 | 删除整个模块及 Frida 偏移维护 |
+| `build_payload.pin_timbre_updater`（锁更新源） | 原生 `release::*` / `install_update`；壳子手动「更新」按钮 | 取消锁定，保留官方更新源；`auto_update=false`，只自动检查不自动安装 |
+| Timbre 联网站点 `site::*`（在线模组库） | 不做界面/不接 | 不接入 |
 | `timbre_cdp.describe_library` 单一命令 | 泛化为 `TimbreClient.invoke()` | 保留 WebSocket 实现，新增通用调用/连接池/错误解析 |
 | GUI 里各处的 26.1223.0 / 五个文件 / 手动 profile 文案 | 改为从原生命令返回数据动态生成 | 删除硬编码版本号；版本号从 `overtone.log` / `runtime_standing` / `release` 读取 |
 
@@ -271,16 +303,20 @@ timbre.exe
      `mod_index` / `mod_pane` / `mod_tiles` / `mod_switches` / `mod_press_switches` /
      `set_mod_states` / `rederive_mod` / `update_anyway`
   5. `setup_locate` / `finish_setup` / `setup_library_pick` / `setup_write_keys` 首次配置
-  6. `release_list` / `look_at_releases` / `release_notes` / `fetch_runtime_payload`
+  6. `release::release_list` / `release::look_at_releases` / `release::release_notes` /
+     `release::install_update` / `release::open_installed` / `fetch_runtime_payload`
 - 专项验证：
-  - 锁 updater 的 Timbre + 随包 `kept.toml` + `payload\overtone`：**离线干净机器**
-    的 `deploy_runtime`、`play_game` 全链路。
-  - 游戏进程存在时（用假 `Client-Win64-Shipping.exe` 或真实游戏）调用
-    `describe_library` / `rescan` 是否被原生拒绝。
+  - 不锁 updater 的 Timbre + 随包 baseline（`kept.toml` + `payload\overtone`）：
+    **离线干净机器**的 `deploy_runtime`、`play_game` 全链路。
+  - 上游更新链路：`release_list`/`look_at_releases` 返回结构、`auto_update=false` 时
+    是否只检查不自动装、`install_update` 安装 Timbre 更新包的落点（`payload\timbre`
+    自身 / 用户目录 / `%APPDATA%\Overtone\payload`）、更新后重启的版本与命令契约。
+  - 游戏运行中热更新：在**真实游戏运行中**通过原生 `describe_library`/`rescan`/
+    本地导入安装 Mod，确认游戏内同步出现（用户已用官方 Timbre 实测通过）。
   - 两个 `timbre.exe` 同时存在时的单实例行为（是否转发/退出/抢锁）。
   - `play_game` 的 UAC/提权行为（`requireAdministrator` 的启动器 vs
     `deploy_runtime_elevated`）。
-  - 原生窗口隐藏后 `play_game` 等命令是否仍正常工作。
+  - 原生窗口隐藏后 `play_game` / 热更新 / 更新检查等命令是否仍正常工作。
 
 验收：上述命令全部有可复现的探测记录；无任何猜测项留给编码阶段。
 
@@ -289,14 +325,16 @@ timbre.exe
 改动：
 
 - 重构 `core/timbre_cdp.py` → `TimbreClient`：
-  - `ensure()` 启动/复用隐藏 Timbre，自动 seed payload + `kept.toml`；
+  - `ensure()` 启动/复用隐藏 Timbre；只在缺失/更旧时 seed baseline payload +
+    `kept.toml`，绝不覆盖原生更新后的版本；并确保原生配置 `auto_update=false`；
   - `invoke(command, args=None, *, timeout=..., game="wuwa")` 与 `call()` 批量；
   - 统一解析失败 envelope（`Failed`/`Refused`/serde 错误）为启动器 `AppError`；
-  - 页面就绪重试、进程退出重连、请求 id 对应、并发串行化、关闭清理。
+  - 页面就绪重试、进程退出重连、请求 id 对应、并发串行化、关闭清理；
+  - 更新/重启支持：停止隐藏 Timbre、重探测命令契约与版本。
 - 新增 `core/timbre_service.py`（或并入 `overtone_mode.py`）：封装
   `deploy()`、`standing()`、`set_tier()`、`play()`、`describe()`、`rescan()`、
-  `library()`、`set_states()` 等语义方法。
-- 复用 `timbre_window.py` 隐藏窗口；沿用 `timbre_guard` 可选。
+  `library()`、`set_states()`、`check_updates()`、`install_update()` 等语义方法。
+- 复用 `timbre_window.py` 隐藏窗口；不再引入 `timbre_guard`。
 - 配置：新增 `overtone_native_backend: bool = True` 特性开关（灰度/回滚用），
   旧实现暂保留在另一条分支路径。
 
@@ -314,15 +352,20 @@ timbre.exe
   4. `play_game()`（原生完成部署 + 启动封装）；
   5. 从返回步骤更新进度；以 `%LOCALAPPDATA%\Overtone\wuwa\overtone.log`
      的 run 行（或原生 `last_session`）作为注入判据；
-  6. 可选壳子 watchdog：2 分钟内检测到图集缺失崩溃 → `keep_play_tier("sd")` +
-     `play_game()`（保留现有自愈能力，但不再自己拼参数）。
+  6. 不做壳子 watchdog / 崩溃自动换档（交给原生 `play_game` 行为）。
+- **更新检查 + 手动更新按钮**：
+  - 启动器启动后/进入 Overtone 页时后台调 `release::release_list` /
+    `look_at_releases` 检查上游 Timbre/Overtone 新版本（失败静默）；
+  - 有新版本：显示「更新」按钮与版本号；点开可看 `release_notes`；
+  - 用户点击「更新」→ 停隐藏 Timbre → 调 `release::install_update`（直接用
+    Timbre 的更新包）→ 重启 Timbre → 刷新版本/契约；**不自动安装**。
 - 模式切换（`mode_switcher` / `mode_assets`）：
   - 切到 Overtone → 调 `deploy_runtime` + `play_game`（或切换时只 `deploy_runtime`）；
   - 切离 Overtone → 调 `remove_runtime`，再执行现有 DX11/DX12 计划；
   - 删除 `OVERTONE_FILES` 部署表、`_PROXY_PIN_NAMES` 中 Overtone 项、Overtone
     文件备份/清理中重复逻辑（或先保留为 `remove_runtime` 失败时的兜底）。
 - 配置迁移：`overtone_follow_game_tier`、`overtone_tier_fallback`、
-  `overtone_official` 等开关改由壳子层映射到原生调用/保留 `keep_play_tier` 行为。
+  `overtone_official` 等开关与自研行为删除/交给原生；只保留原生档位选择映射。
 
 验收：干净机器（模拟无 `%APPDATA%\Overtone`、无 `%APPDATA%\com.timbre.app`）
 用本启动器启动 Overtone 全流程通过；真实游戏启动、档位切换与官方 Timbre 一致；
@@ -359,9 +402,11 @@ timbre.exe
 - 与 JASM/XXMI 共存：Mods 根目录仍按现有逻辑发现（JASM `LocalSettings.json` /
   设置页 / 默认库），但目录内容变化后的对齐交给原生 `rescan`/`describe_library`；
   启动器只调用原生命令，不自己解析或改写 `overtone.profile.toml`。
-- 游戏运行中安装新 Mod：优先试原生 `describe_library`；若被原生拒绝，壳子提示
-  "关闭游戏后导入并重启"（不再维护影子库）；若 Phase 0 证明必须保留游戏内兼容，
-  仅保留 `timbre_guard` 作为可选补丁。
+- 游戏运行中安装新 Mod：直接走原生热更新/热导入（`describe_library`/`rescan`/本地
+  导入命令），用户已实测 Timbre 在游戏运行时安装 Mod 后游戏内同步出现；不再维护
+  影子库，也不再使用 `timbre_guard`。
+- **不接在线模组库**：不实现 `site::*` 的浏览/下载界面；"安装 Mod"只针对本地文件夹
+  与已下载到本地的包。联网只出现在「更新」按钮的检查/安装更新中。
 - 窗口与界面文案：所有入口以本启动器品牌/页面呈现；不出现"打开 Timbre""去 Timbre
   里设置"之类的引导；Timbre 的任务栏/托盘/通知全部屏蔽。
 
@@ -380,9 +425,9 @@ timbre.exe
 - `overtone_mods.py` 中 profile/格式/标记/隔离/恢复相关 ~1500 行；
 - `overtone_import.py`、`overtone_shadow.py`、`overtone_bridge.py`、`overtone_vault.py`
   整文件（或仅保留 `find_timbre`/`timbre_running` 等 30 行工具）；
-- `overtone_mode.py` 中部署/参数/档位/settings.ini 逻辑，仅留 `OvertoneShellService`
-  外壳；
-- `timbre_guard.py` 若 Phase 0 证实不需要则整体删除，否则降级为可选模块；
+- `overtone_mode.py` 中部署/参数/档位/settings.ini/FadeKey/语言/崩溃回退逻辑，仅留
+  `OvertoneShellService` 外壳；
+- `timbre_guard.py` 整体删除（原生热更新已覆盖游戏运行中操作）；
 - 相关测试替换为原生契约测试与 mock 测试；README 与界面文案去除"复刻 Timbre"
   描述。
 
@@ -393,26 +438,28 @@ timbre.exe
 
 ### Phase 5：回归、验收与发布
 
-- 全量单元测试 + 隔离 e2e 脚本（真实 26.1223.0 Timbre/Overtone payload，假游戏
-  目录 + 真实 Mod 库副本）。
-- 打包 `build_release.ps1`：payload 需额外包含 `payload\overtone\kept.toml`；
-  `tools/build_payload.py` 校验 Timbre/Overtone/kept 版本一致。
+- 全量单元测试 + 隔离 e2e 脚本（真实 Timbre/Overtone payload，假游戏目录 +
+  真实 Mod 库副本）；覆盖离线首启、热更新、检查更新/手动更新按钮。
+- 打包 `build_release.ps1`：`payload\timbre` 改为未锁 updater 的官方 26.1223.0；
+  payload 需额外包含 `payload\overtone\kept.toml`；`tools/build_payload.py` 校验
+  Timbre/Overtone/kept 版本一致，且不再调用 `pin_timbre_updater`。
 - 版本号升级（0.6.0，因为启动器 Overtone 实现范式改变）。
-- 发布说明记录行为差异（如游戏运行中导入策略、不再需要手改 `.bak` 等）。
+- 发布说明记录行为差异（原生热更新、壳子更新按钮/只检查不自动装、不再接在线模组库、
+  不再需要手改 `.bak` 等）。
 
 ## 7. 风险与应对
 
 | 风险 | 影响 | 应对 |
 |---|---|---|
-| Tauri IPC 是内部接口，无稳定性承诺 | 升级 Timbre 后命令/参数变更 | 锁版本 + Phase 0 的 `timbre-probe` 契约测试纳入 CI；启动时探测关键命令，失败给出明确错误并回退到旧实现（`overtone_native_backend=False` 灰度） |
+| Tauri IPC 是内部接口，无稳定性承诺 | 用户更新 Timbre 后命令/参数可能变更 | 每次启动/更新后做命令契约探测（`runtime_standing`/`play_tiers`/`deploy_runtime`/`describe_library` 等）；契约不符时明确提示「当前 Timbre 版本不兼容，请更新/回滚启动器」；Phase 0 契约测试纳入 CI，兼容多个已知版本或提示更新 |
 | WebView2 创建失败/偶发 `0x8007139F`（隔离测试中出现过） | 桥接启动失败 | 启动重试、检测残留 WebView2 进程、确认 WebView2 Runtime；失败时错误提示；壳子层可回退旧部署逻辑（仅过渡期） |
 | Tauri 单实例/多 Timbre 冲突 | 用户同时开官方 Timbre 时内置 Timbre 立即退出 | 启动前检测 `timbre.exe` 进程；提示关闭官方 Timbre 或复用其端口（若可行）；隔离 APPDATA 方案作为备选（代价：独立库/设置） |
-| 游戏运行中 `describe_library` 可能被原生检查拦截 | 无法在游戏运行时热导入新 Mod | Phase 0 实测；不行则壳子明示"关闭游戏→导入→重启"，并删除影子库 |
-| 锁 updater 后 `deploy_runtime`/`play_game` 需要 release 索引 | 离线/无网失败 | 随包分发 `kept.toml`（已实测离线 `deploy_runtime` 成功）；启动时 seed 并校验 sequence/hash；payload 文件与 kept 索引 sha 对齐 |
+| 原生更新包会替换 `timbre.exe`/payload，运行中的隐藏进程/连接会失效 | 更新中途失败或旧连接调不通 | 更新前停隐藏 Timbre；调原生 `install_update`；更新后重启进程、重新握手并探测命令；保留随包 baseline，可回退到随包 26.1223.0 |
+| 上游更新检查依赖网络 | 无网时检查失败或超时 | 检查失败静默；首次/离线仍用随包 `kept.toml` + `payload\overtone`（已实测离线 `deploy_runtime` 成功）；更新只有用户点按钮才安装 |
 | 提权/UAC | 部署到 Program Files 或游戏目录需管理员 | 启动器保持 `requireAdministrator`；必要时调用 `deploy_runtime_elevated`；不自己复制文件 |
-| 与用户已有数据冲突（已有官方 Timbre 的 `%APPDATA%\com.timbre.app` / `Overtone/settings.ini`） | 库路径/游戏目录被重置或语言变化 | 只做增量 seed（不覆盖已有 `settings.ini`/`config.json` 的用户字段）；保留 `Language=zh-CN` 与 FadeKey 迁移一次；备份变更前文件 |
+| 与用户已有数据冲突（已有官方 Timbre 的 `%APPDATA%\com.timbre.app` / `Overtone/settings.ini`） | 库路径/游戏目录被重置或设置变化 | 只在缺失/更旧时增量 seed；不覆盖已有 `settings.ini`/`config.json` 的用户字段；`auto_update` 设为 false（只影响自动安装）；不迁移/不改写 FadeKey |
 | 原生 UI 状态依赖（部分命令可能需要先 `library`/`rescan` 预热） | 调用顺序错导致返回空/`null` | Phase 0 固化调用序列（例如启动后先 `runtime_standing` → `play_tiers` → `keep_play_tier` → `play_game`；Mod 页先 `rescan`/`library`） |
-| 功能差距（如现有"一键修复"、描述仓库、自动换档） | 行为退化 | 逐项对照 Phase 0 清单：原生有的直接接线，原生没有的保留为壳子层小工具（不碰原生数据格式） |
+| 功能差距（原有一键修复、描述仓库、自动换档等壳子辅助） | 行为退化 | 按已确认决策 3 全部交给原生：原生有什么就呈现什么；壳子不再做自研兜底（可在界面文案/日志中提示原生行为） |
 
 ## 8. 验收清单
 
@@ -430,33 +477,40 @@ timbre.exe
       `rescan` 完成；Mod 开关/列表/预设来自原生返回。
 - [ ] 切离 Overtone（DX11/DX12）使用 `remove_runtime`，`Win64` 无 Overtone 残留。
 - [ ] 离线（断网）全流程可用（依赖随包 kept.toml + payload）。
+- [ ] 自动检查上游 Timbre 更新并显示「更新」按钮；**不自动安装**；用户点击后走
+      Timbre 自己的更新包（`release::*`/`install_update`）更新并重启隐藏后端。
+- [ ] 游戏运行中安装/导入新 Mod 能同步出现在游戏内（走原生热更新，无影子库/
+      内存补丁）。
+- [ ] FadeKey、语言、崩溃换档、描述备份等全部为原生行为，壳子不额外改写。
+- [ ] 界面不含在线模组库浏览/下载，只保留更新检查/更新按钮。
 
 代码：
 
 - [ ] Python 侧无 Timbre 描述格式常量（97/496 等）、无库标记改写、无描述隔离/恢复、
-      无影子库、无自拼 `-krqlv` 参数。
+      无影子库、无自拼 `-krqlv` 参数、无 `timbre_guard` 内存补丁、无 FadeKey/语言/
+      自动换档改写。
 - [ ] `payload\timbre`/`payload\overtone`/`kept.toml` 替换到下一版本时，Python
       无需改动即可工作（只重跑契约测试）。
 - [ ] 单元测试 + Phase 0 e2e 脚本通过；诊断包包含原生日志与 IPC 错误记录。
 
-## 9. 已定与待拍板事项
+## 9. 已确认决策（2026-12-24，无待定项）
 
-已定：
-
-- **Mod 管理全部在本启动器内完成**（Phase 3）：不嵌入、不显示、不引导使用 Timbre
-  的前端界面；Timbre 只作为隐藏的原生后端进程存在。
-- **Overtone 启动走原生**：`play_tiers` / `keep_play_tier` / `play_game` /
-  `deploy_runtime` / `runtime_*`，不再自己拼参数或部署文件。
-
-待拍板：
-
-1. **更新策略**：继续锁版本（随启动器发 payload + `kept.toml`），还是让内置 Timbre
-   跟随官方自更新（`auto_update`）？前者稳定、可预测；后者能拿到官方新功能但要处理
-   IPC/契约漂移（Phase 0 契约测试是前提）。
-2. **游戏运行中热导入**：接受原生限制（关游戏导入→重启）还是保留 `timbre_guard`
-   兼容补丁（需继续维护 RVA/偏移）？
-3. **保留哪些壳子辅助能力**：图集缺失崩溃自动换 SD、FadeKey 自动避让、语言自动写入、
-   描述仓库等，哪些继续保留在壳子层、哪些完全交给原生？
-4. **Timbre 的联网/站点功能**：在线模组库（`site::*`）、检查更新（`release::*` /
-   `install_update`）是否也接入本启动器，还是只保留本地 Mod 管理？若接入，需确定
-   是否沿用官方更新源（与锁版本冲突，需要单独设计）。
+1. **更新策略（手动更新 + 自动检查）**：
+   - 内置 `timbre.exe` 不再锁更新源（恢复官方 `tonewright/overtone-releases`）；
+   - 启动器自动调用原生 `release::release_list` / `look_at_releases` 检查上游更新；
+   - 界面提供「更新」按钮，显示新版本号与 `release_notes`；用户点击后调用原生
+     `install_update`，使用 Timbre 自己的更新包安装并重启隐藏后端；
+   - 原生配置 `auto_update=false`，**只检查不自动下载/安装**；
+   - 随包 `payload\timbre` + `payload\overtone` + `kept.toml` 作为首次/离线 baseline，
+     seed 时只在缺失或更旧时拷贝，不覆盖原生更新后的新版。
+2. **热更新交给原生**：Timbre 原生支持游戏运行中下载/导入 Mod 并同步到游戏内
+   （用户已实测）；壳子直接使用原生 `describe_library`/`rescan` 等热更新能力，删除
+   `overtone_shadow` 影子库与 `timbre_guard` 内存补丁/Frida 偏移。
+3. **壳子辅助能力全部交给原生**：FadeKey、语言写入、图集缺失崩溃自动换档、描述仓库、
+   profile 同步/格式标记等全部删除，以原生行为为准。
+4. **联网范围**：不接在线模组库（`site::*` 浏览/下载界面不做）；接入检查更新与安装
+   更新（`release::*` + 壳子更新按钮）。
+5. **Mod 管理全部在本启动器内完成**：不嵌入、不显示、不引导使用 Timbre 的前端界面；
+   Timbre 只作为隐藏的原生后端进程存在。
+6. **Overtone 启动走原生**：`play_tiers` / `keep_play_tier` / `play_game` /
+   `deploy_runtime` / `runtime_*`，不再自己拼参数或部署文件。
