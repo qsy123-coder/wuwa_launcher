@@ -255,6 +255,21 @@ class ServiceTests(unittest.TestCase):
             "set_mod_states", {"ids": [1, 2], "enabled": True}, timeout=120.0
         )
 
+    def test_update_runtime_launcher_sends_full_said_struct(self) -> None:
+        self.client.invoke.side_effect = [
+            {"start_client_directly": False, "launch_arguments": "-krqlv=sd",
+             "keys_held": 0, "addon": None},
+            {"start_client_directly": True, "launch_arguments": "-krqlv=sd",
+             "keys_held": 0, "addon": None},
+        ]
+        result = self.service.update_runtime_launcher(start_client_directly=True)
+        self.assertTrue(result["start_client_directly"])
+        self.client.invoke.assert_called_with(
+            "set_runtime_launcher",
+            {"said": {"start_client_directly": True,
+                      "launch_arguments": "-krqlv=sd", "keys_held": 0}},
+        )
+
     def test_check_updates_and_helpers(self) -> None:
         self.client.invoke.return_value = {"update": {"version": "26.1224.0"}}
         check = self.service.check_updates()

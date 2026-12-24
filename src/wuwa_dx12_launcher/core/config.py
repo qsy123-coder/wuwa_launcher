@@ -117,6 +117,11 @@ class AppConfig:
     # 启动器不再自动导入（官方 Timbre 负责描述）；timbre_exe 应指向官方
     # Timbre。默认关闭，使用钉死的内置 26.1223.0 版（自带 zh-CN 翻译表）。
     overtone_official: bool = False
+    # 原生 Timbre 壳子：Overtone 的部署/启动/档位/Mod 管理/更新全部调用隐藏的
+    # 内置 Timbre 原生 IPC，不再用 Python 复刻。设为 False 可回退旧实现。
+    overtone_native_backend: bool = True
+    # 启动器启动后自动检查上游 Timbre 更新（只检查显示更新按钮，不自动安装）。
+    overtone_update_check: bool = True
     overtone_start_client_directly: bool = False
     # 实验开关：不传 -krqlv，让游戏沿用自己保存的画质档位。实测 3.8.x 的
     # Kuro 封装在缺少 -krqlv 时会卡在引擎初始化前（Client.log 0 字节、
@@ -216,6 +221,8 @@ class AppConfig:
                 "use_bundled_xxmi",
                 "overtone_allow_drift",
                 "overtone_official",
+                "overtone_native_backend",
+                "overtone_update_check",
                 "overtone_start_client_directly",
                 "resource_tier_user_set",
                 "overtone_follow_game_tier",

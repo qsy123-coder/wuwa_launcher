@@ -1,0 +1,295 @@
+from __future__ import annotations
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+from wuwa_dx12_launcher.core.config import AppConfig, AppPaths
+from wuwa_dx12_launcher.core.mode_assets import ModePlan
+from wuwa_dx12_launcher.core.mode_switcher import ModeSwitcher
+from wuwa_dx12_launcher.core.overtone_mode import OvertoneLauncher
+from wuwa_dx12_launcher.core.paths import build_game_paths
+
+RUN_LINE = (
+    "=== run started 2026-12-24 17:00:00 by overtone 26.1223.0 "
+    "in Wuthering Waves, process 4321 ==="
+)
+
+
+def make_game(base: Path) -> Path:
+    root = base / "Wuthering Waves Game"
+    win64 = root / "Client" / "Binaries" / "Win64"
+    win64.mkdir(parents=True)
+    (root / "Engine").mkdir()
+    (root / "Client" / "Content").mkdir(parents=True)
+    (root / "Wuthering Waves.exe").write_bytes(b"MZ")
+    (win64 / "Client-Win64-Shipping.exe").write_bytes(b"MZ")
+    return root
+
+
+class NativeConfigTests(unittest.TestCase):
+    def test_native_backend_and_update_check_default_on(self) -> None:
+        config = AppConfig()
+        self.assertTrue(config.overtone_native_backend)
+        self.assertTrue(config.overtone_update_check)
+
+    def test_from_dict_coerces_bools(self) -> None:
+        config = AppConfig.from_dict(
+            {"overtone_native_backend": False, "overtone_update_check": 0}
+        )
+        self.assertIs(config.overtone_native_backend, False)
+        self.assertIs(config.overtone_update_check, False)
+
+
+class FakeService:
+    def __init__(self) -> None:
+        self.calls: list[tuple] = []
+
+    def provision(self, library=None, install=None):
+        self.calls.append(("provision", library, install))
+        return {}
+
+    def play_tiers(self):
+        return {
+            "tiers": [
+                {"tier": "sd", "has": "Ready"},
+                {"tier": "hd", "has": "Absent"},
+            ],
+            "chosen": "sd",
+            "launcher": False,
+        }
+
+    def set_tier(self, tier: str) -> None:
+        self.calls.append(("set_tier", tier))
+
+    def deploy(self):
+        self.calls.append(("deploy",))
+        return [{"id": "native", "label": "placed dxgi", "did": "Wrote"}]
+
+    def play(self):
+        self.calls.append(("play",))
+        return [{"id": "play", "label": "started", "did": "Wrote"}]
+
+    def runtime_launcher(self):
+        return {
+            "start_client_directly": False,
+            "launch_arguments": "-krqlv=uhd",
+            "keys_held": 0,
+            "addon": None,
+        }
+
+    def update_runtime_launcher(self, **changes):
+        self.calls.append(("update_runtime_launcher", changes))
+        return self.runtime_launcher()
+
+
+class NativeLaunchTests(unittest.TestCase):
+    def test_launch_routes_to_native_and_uses_selected_tier(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            root = make_game(base)
+            config = AppConfig(
+                overtone_native_backend=True,
+                resource_tier="uhd",
+                resource_tier_user_set=True,
+            )
+            launcher = OvertoneLauncher(config, build_game_paths(root))
+            service = FakeService()
+            with (
+                mock.patch.object(launcher, "native_service", return_value=service),
+                mock.patch.object(launcher, "native_provision") as provision,
+                mock.patch(
+                    "wuwa_dx12_launcher.core.launcher.LaunchService.is_game_running",
+                    return_value=(False, ""),
+                ),
+                mock.patch(
+                    "wuwa_dx12_launcher.core.launcher.LaunchService._process_names",
+                    return_value=["client-win64-shipping.exe"],
+                ),
+                mock.patch(
+                    "wuwa_dx12_launcher.core.overtone_mode.psutil.process_iter",
+                    return_value=[
+                        SimpleNamespace(
+                            info={
+                                "name": "client-win64-shipping.exe",
+                                "pid": 4321,
+                            }
+                        )
+                    ],
+                ),
+                mock.patch(
+                    "wuwa_dx12_launcher.core.overtone_mode.read_new_log",
+                    return_value=(RUN_LINE, len(RUN_LINE)),
+                ),
+                mock.patch(
+                    "wuwa_dx12_launcher.core.overtone_mode.parse_run_line",
+                    return_value={
+                        "version": "26.1223.0",
+                        "pid": "4321",
+                        "line": RUN_LINE,
+                    },
+                ),
+                mock.patch("wuwa_dx12_launcher.core.overtone_mode.time.sleep"),
+            ):
+                payload = launcher.launch(tier="uhd")
+            provision.assert_called_once()
+            self.assertIn(("set_tier", "uhd"), service.calls)
+            self.assertIn(("deploy",), service.calls)
+            self.assertIn(("play",), service.calls)
+            self.assertTrue(payload["native"])
+            self.assertEqual(payload["tier"], "uhd")
+            self.assertEqual(payload["pid"], 4321)
+            self.assertEqual(payload["overtone_version"], "26.1223.0")
+
+    def test_without_user_choice_does_not_force_tier(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            root = make_game(base)
+            config = AppConfig(
+                overtone_native_backend=True,
+                resource_tier="hd",
+                resource_tier_user_set=False,
+            )
+            launcher = OvertoneLauncher(config, build_game_paths(root))
+            service = FakeService()
+            with (
+                mock.patch.object(launcher, "native_service", return_value=service),
+                mock.patch.object(launcher, "native_provision"),
+                mock.patch(
+                    "wuwa_dx12_launcher.core.launcher.LaunchService.is_game_running",
+                    return_value=(False, ""),
+                ),
+                mock.patch(
+                    "wuwa_dx12_launcher.core.launcher.LaunchService._process_names",
+                    return_value=["client-win64-shipping.exe"],
+                ),
+                mock.patch(
+                    "wuwa_dx12_launcher.core.overtone_mode.psutil.process_iter",
+                    return_value=[
+                        SimpleNamespace(
+                            info={
+                                "name": "client-win64-shipping.exe",
+                                "pid": 4321,
+                            }
+                        )
+                    ],
+                ),
+                mock.patch(
+                    "wuwa_dx12_launcher.core.overtone_mode.read_new_log",
+                    return_value=(RUN_LINE, len(RUN_LINE)),
+                ),
+                mock.patch(
+                    "wuwa_dx12_launcher.core.overtone_mode.parse_run_line",
+                    return_value={
+                        "version": "26.1223.0",
+                        "pid": "4321",
+                        "line": RUN_LINE,
+                    },
+                ),
+                mock.patch("wuwa_dx12_launcher.core.overtone_mode.time.sleep"),
+            ):
+                payload = launcher.launch(tier="hd")
+            self.assertNotIn(("set_tier", "hd"), service.calls)
+            self.assertIn(("play",), service.calls)
+            self.assertEqual(payload["tier"], "sd")
+
+
+class FakeOvertoneLauncher:
+    def __init__(self) -> None:
+        self.deployed = False
+        self.launched = False
+        self.removed = False
+        self.tier = ""
+
+    def native_enabled(self) -> bool:
+        return True
+
+    def native_deploy(self, on_status=None):
+        self.deployed = True
+        return [{"id": "native", "label": "placed dxgi", "did": "Wrote"}]
+
+    def launch(self, tier, extra_args="", on_status=None, **kwargs):
+        self.launched = True
+        self.tier = tier
+        return {"mode": "overtone", "native": True, "tier": tier}
+
+    def native_remove_runtime(self):
+        self.removed = True
+        return []
+
+
+class NativeSwitchTests(unittest.TestCase):
+    def _switcher(self, base: Path, current: str):
+        config = AppConfig(mode=current, game_root=str(base), wwmi_dir=str(base))
+        paths = AppPaths(base=base / "data")
+        paths.ensure()
+        store = mock.MagicMock()
+        store.detect_mode.return_value = current
+        store.all_switch_targets.return_value = []
+        store.dx11_plan.return_value = ModePlan(mode="dx11", files=[])
+        store.dx12_plan.return_value = ModePlan(mode="dx12", files=[])
+        store.install_plan.return_value = None
+        store.verify_plan.return_value = []
+        backup = mock.MagicMock()
+        backup.create.return_value = base / "backup"
+        guard = mock.MagicMock()
+        guard.stop.return_value = []
+        dx11 = mock.MagicMock()
+        dx11.launch.return_value = {"mode": "dx11"}
+        dx12 = mock.MagicMock()
+        dx12.launch.return_value = {"mode": "dx12"}
+        overtone = FakeOvertoneLauncher()
+        switcher = ModeSwitcher(
+            config, paths, store, backup, guard, dx11, dx12,
+            overtone_launcher=overtone, require_admin=False,
+        )
+        return switcher, config, store, backup, dx11, dx12, overtone
+
+    def test_switch_to_overtone_uses_native_deploy_and_launch(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            switcher, config, store, backup, dx11, dx12, ov = self._switcher(
+                Path(tmp), "dx11"
+            )
+            with mock.patch(
+                "wuwa_dx12_launcher.core.mode_switcher.is_admin", return_value=True
+            ):
+                result = switcher.switch("overtone", launch=True)
+            self.assertTrue(ov.deployed)
+            self.assertTrue(ov.launched)
+            self.assertEqual(result["to"], "overtone")
+            self.assertTrue(result["switched"])
+            self.assertEqual(config.mode, "overtone")
+            store.install_plan.assert_not_called()
+            backup.create.assert_called_once()
+
+    def test_switch_to_overtone_no_launch_only_deploys(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            switcher, config, store, backup, dx11, dx12, ov = self._switcher(
+                Path(tmp), "dx11"
+            )
+            with mock.patch(
+                "wuwa_dx12_launcher.core.mode_switcher.is_admin", return_value=True
+            ):
+                switcher.switch("overtone", launch=False)
+            self.assertTrue(ov.deployed)
+            self.assertFalse(ov.launched)
+
+    def test_switch_away_from_overtone_removes_native_runtime(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            switcher, config, store, backup, dx11, dx12, ov = self._switcher(
+                Path(tmp), "overtone"
+            )
+            with mock.patch(
+                "wuwa_dx12_launcher.core.mode_switcher.is_admin", return_value=True
+            ):
+                result = switcher.switch("dx12", launch=False)
+            self.assertTrue(ov.removed)
+            self.assertEqual(result["to"], "dx12")
+            store.install_plan.assert_called_once()
+
+
+if __name__ == "__main__":
+    unittest.main()

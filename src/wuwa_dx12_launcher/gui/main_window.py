@@ -3,7 +3,7 @@ from __future__ import annotations
 import threading
 import webbrowser
 from pathlib import Path
-from tkinter import filedialog
+from tkinter import filedialog, messagebox
 from typing import TYPE_CHECKING, Callable
 
 import customtkinter as ctk
@@ -62,6 +62,9 @@ class MainWindow(ctk.CTk):
         )
         if self._overtone_only:
             self.app.config.mode = "overtone"
+        self._update_checked = False
+        self._update_info: object | None = None
+        self._updating = False
         self.mode_radios: dict[str, ctk.CTkRadioButton] = {}
         self.mode_frames: dict[str, ctk.CTkFrame] = {}
         self._initial_mode = "overtone" if self._overtone_only else (
@@ -83,6 +86,7 @@ class MainWindow(ctk.CTk):
         if app.startup_error:
             self.after(250, lambda: show_error(self, app.startup_error))
         self.after(120, self.refresh)
+        self.after(1200, self._check_updates_async)
 
     def _fit_to_screen(self) -> None:
         """Size the window in physical pixels so 150%+ DPI does not clip it.
@@ -101,6 +105,97 @@ class MainWindow(ctk.CTk):
             self.tk.call("wm", "geometry", self._w, f"{width}x{height}+30+30")
         except Exception:
             pass
+
+    # ------------------------------------------------------------------ update
+    def _thread(self, fn, done, error) -> None:
+        def worker() -> None:
+            try:
+                result = fn()
+            except BaseException as exc:
+                try:
+                    self.after(0, lambda exc=exc: error(exc))
+                except Exception:
+                    pass
+            else:
+                try:
+                    self.after(0, lambda result=result: done(result))
+                except Exception:
+                    pass
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _set_status(self, message: str) -> None:
+        self.status_label.configure(text=message)
+
+    def _check_updates_async(self) -> None:
+        if self._update_checked:
+            return
+        self._update_checked = True
+        if not bool(getattr(self.app.config, "overtone_update_check", True)):
+            return
+        dual = getattr(self.app, "dual_mode", None)
+        checker = getattr(dual, "check_overtone_update", None)
+        if checker is None:
+            return
+        self._thread(checker, self._updates_checked, lambda _exc: None)
+
+    def _updates_checked(self, result) -> None:
+        if not isinstance(result, dict) or result.get("error"):
+            return
+        update = result.get("update")
+        if not update:
+            return
+        self._update_info = update
+        version = ""
+        if isinstance(update, dict):
+            version = str(
+                update.get("version")
+                or update.get("name")
+                or update.get("id")
+                or ""
+            )
+        elif isinstance(update, str):
+            version = update
+        self.update_button.configure(text=(f"更新 {version}" if version else "更新")[:18])
+        self.update_button.grid()
+
+    def _on_update_click(self) -> None:
+        if self._updating or self._busy:
+            return
+        dual = getattr(self.app, "dual_mode", None)
+        installer = getattr(dual, "install_overtone_update", None)
+        if installer is None:
+            return
+        detail = ""
+        if isinstance(self._update_info, dict):
+            detail = str(
+                self._update_info.get("version")
+                or self._update_info.get("name")
+                or self._update_info.get("id")
+                or ""
+            )
+        message = (
+            f"检测到 Timbre 新版本 {detail}。\n\n" if detail
+            else "检测到 Timbre 新版本。\n\n"
+        ) + "将使用 Timbre 自己的更新包安装，安装完成后后台会重启。现在更新吗？"
+        if not messagebox.askyesno("更新 Timbre", message, parent=self):
+            return
+        self._updating = True
+        self.update_button.configure(state="disabled", text="正在更新 ...")
+        self._set_status("正在通过 Timbre 更新包更新（可能需要几十秒）...")
+        self._thread(installer, self._update_done, self._update_failed)
+
+    def _update_done(self, result) -> None:
+        self._updating = False
+        self.update_button.configure(state="normal", text="已更新")
+        self.update_button.grid_remove()
+        self._update_info = None
+        self._set_status("Timbre 更新完成，后台已重启。如版本仍未变化请重启启动器。")
+
+    def _update_failed(self, exc: Exception) -> None:
+        self._updating = False
+        self.update_button.configure(state="normal", text="重试更新")
+        self._set_status(f"更新失败：{exc}")
 
     def _build(self) -> None:
         hero = ctk.CTkFrame(self, corner_radius=18, fg_color=("gray90", "#0d1520"))
@@ -152,6 +247,15 @@ class MainWindow(ctk.CTk):
             pady=3,
             text_color=("gray30", "gray70"),
         ).grid(row=0, column=1, padx=(8, 0))
+        self.update_button = ctk.CTkButton(
+            chips,
+            text="更新",
+            width=96,
+            height=26,
+            command=self._on_update_click,
+        )
+        self.update_button.grid(row=0, column=2, padx=(8, 0))
+        self.update_button.grid_remove()
 
         # The banner and the utility button sit on their own full-width rows.
         # A second hero column overflowed the window once the work area was

@@ -369,7 +369,9 @@ def build_payload(
     overtone_names = (
         "overtone-dxgi.dll",
         "overtone-d3d12.dll",
+        "overtone-d3d12-runtime.dll",
         "overtone-start.dll",
+        "overtone-elevated.exe",
         "dxcompiler.dll",
         "overtone.settings.json",
     )
@@ -392,6 +394,21 @@ def build_payload(
             "the portable build will need Timbre for Overtone mode",
             file=sys.stderr,
         )
+    # Native-shell baseline extras: payload.ini decides where Timbre fetches
+    # missing payload pieces; kept.toml is the pinned release index so a
+    # pinned/offline machine can still run native deploy_runtime.
+    if overtone_out.is_dir():
+        baseline_assets = ROOT / "assets" / "overtone"
+        appdata_overtone = Path(os.environ.get("APPDATA", "")) / "Overtone"
+        for name, candidates in (
+            ("kept.toml", (baseline_assets / "kept.toml", Path(os.environ.get("APPDATA", "")) / "com.timbre.app" / "releases" / "kept.toml")),
+            ("payload.ini", (baseline_assets / "payload.ini", appdata_overtone / "payload.ini")),
+        ):
+            for candidate in candidates:
+                if candidate.is_file():
+                    shutil.copy2(candidate, overtone_out / name)
+                    print(f"overtone: {name} from {candidate}", file=sys.stderr)
+                    break
 
     # Older Overtone builds only showed Chinese through a fan patch zip; the
     # pinned 26.1223.0 official payload already carries its own zh-CN
@@ -433,11 +450,11 @@ def build_payload(
             games = timbre_src / "games"
             if games.is_dir():
                 copy_tree(games, timbre_out / "games", common_exclude, set())
-            pinned = pin_timbre_updater(timbre_out / "timbre.exe")
+            # Native shell: keep Timbre's official update source live.  The
+            # launcher only checks for updates; installing one is a manual
+            # button that calls Timbre's own installer.
             print(
-                f"timbre: staged from {timbre_src} (updater "
-                + (f"pinned, {pinned} string(s)" if pinned else "already pinned")
-                + ")",
+                f"timbre: staged from {timbre_src} (updater live, manual shell update)",
                 file=sys.stderr,
             )
         else:

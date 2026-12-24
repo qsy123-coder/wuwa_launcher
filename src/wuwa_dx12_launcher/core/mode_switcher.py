@@ -5,6 +5,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
+from . import startup_log
 from .backup import BackupService
 from .config import AppConfig, AppPaths
 from .dx11_injector import Dx11Launcher
@@ -94,6 +95,13 @@ class ModeSwitcher:
                 hint="以管理员身份运行启动器，或使用预提升的测试 runner",
             )
 
+        if (
+            target == "overtone"
+            and self.overtone_launcher is not None
+            and self.overtone_launcher.native_enabled()
+        ):
+            return self._switch_native_overtone(target, launch, on_status)
+
         self.store.ensure()
         current = self.current_mode()
         if on_status:
@@ -116,6 +124,19 @@ class ModeSwitcher:
         stopped = self.process_guard.stop()
         if on_status and stopped:
             on_status(f"已结束进程：{stopped}")
+        if (
+            current == "overtone"
+            and target != "overtone"
+            and self.overtone_launcher is not None
+            and self.overtone_launcher.native_enabled()
+        ):
+            try:
+                self.overtone_launcher.native_remove_runtime()
+            except Exception as exc:
+                startup_log.log(
+                    f"mode-switch: Timbre 原生 remove_runtime 失败: {exc}",
+                    "WARNING",
+                )
 
         backup_dir = self.backup.create(
             self.store.all_switch_targets(), tag=f"switch-{current}-to-{target}"
@@ -185,6 +206,84 @@ class ModeSwitcher:
                 context={"backup": str(backup_dir) if backup_dir else ""},
             ) from exc
 
+    def _switch_native_overtone(
+        self,
+        target: str,
+        launch: bool,
+        on_status: Callable[[str], None] | None,
+    ) -> dict[str, object]:
+        """Switch to Overtone through Timbre's native backend."""
+        self.store.ensure()
+        current = self.current_mode()
+        if on_status:
+            on_status(
+                f"当前模式：{current}；目标：{target}（Timbre 原生）"
+            )
+        stopped = self.process_guard.stop()
+        if on_status and stopped:
+            on_status(f"已结束进程：{stopped}")
+
+        backup_dir = None
+        try:
+            backup_dir = self.backup.create(
+                self.store.all_switch_targets(),
+                tag=f"switch-{current}-to-{target}",
+            )
+        except Exception as exc:
+            startup_log.log(
+                f"mode-switch: 备份旧模式文件失败（继续切换）: {exc}",
+                "WARNING",
+            )
+        try:
+            if on_status:
+                on_status("部署 Overtone 运行时（Timbre 原生）...")
+            steps = self.overtone_launcher.native_deploy(on_status)
+            result: dict[str, object] = {
+                "mode": target,
+                "native": True,
+                "deploy_steps": steps,
+            }
+            if launch:
+                if on_status:
+                    on_status("启动 DX12 Overtone ...")
+                result = self._launch(target, on_status)
+            self.config.mode = target
+            self.config.last_game_launch = datetime.now().isoformat(
+                timespec="seconds"
+            )
+            self.config.save(self.paths.config)
+            return {
+                "from": current,
+                "to": target,
+                "switched": current != target,
+                "backup": str(backup_dir) if backup_dir else "",
+                "result": result,
+            }
+        except Exception as exc:
+            try:
+                self.process_guard.stop()
+            except Exception:
+                pass
+            if backup_dir is not None:
+                try:
+                    self.backup.restore(backup_dir)
+                except Exception:
+                    pass
+            self.config.mode = current
+            try:
+                self.config.save(self.paths.config)
+            except Exception:
+                pass
+            if isinstance(exc, AppError):
+                raise
+            raise AppError(
+                ErrorCode.SWITCH_FAILED,
+                f"切换到 {target} 失败，已回滚到 {current}",
+                hint="查看日志与错误详情",
+                detail=str(exc),
+                context={"backup": str(backup_dir) if backup_dir else ""},
+            ) from exc
+
     def restore_baseline(self, on_status: Callable[[str], None] | None = None) -> dict[str, object]:
         if self.require_admin and not is_admin():
             raise AppError(
@@ -215,7 +314,25 @@ class ModeSwitcher:
 
     def status(self) -> dict[str, object]:
         self.store.ensure()
-        overtone_ready, overtone_detail = self.store.overtone_ready()
+        native_state: dict | None = None
+        native_enabled = (
+            self.overtone_launcher is not None
+            and self.overtone_launcher.native_enabled()
+        )
+        if native_enabled:
+            try:
+                native_state = self.overtone_launcher.native_service().standing()
+                overtone_ready = True
+                overtone_detail = ""
+                overtone_deployed = bool(native_state.get("deployed"))
+            except Exception as exc:
+                native_state = {"error": f"{type(exc).__name__}: {exc}"}
+                overtone_ready = False
+                overtone_detail = str(exc)
+                overtone_deployed = False
+        else:
+            overtone_ready, overtone_detail = self.store.overtone_ready()
+            overtone_deployed = not self.store.overtone_deployed_problems()
         tiers: dict[str, object] = {}
         game_root = getattr(self.config, "game_root", "") or ""
         if game_root:
@@ -244,7 +361,9 @@ class ModeSwitcher:
             "overtone_problems": [] if overtone_ready else [overtone_detail],
             "overtone_assets": str(self.store.overtone),
             "overtone_plan_ready": overtone_ready,
-            "overtone_deployed": not self.store.overtone_deployed_problems(),
+            "overtone_deployed": overtone_deployed,
+            "overtone_native": native_enabled,
+            "overtone_state": native_state,
             "baseline": str(self.store.baseline),
             "dx12_assets": str(self.store.dx12),
         }

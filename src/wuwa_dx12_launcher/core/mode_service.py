@@ -141,15 +141,12 @@ class DualModeService:
             # are described automatically; a user-installed Timbre still wins
             # when config.timbre_exe points at it.
             timbre_dir=(
-                None
-                if official
-                else (
-                    self.payload_root / "timbre"
-                    if self.payload_root is not None
-                    else None
-                )
+                self.payload_root / "timbre"
+                if self.payload_root is not None
+                else None
             ),
             intake_state=Path(self.paths.base) / "overtone-intake.json",
+            payload_root=self.payload_root,
             # Share the launcher's description vault, so a Mod JASM wipes is
             # restored by the bridge exactly as the GUI does.
             cache_root=self.paths.cache,
@@ -188,6 +185,34 @@ class DualModeService:
     def status(self) -> dict[str, object]:
         _, _, _, switcher = self._resolve()
         return switcher.status()
+
+    # ---------------------------------------------------------- native update
+    def _native_overtone_launcher(self):
+        _, _, _, switcher = self._resolve()
+        launcher = switcher.overtone_launcher
+        if launcher is None or not launcher.native_enabled():
+            return None
+        return launcher
+
+    def check_overtone_update(self) -> dict[str, object]:
+        """Check upstream Timbre/Overtone updates via the native backend."""
+        try:
+            launcher = self._native_overtone_launcher()
+            if launcher is None:
+                return {"error": "Overtone 原生后端未启用"}
+            return launcher.native_check_updates()
+        except Exception as exc:
+            return {"error": str(exc)}
+
+    def install_overtone_update(self) -> object:
+        """Install a Timbre update using Timbre's own update package."""
+        launcher = self._native_overtone_launcher()
+        if launcher is None:
+            raise AppError(
+                ErrorCode.SWITCH_FAILED,
+                "Overtone 原生后端未启用",
+            )
+        return launcher.native_install_update()
 
     def switch(
         self,

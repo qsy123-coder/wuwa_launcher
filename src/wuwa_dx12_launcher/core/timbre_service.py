@@ -57,6 +57,27 @@ class TimbreService:
     def runtime_launcher(self) -> dict[str, Any]:
         return self.client.invoke("runtime_launcher") or {}
 
+    def update_runtime_launcher(self, **changes: Any) -> dict[str, Any]:
+        """Patch runtime launcher settings with Timbre's full ``said`` struct.
+
+        Timbre expects the complete struct (``start_client_directly``,
+        ``launch_arguments``, ``keys_held``); read the current value, apply
+        *changes* and write it back.
+        """
+        current = self.runtime_launcher()
+        said = {
+            "start_client_directly": bool(
+                current.get("start_client_directly", False)
+            ),
+            "launch_arguments": str(current.get("launch_arguments") or ""),
+            "keys_held": int(current.get("keys_held") or 0),
+        }
+        for key, value in changes.items():
+            if key in said:
+                said[key] = value
+        result = self.client.invoke("set_runtime_launcher", {"said": said})
+        return result if isinstance(result, dict) else said
+
     def runtime_settings(self) -> dict[str, Any]:
         return self.client.invoke("runtime_settings") or {}
 

@@ -68,6 +68,9 @@ class SimpleWindow(ctk.CTk):
             getattr(app, "portable", None)
             and app.portable.overtone_only
         )
+        self._update_checked = False
+        self._update_info: object | None = None
+        self._updating = False
         self.mode_radios: dict[str, ctk.CTkRadioButton] = {}
         self.mode_frames: dict[str, ctk.CTkFrame] = {}
         initial = "overtone" if self._overtone_only else (
@@ -105,6 +108,19 @@ class SimpleWindow(ctk.CTk):
             text_color=("gray40", "gray65"),
             anchor="w",
         ).grid(row=1, column=0, sticky="w", pady=(2, 0))
+        # 上游 Timbre 有新版本时才出现：只检查，不自动安装，点按钮走 Timbre
+        # 自己的更新包。
+        self.update_button = ctk.CTkButton(
+            header,
+            text="更新",
+            width=110,
+            height=30,
+            command=self._on_update_click,
+        )
+        self.update_button.grid(
+            row=0, column=1, rowspan=2, padx=(8, 0), sticky="e"
+        )
+        self.update_button.grid_remove()
 
         card = ctk.CTkFrame(self, corner_radius=14, fg_color=("gray92", "gray17"))
         card.grid(row=1, column=0, padx=24, pady=(6, 8), sticky="ew")
@@ -351,6 +367,85 @@ class SimpleWindow(ctk.CTk):
             )
         )
 
+    # ------------------------------------------------------------------ update
+    def _check_updates_async(self) -> None:
+        """One background check for an upstream Timbre update (never installs)."""
+        if self._update_checked:
+            return
+        self._update_checked = True
+        if not bool(getattr(self.app.config, "overtone_update_check", True)):
+            return
+        dual = getattr(self.app, "dual_mode", None)
+        checker = getattr(dual, "check_overtone_update", None)
+        if checker is None:
+            return
+        self._thread(checker, self._updates_checked, lambda _exc: None)
+
+    def _updates_checked(self, result) -> None:
+        if not isinstance(result, dict) or result.get("error"):
+            return
+        update = result.get("update")
+        if not update:
+            return
+        self._update_info = update
+        version = ""
+        if isinstance(update, dict):
+            version = str(
+                update.get("version")
+                or update.get("name")
+                or update.get("id")
+                or ""
+            )
+        elif isinstance(update, str):
+            version = update
+        label = f"更新 {version}".strip() if version else "更新"
+        self.update_button.configure(text=label[:18])
+        self.update_button.grid()
+
+    def _on_update_click(self) -> None:
+        if self._updating or self._busy:
+            return
+        dual = getattr(self.app, "dual_mode", None)
+        installer = getattr(dual, "install_overtone_update", None)
+        if installer is None:
+            return
+        detail = ""
+        if isinstance(self._update_info, dict):
+            detail = str(
+                self._update_info.get("version")
+                or self._update_info.get("name")
+                or self._update_info.get("id")
+                or ""
+            )
+        if detail:
+            prompt = (
+                f"检测到 Timbre 新版本 {detail}。\n\n"
+                "将使用 Timbre 自己的更新包安装，安装完成后后台会重启。现在更新吗？"
+            )
+        else:
+            prompt = (
+                "检测到 Timbre 新版本。\n\n"
+                "将使用 Timbre 自己的更新包安装，安装完成后后台会重启。现在更新吗？"
+            )
+        if not messagebox.askyesno("更新 Timbre", prompt, parent=self):
+            return
+        self._updating = True
+        self.update_button.configure(state="disabled", text="正在更新 ...")
+        self._set_status("正在通过 Timbre 更新包更新（可能需要几十秒）...")
+        self._thread(installer, self._update_done, self._update_failed)
+
+    def _update_done(self, result) -> None:
+        self._updating = False
+        self.update_button.configure(state="normal", text="已更新")
+        self.update_button.grid_remove()
+        self._update_info = None
+        self._set_status("Timbre 更新完成，后台已重启。如版本仍未变化请重启启动器。")
+
+    def _update_failed(self, exc: Exception) -> None:
+        self._updating = False
+        self.update_button.configure(state="normal", text="重试更新")
+        self._set_status(f"更新失败：{exc}")
+
     def _set_busy(self, busy: bool, text: str | None = None) -> None:
         self._busy = busy
         state = "disabled" if busy else "normal"
@@ -406,6 +501,7 @@ class SimpleWindow(ctk.CTk):
         self.after(900, self._fit_natural)
         if self._overtone_only:
             self.status.configure(text="Overtone 便携包已就绪：点“开始游戏”进入衣柜。")
+        self.after(400, self._check_updates_async)
 
     def _ask_wwmi(self, hint: str) -> None:
         if messagebox.askyesno(

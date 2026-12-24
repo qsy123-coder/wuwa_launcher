@@ -60,6 +60,7 @@ The payload is byte-identical to the files Overtone 26.1223.0 deploys itself.
 
 from __future__ import annotations
 
+import atexit
 import os
 import re
 import tempfile
@@ -74,6 +75,13 @@ import psutil
 from . import startup_log
 from .errors import AppError, ErrorCode
 from .game_log import client_log_path, detect_tier_asset_crash, read_kuro_log
+from .timbre_client import (
+    TimbreClient,
+    TimbreCommandError,
+    TimbreError,
+    TimbreUnavailable,
+)
+from .timbre_service import TimbreService
 
 # payload name -> (deployed name, SHA-256)
 # All five files are the official Overtone 26.1223.0 payload, byte for byte;
@@ -833,8 +841,33 @@ class OvertoneStatus:
         }
 
 
+_NATIVE_CLIENTS: dict[tuple[str, ...], TimbreClient] = {}
+_NATIVE_CLIENTS_LOCK = threading.Lock()
+
+
+def close_native_clients() -> None:
+    """Stop every hidden Timbre backend started by this process."""
+    with _NATIVE_CLIENTS_LOCK:
+        clients = list(_NATIVE_CLIENTS.values())
+        _NATIVE_CLIENTS.clear()
+    for client in clients:
+        try:
+            client.close()
+        except Exception:
+            pass
+
+
+atexit.register(close_native_clients)
+
+
 class OvertoneLauncher:
-    """Deploy check + start for the Overtone DX12 mode."""
+    """Deploy check + start for the Overtone DX12 mode.
+
+    With ``config.overtone_native_backend`` (default) the launch, deployment,
+    tier choice, Mod intake and updates are delegated to Timbre's own native
+    backend via :class:`TimbreClient`/:class:`TimbreService`; the legacy
+    Python implementation below remains only as a rollback path.
+    """
 
     def __init__(
         self,
@@ -845,6 +878,7 @@ class OvertoneLauncher:
         timbre_dir: Path | str | None = None,
         intake_state: Path | str | None = None,
         cache_root: Path | str | None = None,
+        payload_root: Path | str | None = None,
     ) -> None:
         self.config = config
         self.game = game
@@ -853,7 +887,376 @@ class OvertoneLauncher:
         self.timbre_dir = Path(timbre_dir) if timbre_dir else None
         self.intake_state = Path(intake_state) if intake_state else None
         self.cache_root = Path(cache_root) if cache_root else None
+        self.payload_root = Path(payload_root) if payload_root else None
         self.log_path = overtone_log_path()
+        self._native_service: TimbreService | None = None
+
+    # ------------------------------------------------------------------ native
+    def native_enabled(self) -> bool:
+        return bool(getattr(self.config, "overtone_native_backend", True))
+
+    def _preferred_library(self) -> Path | None:
+        """The Mods folder the launcher should point Overtone at."""
+        wwmi_dir = getattr(self.config, "wwmi_dir", "") or ""
+        wwmi_mods = Path(wwmi_dir) / "Mods" if wwmi_dir else None
+        jasm_mods = None
+        try:
+            from .overtone_import import jasm_mods_dir
+            from .overtone_mods import iter_mod_roots
+
+            candidate = jasm_mods_dir()
+            if candidate is not None and iter_mod_roots(candidate):
+                jasm_mods = candidate
+        except Exception:
+            jasm_mods = None
+        return jasm_mods or wwmi_mods
+
+    def _resolve_timbre_dir(self) -> Path:
+        candidates: list[Path] = []
+        if self.timbre_dir is not None:
+            candidates.append(self.timbre_dir)
+        configured = getattr(self.config, "timbre_exe", "") or ""
+        if configured:
+            exe = Path(configured)
+            if exe.is_dir():
+                candidates.append(exe)
+            elif exe.is_file():
+                candidates.append(exe.parent)
+        if self.payload_root is not None:
+            candidates.append(self.payload_root / "timbre")
+        for candidate in candidates:
+            if (candidate / "timbre.exe").is_file():
+                return candidate
+        try:
+            from .overtone_import import find_timbre
+
+            found = find_timbre(configured or None, self.timbre_dir)
+            if found is not None and found.is_file():
+                return found.parent
+        except Exception:
+            pass
+        for candidate in candidates:
+            if candidate.is_dir():
+                return candidate
+        raise AppError(
+            ErrorCode.OVERTONE_PAYLOAD_MISSING,
+            "找不到内置 Timbre（timbre.exe）",
+            hint="便携包应包含 payload\\timbre\\timbre.exe；完整包损坏时重新解压",
+        )
+
+    def native_service(self) -> TimbreService:
+        if self._native_service is not None:
+            return self._native_service
+        timbre_dir = self._resolve_timbre_dir()
+        baseline = None
+        if self.payload_root is not None:
+            candidate = self.payload_root / "overtone"
+            if candidate.is_dir():
+                baseline = candidate
+        payload_dir = baseline if baseline is not None else None
+        payload_ini = (
+            baseline / "payload.ini"
+            if baseline is not None and (baseline / "payload.ini").is_file()
+            else None
+        )
+        kept_toml = (
+            baseline / "kept.toml"
+            if baseline is not None and (baseline / "kept.toml").is_file()
+            else None
+        )
+        appdata = os.environ.get("APPDATA", "")
+        localappdata = os.environ.get("LOCALAPPDATA", "")
+        key = (
+            str(timbre_dir.resolve()).lower(),
+            str(payload_dir.resolve()).lower() if payload_dir else "",
+            str(payload_ini.resolve()).lower() if payload_ini else "",
+            str(kept_toml.resolve()).lower() if kept_toml else "",
+            appdata.lower(),
+            localappdata.lower(),
+        )
+        with _NATIVE_CLIENTS_LOCK:
+            client = _NATIVE_CLIENTS.get(key)
+            if client is None or client._closed:
+                client = TimbreClient(
+                    timbre_dir,
+                    payload_dir=payload_dir,
+                    payload_ini=payload_ini,
+                    kept_toml=kept_toml,
+                )
+                _NATIVE_CLIENTS[key] = client
+        self._native_service = TimbreService(client)
+        return self._native_service
+
+    def native_provision(self, on_status: Callable[[str], None] | None = None) -> None:
+        try:
+            service = self.native_service()
+            library = self._preferred_library()
+            report = service.provision(
+                library=library, install=Path(self.game.root)
+            )
+            if report.get("kept") == "copied":
+                startup_log.log("overtone: 已写入随包 baseline payload 与 kept.toml")
+        except AppError:
+            raise
+        except TimbreError as exc:
+            raise AppError(
+                ErrorCode.OVERTONE_PAYLOAD_MISSING,
+                "原生 Timbre 初始化失败",
+                detail=str(exc),
+            ) from exc
+
+    def native_deploy(
+        self, on_status: Callable[[str], None] | None = None
+    ) -> list[dict[str, object]]:
+        self.native_provision(on_status)
+        service = self.native_service()
+        try:
+            steps = service.deploy()
+        except TimbreError as exc:
+            raise AppError(
+                ErrorCode.MODE_ASSET_MISSING,
+                "Overtone 运行时部署失败（Timbre 原生）",
+                detail=str(exc),
+                hint="检查游戏目录权限，或重启启动器后重试",
+            ) from exc
+        lines = TimbreService.deploy_lines(steps)
+        for line in lines:
+            startup_log.log(f"overtone-native: {line}")
+        if on_status and lines:
+            on_status("Timbre 原生部署：" + lines[-1])
+        return steps
+
+    def native_remove_runtime(self) -> object:
+        if not self.native_enabled():
+            return None
+        try:
+            return self.native_service().remove_runtime()
+        except TimbreError as exc:
+            startup_log.log(f"overtone-native: remove_runtime 失败: {exc}", "WARNING")
+            return None
+
+    def native_check_updates(self) -> dict[str, object]:
+        if not self.native_enabled():
+            return {"error": "native backend disabled"}
+        try:
+            service = self.native_service()
+            service.provision()
+            return service.check_updates(asked=False)
+        except (TimbreError, AppError, OSError) as exc:
+            startup_log.log(f"overtone-native: 检查更新失败: {exc}", "WARNING")
+            return {"error": str(exc)}
+
+    def native_install_update(self) -> object:
+        if not self.native_enabled():
+            return None
+        service = self.native_service()
+        service.provision()
+        result = service.install_update()
+        # A native update can replace timbre.exe; restart the hidden backend
+        # so the next call talks to the new build.
+        try:
+            service.client.restart()
+        except Exception as exc:
+            startup_log.log(f"overtone-native: 更新后重启 Timbre 失败: {exc}", "WARNING")
+        return result
+
+    def _launch_native(
+        self,
+        tier: str = "",
+        extra_args: str = "",
+        on_status: Callable[[str], None] | None = None,
+        timeout: float = 180.0,
+        direct: bool | None = None,
+        follow_game: bool | None = None,
+        _fallback_attempt: int = 0,
+        _fallback_plan: list[tuple[str, bool]] | None = None,
+    ) -> dict[str, object]:
+        from .launcher import GAME_PROCESS, LaunchService
+
+        running, process_name = LaunchService.is_game_running()
+        if running:
+            raise AppError(
+                ErrorCode.GAME_RUNNING,
+                f"游戏正在运行（{process_name}）",
+                hint="关闭游戏后再启动",
+            )
+
+        service = self.native_service()
+        self.native_provision(on_status)
+        if on_status:
+            on_status("正在通过 Timbre 原生后端检查运行时与档位 ...")
+
+        tiers: dict | None = None
+        try:
+            tiers = service.play_tiers()
+        except TimbreError as exc:
+            startup_log.log(f"overtone-native: play_tiers 失败: {exc}", "WARNING")
+            tiers = None
+        chosen = ""
+        if isinstance(tiers, dict):
+            chosen = str(tiers.get("chosen") or "")
+            if on_status and isinstance(tiers.get("tiers"), list):
+                parts = []
+                for item in tiers["tiers"]:
+                    if isinstance(item, dict):
+                        parts.append(f"{item.get('tier')}:{item.get('has')}")
+                if parts:
+                    on_status("Timbre 档位：" + " ".join(parts))
+        requested = (tier or "").lower().strip()
+        if requested not in TIERS:
+            requested = ""
+        user_set = bool(getattr(self.config, "resource_tier_user_set", False))
+        if user_set and requested:
+            selected = requested
+        elif chosen in TIERS:
+            selected = chosen
+        else:
+            selected = requested or "sd"
+        explicit = user_set and bool(requested)
+        if explicit:
+            try:
+                service.set_tier(selected)
+            except TimbreError as exc:
+                raise AppError(
+                    ErrorCode.SWITCH_FAILED,
+                    "Timbre 原生设置画质档位失败",
+                    detail=str(exc),
+                ) from exc
+        stop_direct = bool(
+            getattr(self.config, "overtone_start_client_directly", False)
+            if direct is None
+            else direct
+        )
+        if stop_direct:
+            try:
+                service.update_runtime_launcher(start_client_directly=True)
+            except TimbreError as exc:
+                startup_log.log(
+                    f"overtone-native: 设置直启失败（继续默认封装启动）: {exc}",
+                    "WARNING",
+                )
+
+        log_offset = (
+            self.log_path.stat().st_size
+            if self.log_path and self.log_path.is_file()
+            else 0
+        )
+        if on_status:
+            on_status("正在通过 Timbre 原生后端部署并启动 Wuthering Waves ...")
+        steps: object = None
+        play_error: Exception | None = None
+        try:
+            steps = service.deploy()
+        except TimbreError as exc:
+            play_error = exc
+        if play_error is not None:
+            raise AppError(
+                ErrorCode.MODE_ASSET_MISSING,
+                "Overtone 运行时部署失败（Timbre 原生）",
+                detail=str(play_error),
+            ) from play_error
+        try:
+            play_result = service.play()
+        except TimbreUnavailable as exc:
+            raise AppError(
+                ErrorCode.GAME_START_TIMEOUT,
+                "启动游戏失败（Timbre 原生连接中断）",
+                detail=str(exc),
+            ) from exc
+        except TimbreCommandError as exc:
+            raise AppError(
+                ErrorCode.GAME_START_TIMEOUT,
+                f"Timbre 原生启动失败：{exc.message}",
+                detail=exc.raw or str(exc),
+                context=exc.to_dict(),
+            ) from exc
+
+        if on_status:
+            on_status("已请求启动，等待 Client-Win64-Shipping.exe ...")
+        started_at = time.monotonic()
+        deadline = started_at + float(timeout)
+        wrapper_seen = False
+        wrapper_gone_at: float | None = None
+        started = False
+        while time.monotonic() < deadline:
+            names = LaunchService._process_names()
+            if GAME_PROCESS in names:
+                started = True
+                break
+            if "wuthering waves.exe" in names:
+                wrapper_seen = True
+                wrapper_gone_at = None
+            elif wrapper_seen:
+                if wrapper_gone_at is None:
+                    wrapper_gone_at = time.monotonic()
+                elif time.monotonic() - wrapper_gone_at > 20.0:
+                    break
+            elif time.monotonic() - started_at > 90.0:
+                break
+            time.sleep(1.0)
+        if not started:
+            raise AppError(
+                ErrorCode.GAME_START_TIMEOUT,
+                "游戏未在限定时间内启动",
+                hint="确认 UAC 已允许；也可先打开一次官方启动器",
+                detail=f"native deploy steps={TimbreService.deploy_lines(steps)}",
+            )
+
+        pid = None
+        for process in psutil.process_iter(["name", "pid"]):
+            try:
+                if (process.info.get("name") or "").lower() == GAME_PROCESS:
+                    pid = process.info.get("pid")
+                    break
+            except Exception:
+                continue
+
+        if on_status:
+            on_status("游戏已启动，等待 Overtone 日志 ...")
+        run: dict[str, str] | None = None
+        log_deadline = time.monotonic() + 45.0
+        while time.monotonic() < log_deadline:
+            text, _ = read_new_log(self.log_path, log_offset)
+            if text:
+                run = parse_run_line(text)
+                if run:
+                    break
+            time.sleep(0.5)
+        if on_status:
+            if run:
+                on_status(f"Overtone {run['version']} 已注入（PID {run['pid']}）")
+            else:
+                on_status("游戏已启动；overtone.log 暂未写入 run 记录")
+
+        try:
+            launcher_state = service.runtime_launcher()
+        except TimbreError:
+            launcher_state = {}
+        launch_args = str(launcher_state.get("launch_arguments") or "")
+        return {
+            "mode": "overtone",
+            "pid": pid,
+            "arguments": launch_args.split() if launch_args else [],
+            "cwd": str(self.game.root),
+            "exe": str(self.game.exe),
+            "tier": selected,
+            "tier_arg": "" if not explicit and not launch_args else (
+                f"-krqlv={selected}" if explicit else launch_args
+            ),
+            "follow_game": bool(follow_game),
+            "fallback_attempt": _fallback_attempt,
+            "direct": stop_direct,
+            "overtone_version": run["version"] if run else "",
+            "overtone_log": str(self.log_path) if self.log_path else "",
+            "log_line": run["line"] if run else "",
+            "mods": None,
+            "library": None,
+            "intake": None,
+            "bridge_pid": None,
+            "native": True,
+            "deploy_steps": steps if isinstance(steps, list) else [],
+            "play_result": play_result,
+        }
 
     def _installed_tiers(self) -> set[str]:
         """``Client/Content/{UHD,HD,SD}`` 里实际存在的那几档。"""
@@ -1095,6 +1498,17 @@ class OvertoneLauncher:
         _fallback_attempt: int = 0,
         _fallback_plan: list[tuple[str, bool]] | None = None,
     ) -> dict[str, object]:
+        if self.native_enabled():
+            return self._launch_native(
+                tier=tier,
+                extra_args=extra_args,
+                on_status=on_status,
+                timeout=timeout,
+                direct=direct,
+                follow_game=follow_game,
+                _fallback_attempt=_fallback_attempt,
+                _fallback_plan=_fallback_plan,
+            )
         from .launcher import (
             ERROR_CANCELLED,
             GAME_PROCESS,
