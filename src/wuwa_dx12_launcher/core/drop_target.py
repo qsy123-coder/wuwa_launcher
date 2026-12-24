@@ -7,7 +7,13 @@ drops WM_DROPFILES from a lower-integrity window to a higher one, so besides
 ``WM_DROPFILES`` / ``WM_COPYDATA`` / ``WM_COPYGLOBALDATA`` through UIPI, then
 subclasses the Tk toplevel window procedure to read the dropped paths.
 
-The callback runs on the Tk main thread via ``widget.after(0, ...)``.
+The subclassed window procedure must not call back into Tk/Tcl: Windows
+invokes it while Tk's main loop is inside its C event dispatch with the GIL
+temporarily released, and re-entering ``widget.after(...)`` from that ctypes
+callback corrupted the GIL thread state (fatal ``PyEval_RestoreThread`` ->
+``abort()``) when a real Explorer drag delivered WM_DROPFILES.  Instead the
+window procedure only appends the paths to ``_pending``; a Tk ``after`` poll
+scheduled from normal Tk context drains the queue and invokes the callback.
 """
 
 from __future__ import annotations
@@ -108,12 +114,18 @@ def query_drop_paths(hdrop: int) -> list[str]:
 class DropTarget:
     """Accept file drops on one Tk window and call *callback(paths)*."""
 
+    _POLL_MS = 80
+
     def __init__(self, widget, callback: Callable[[list[str]], None]) -> None:
         self.widget = widget
         self.callback = callback
         self.hwnd = 0
         self._old_proc = 0
         self._new_proc = None
+        # Filled from the Win32 window procedure (ctypes callback); drained
+        # from Tk context by _poll.  A list append is atomic under the GIL.
+        self._pending: list[list[str]] = []
+        self._polling = False
         if sys.platform == "win32":
             self.enable()
 
@@ -129,6 +141,31 @@ class DropTarget:
                 self.widget.after(delay, self._recheck)
             except Exception:
                 break
+        self._start_poll()
+
+    def _start_poll(self) -> None:
+        if self._polling:
+            return
+        self._polling = True
+        try:
+            self.widget.after(self._POLL_MS, self._poll)
+        except Exception:
+            self._polling = False
+
+    def _poll(self) -> None:
+        self._polling = False
+        try:
+            if not self.widget.winfo_exists():
+                return
+        except Exception:
+            return
+        while self._pending:
+            paths = self._pending.pop(0)
+            try:
+                self.callback(paths)
+            except Exception:
+                pass
+        self._start_poll()
 
     def _recheck(self) -> None:
         try:
@@ -199,11 +236,8 @@ class DropTarget:
             except Exception:
                 pass
             if paths:
-                callback = self.callback
-                try:
-                    self.widget.after(0, lambda: callback(paths))
-                except Exception:
-                    pass
+                # Never call Tk from this ctypes callback (see module docstring).
+                self._pending.append(paths)
             return 0
         try:
             return _user32().CallWindowProcW(

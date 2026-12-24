@@ -851,11 +851,17 @@ class Application:
                     f"app: 拖入安装后的 Timbre 导入失败: {exc}", "WARNING"
                 )
                 report.errors.append(f"Timbre 导入失败：{exc}")
+        if report.errors:
+            startup_log.log(
+                "app: 拖入安装错误: "
+                + " | ".join(str(item) for item in report.errors[:5]),
+                "WARNING",
+            )
         startup_log.log(
             "app: 拖入安装 "
             f"installed={len(report.installed)} replaced={len(report.replaced)} "
             f"skipped={len(report.skipped)} errors={len(report.errors)} "
-            f"library={library}"
+            f"paths={list(paths)} library={library}"
         )
         return report
 
