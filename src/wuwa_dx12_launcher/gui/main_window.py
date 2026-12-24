@@ -82,6 +82,8 @@ class MainWindow(ctk.CTk):
         self.grid_columnconfigure(0, weight=1)
         self.grid_rowconfigure(2, weight=1)
         self._build()
+        self._mods_window = None
+        self._setup_drop()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         if app.startup_error:
             self.after(250, lambda: show_error(self, app.startup_error))
@@ -126,6 +128,51 @@ class MainWindow(ctk.CTk):
 
     def _set_status(self, message: str) -> None:
         self.status_label.configure(text=message)
+
+    # ------------------------------------------------------------------ drop
+    def _setup_drop(self) -> None:
+        try:
+            from ..core.drop_target import enable_drop
+
+            enable_drop(self, self._on_drop_paths)
+        except Exception as exc:
+            self._log.warning("启用拖放安装失败: %s", exc)
+
+    def _on_drop_paths(self, paths: list[str]) -> None:
+        if not paths:
+            return
+        if self._busy:
+            self._set_status("当前有任务进行中，稍后再拖入 Mod。")
+            return
+        names = "、".join(Path(item).name for item in paths[:3])
+        if len(paths) > 3:
+            names += " …"
+        self._set_busy(True, f"正在安装拖入的 Mod：{names}")
+        self._run_async(
+            lambda: self.app.install_dropped_mods(
+                paths, on_status=self._thread_status
+            ),
+            self._drop_done,
+            self._drop_failed,
+        )
+
+    def _drop_done(self, report) -> None:
+        self._set_busy(False)
+        text = report.summary() if hasattr(report, "summary") else str(report)
+        errors = getattr(report, "errors", None) or []
+        self._set_banner(text, "#f87171" if errors else "#4ade80")
+        self._set_status(text)
+        if errors:
+            messagebox.showwarning(
+                "Mod 安装",
+                text + "\n\n" + "\n".join(str(item) for item in errors[:6]),
+                parent=self,
+            )
+        self.refresh()
+
+    def _drop_failed(self, exc: Exception) -> None:
+        self._set_busy(False)
+        self._handle_error(exc)
 
     def _check_updates_async(self) -> None:
         if self._update_checked:
@@ -219,7 +266,11 @@ class MainWindow(ctk.CTk):
 
         ctk.CTkLabel(
             hero_left,
-            text=("DX12 Overtone 专用版" if self._overtone_only else "DX11 XXMI  ·  DX12 Overtone  ·  DX12 WWMI"),
+            text=(
+                "DX12 Overtone 专用版"
+                if self._overtone_only
+                else "DX11 XXMI  ·  DX12 Overtone  ·  DX12 WWMI　｜　可把 Mod（zip / exe / 文件夹）拖进窗口安装"
+            ),
             font=ctk.CTkFont(size=12),
             text_color=("gray40", "gray60"),
             anchor="w",
@@ -1103,7 +1154,14 @@ class MainWindow(ctk.CTk):
     def on_mods_manager(self) -> None:
         from .mods_window import ModsWindow
 
-        ModsWindow(self, self.app)
+        existing = getattr(self, "_mods_window", None)
+        try:
+            if existing is not None and existing.winfo_exists():
+                existing._bring_to_front()
+                return
+        except Exception:
+            pass
+        self._mods_window = ModsWindow(self, self.app)
 
     def on_overtone_menu(self) -> None:
         """Point at Overtone's own in-engine overlay (Home)."""

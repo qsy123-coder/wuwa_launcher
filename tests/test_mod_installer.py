@@ -1,0 +1,165 @@
+from __future__ import annotations
+
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+
+from wuwa_dx12_launcher.core.mod_installer import install_dropped
+from wuwa_dx12_launcher.core.mods import count_mod_roots
+
+
+def make_mod(path: Path, ini: str = "mod.ini") -> Path:
+    path.mkdir(parents=True, exist_ok=True)
+    (path / ini).write_text("[TextureOverride]\n", encoding="utf-8")
+    return path
+
+
+def make_zip(path: Path, entries: dict[str, bytes]) -> Path:
+    with zipfile.ZipFile(path, "w") as zf:
+        for name, data in entries.items():
+            zf.writestr(name, data)
+    return path
+
+
+class InstallDroppedTests(unittest.TestCase):
+    def test_zip_with_single_mod_folder(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            library = base / "Mods"
+            library.mkdir()
+            archive = make_zip(
+                base / "Pack.zip",
+                {
+                    "MyMod/mod.ini": b"[TextureOverride]\n",
+                    "MyMod/Sub/extra.ini": b"[TextureOverride]\n",
+                },
+            )
+            report = install_dropped([archive], library)
+            self.assertEqual(report.errors, [])
+            self.assertEqual(report.installed, ["MyMod"])
+            self.assertTrue((library / "MyMod" / "mod.ini").is_file())
+            # Counted as ONE Mod, not two ini folders.
+            self.assertEqual(count_mod_roots(library).count, 1)
+
+    def test_zip_with_mods_tree_strips_wrapper(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            library = base / "Mods"
+            library.mkdir()
+            archive = make_zip(
+                base / "Tree.zip",
+                {
+                    "Pack/Mods/character/anna/ModA/mod.ini": b"",
+                    "Pack/Mods/character/anna/ModA/model.glb": b"glTF",
+                },
+            )
+            report = install_dropped([archive], library)
+            self.assertEqual(report.errors, [])
+            self.assertTrue(
+                (library / "character" / "anna" / "ModA" / "mod.ini").is_file()
+            )
+            self.assertTrue(
+                (library / "character" / "anna" / "ModA" / "model.glb").is_file()
+            )
+
+    def test_folder_mod_is_copied(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            library = base / "Mods"
+            library.mkdir()
+            source = make_mod(base / "Source" / "FolderMod")
+            (source / "Textures").mkdir()
+            (source / "Textures" / "a.dds").write_bytes(b"DDS")
+            report = install_dropped([source], library)
+            self.assertEqual(report.installed, ["FolderMod"])
+            self.assertTrue((library / "FolderMod" / "Textures" / "a.dds").is_file())
+
+    def test_native_glb_mod_without_ini(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            library = base / "Mods"
+            library.mkdir()
+            source = base / "Source" / "NativeMod"
+            source.mkdir(parents=True)
+            (source / "model.glb").write_bytes(b"glTF")
+            (source / ".JASM_ModConfig.json").write_text("{}", encoding="utf-8")
+            report = install_dropped([source], library)
+            self.assertEqual(report.installed, ["NativeMod"])
+            self.assertEqual(count_mod_roots(library).count, 1)
+
+    def test_exe_zip_sfx_is_supported(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            library = base / "Mods"
+            library.mkdir()
+            exe = make_zip(
+                base / "ModPack.exe",
+                {"Inner/mod.ini": b"[TextureOverride]\n"},
+            )
+            report = install_dropped([exe], library)
+            self.assertEqual(report.errors, [])
+            self.assertEqual(report.installed, ["Inner"])
+            self.assertTrue((library / "Inner" / "mod.ini").is_file())
+
+    def test_loose_archive_creates_folder_from_stem(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            library = base / "Mods"
+            library.mkdir()
+            archive = make_zip(
+                base / "LooseSkin.zip",
+                {
+                    "mod.ini": b"[TextureOverride]\n",
+                    "Textures/a.dds": b"DDS",
+                },
+            )
+            report = install_dropped([archive], library)
+            self.assertEqual(report.installed, ["LooseSkin"])
+            self.assertTrue((library / "LooseSkin" / "mod.ini").is_file())
+
+    def test_existing_mod_is_backed_up_and_replaced(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            library = base / "Mods"
+            old = make_mod(library / "ModA")
+            (old / "old.txt").write_text("old", encoding="utf-8")
+            backups = base / "backups"
+            archive = make_zip(
+                base / "Update.zip",
+                {"ModA/mod.ini": b"new\n"},
+            )
+            report = install_dropped([archive], library, backup_root=backups)
+            self.assertEqual(report.replaced, ["ModA"])
+            self.assertEqual((library / "ModA" / "mod.ini").read_bytes(), b"new\n")
+            self.assertFalse((library / "ModA" / "old.txt").exists())
+            saved = list(backups.rglob("old.txt"))
+            self.assertEqual(len(saved), 1)
+
+    def test_archive_without_mod_reports_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            library = base / "Mods"
+            library.mkdir()
+            archive = make_zip(
+                base / "Tools.zip", {"readme.txt": b"hello"}
+            )
+            report = install_dropped([archive], library)
+            self.assertEqual(report.installed, [])
+            self.assertEqual(len(report.errors), 1)
+            self.assertIn("没有找到 Mod 文件夹", report.errors[0])
+
+    def test_unsupported_and_missing_are_reported(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            library = base / "Mods"
+            library.mkdir()
+            txt = base / "notes.txt"
+            txt.write_text("x", encoding="utf-8")
+            report = install_dropped([txt, base / "missing.zip"], library)
+            self.assertEqual(len(report.skipped), 1)
+            self.assertEqual(len(report.errors), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

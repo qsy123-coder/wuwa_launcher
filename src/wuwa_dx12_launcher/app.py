@@ -422,6 +422,11 @@ class Application:
         self._conflicts_checked = True
         if self.portable is None or self.config.mode == "dx12":
             return
+        if self.config.mode == "overtone" and bool(
+            getattr(self.config, "overtone_native_backend", True)
+        ):
+            # Native Timbre shell: deploy_runtime owns the Overtone files.
+            return
         marker = self.portable.data / f"conflicts-cleaned-{__version__}"
         if marker.is_file():
             return
@@ -797,6 +802,62 @@ class Application:
                 )
         except Exception as exc:
             startup_log.log(f"app: Overtone 热更新导入失败: {exc}", "WARNING")
+
+    def install_dropped_mods(self, paths, on_status=None):
+        """Install dragged Mod folders/archives and import them via Timbre."""
+        from .core.mod_installer import install_dropped
+
+        service = None
+        library = None
+        try:
+            if self.dual_mode is not None:
+                service = self.dual_mode.native_mod_service()
+        except Exception as exc:
+            startup_log.log(f"app: 拖入安装获取 Timbre 服务失败: {exc}", "WARNING")
+            service = None
+        if service is not None:
+            try:
+                cfg = service.game_config() or {}
+                root = str(cfg.get("mods_root") or "")
+                if root and Path(root).is_dir():
+                    library = Path(root)
+            except Exception:
+                library = None
+        if library is None:
+            wwmi = Path(self.config.wwmi_dir) if self.config.wwmi_dir else None
+            if wwmi is not None:
+                library = wwmi / "Mods"
+        if library is None:
+            raise AppError(
+                "E046",
+                "未找到 Mod 库目录",
+                hint="先选择游戏/XXMI 目录后再拖入 Mod",
+            )
+        report = install_dropped(
+            list(paths),
+            library,
+            backup_root=Path(self.paths.backups) / "mod-install",
+            on_status=on_status,
+        )
+        if service is not None and (report.installed or report.replaced):
+            try:
+                if on_status:
+                    on_status("正在通过 Timbre 导入新 Mod ...")
+                service.rescan()
+                report.described = service.describe_library()
+                service.rescan()
+            except Exception as exc:
+                startup_log.log(
+                    f"app: 拖入安装后的 Timbre 导入失败: {exc}", "WARNING"
+                )
+                report.errors.append(f"Timbre 导入失败：{exc}")
+        startup_log.log(
+            "app: 拖入安装 "
+            f"installed={len(report.installed)} replaced={len(report.replaced)} "
+            f"skipped={len(report.skipped)} errors={len(report.errors)} "
+            f"library={library}"
+        )
+        return report
 
     def post_status(self, text: str) -> None:
         """Push a status line from a worker thread to the open window."""

@@ -85,6 +85,8 @@ class SimpleWindow(ctk.CTk):
         self.minsize(600, 500)
         self.grid_columnconfigure(0, weight=1)
         self._build()
+        self._mods_window = None
+        self._setup_drop()
         self.protocol("WM_DELETE_WINDOW", self._close)
         if app.startup_error:
             self.after(400, lambda: show_error(self, app.startup_error))
@@ -103,7 +105,7 @@ class SimpleWindow(ctk.CTk):
         ).grid(row=0, column=0, sticky="w")
         ctk.CTkLabel(
             header,
-            text="不用管文件、不用开 XXMI，点一下就行。",
+            text="不用管文件、不用开 XXMI，点一下就行。支持把 Mod（zip / exe / 文件夹）拖进窗口安装。",
             font=ctk.CTkFont(size=12),
             text_color=("gray40", "gray65"),
             anchor="w",
@@ -329,6 +331,68 @@ class SimpleWindow(ctk.CTk):
             self._prepare()
             return
         self.start(self.mode_var.get())
+
+    # ------------------------------------------------------------------ drop
+    def _setup_drop(self) -> None:
+        try:
+            from ..core.drop_target import enable_drop
+
+            enable_drop(self, self._on_drop_paths)
+        except Exception as exc:
+            get_logger().warning("启用拖放安装失败: %s", exc)
+
+    def _on_drop_paths(self, paths: list[str]) -> None:
+        if not paths:
+            return
+        if self._busy:
+            self._set_status("当前有任务进行中，稍后再拖入 Mod。")
+            return
+        names = "、".join(Path(item).name for item in paths[:3])
+        if len(paths) > 3:
+            names += " …"
+        self._set_busy(True, f"正在安装拖入的 Mod：{names}")
+        self.primary.configure(text="正在安装 Mod ...")
+        self._thread(
+            lambda: self.app.install_dropped_mods(
+                paths, on_status=self._thread_status
+            ),
+            self._drop_done,
+            self._drop_failed,
+        )
+
+    def _drop_done(self, report) -> None:
+        self._set_busy(False)
+        self.primary.configure(
+            text=self._start_text(self.mode_var.get()), state="normal"
+        )
+        self._refresh_values()
+        text = report.summary() if hasattr(report, "summary") else str(report)
+        self._set_status(text)
+        errors = getattr(report, "errors", None) or []
+        if errors:
+            messagebox.showwarning(
+                "Mod 安装",
+                text + "\n\n" + "\n".join(str(item) for item in errors[:6]),
+                parent=self,
+            )
+
+    def _drop_failed(self, exc: Exception) -> None:
+        self._set_busy(False)
+        self.primary.configure(
+            text=self._start_text(self.mode_var.get()), state="normal"
+        )
+        self._set_status(f"Mod 安装失败：{exc}")
+        if isinstance(exc, AppError):
+            show_error(self, exc)
+        else:
+            show_error(
+                self,
+                AppError(
+                    "E046",
+                    f"Mod 安装失败：{exc}",
+                    hint="查看日志，或换用 zip / 文件夹重试",
+                ),
+            )
 
     # ------------------------------------------------------------------ async
     def _thread(self, fn: Callable, done: Callable, error: Callable) -> None:
@@ -745,7 +809,14 @@ class SimpleWindow(ctk.CTk):
         if not self.app.config.wwmi_dir:
             show_info(self, "还没有准备好 WWMI 目录，先点“开始游戏”。")
             return
-        ModsWindow(self, self.app)
+        existing = getattr(self, "_mods_window", None)
+        try:
+            if existing is not None and existing.winfo_exists():
+                existing._bring_to_front()
+                return
+        except Exception:
+            pass
+        self._mods_window = ModsWindow(self, self.app)
 
     def repair(self) -> None:
         if self._busy:

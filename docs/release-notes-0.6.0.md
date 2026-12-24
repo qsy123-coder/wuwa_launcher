@@ -41,6 +41,20 @@ Python 复刻 Timbre 的部署、启动、档位、Mod 导入/开关/库管理�
   计数，也不再漏掉没有 ini 的原生 GLB Mod）。
 - 第三个启动方式（DX12 WWMI）的说明去掉「RenoDX DLSS5」文案，该模式不含 DLSS5。
 
+## 二点五、拖动安装 Mod（参考 JASM）
+
+- 主启动器窗口与 Mod 管理窗口支持把 **zip / exe / 文件夹** 直接拖进窗口安装：
+  - zip 用 Python 自带 zipfile 安全解压；exe（自解压包 / NSIS / 7z 安装包）优先
+    zipfile，必要时调用系统 7-Zip（7z.exe，找不到会明确提示）；文件夹直接复制；
+  - 自动识别 Mod 根目录（mod.ini / 任意顶层 *.ini / overtone.mod.toml / model.glb），
+    支持 `Mods/character/...` 嵌套结构并去掉包装目录；同名 Mod 先备份旧版到
+    `dataackups\mod-install\` 再覆盖更新；
+  - 安装完成后自动调用 Timbre 原生 `rescan` + `describe_library` 导入/描述，
+    首页 Mod 数量同步刷新；不创建任何额外浮窗，不会抢前台。
+- 修复点击「Mod 管理」后窗口出现在启动器后面：ModsWindow 打开时置顶闪一下并
+  `focus_force`，重复点击会复用并抬升已有窗口。
+- 原生模式下跳过启动前冲突清理，避免把已部署的 Overtone 文件再次移走。
+
 ## 三、更新策略：自动检查 + 手动更新按钮
 
 - 内置 Timbre 不再锁更新源：保留官方 `tonewright/overtone-releases`，启动器启动后
@@ -62,7 +76,7 @@ Python 复刻 Timbre 的部署、启动、档位、Mod 导入/开关/库管理�
 
 ## 五、验证
 
-- 412 个单元测试通过（`py -3.12 run_tests.py`）。
+- 423 个单元测试通过（`py -3.12 run_tests.py`）。
 - 隔离环境实测（假游戏目录、临时 APPDATA）：隐藏 Timbre 启动 → `runtime_standing`
   → `deploy_runtime`（五件套）→ `set_tier` → `remove_runtime` → `check_updates`
   → `rescan` / `describe_library` / `set_mod_states` 全链路通过。

@@ -52,6 +52,8 @@ class ModsWindow(ctk.CTkToplevel):
         self.grid_rowconfigure(3, weight=1)
         self._build()
         self.after(100, self.refresh)
+        self._setup_drop()
+        self.after(40, self._bring_to_front)
 
     # ------------------------------------------------------------------ ui
     def _build(self) -> None:
@@ -174,11 +176,13 @@ class ModsWindow(ctk.CTkToplevel):
             text=(
                 "Mod 的启用/停用、导入、重扫全部由内置 Timbre 原生后端处理；"
                 "游戏运行中也可直接导入/切换，原生热更新会同步到游戏。"
+                "可把 zip / exe / 文件夹拖进本窗口直接安装 Mod。"
                 if self._native_mode
                 else (
                     "文件夹前缀是唯一状态：启动器打开时会自动监视改名并同步（约 1–2 秒），"
                     "JASM 浮窗勾选后不用再点按钮；没生效时点“从文件夹同步”。"
                     "Overtone 会热重载 profile；DX11 需要重进游戏。"
+                    "也可把 zip / exe / 文件夹拖进本窗口直接安装 Mod。"
                 )
             ),
             anchor="w",
@@ -190,6 +194,63 @@ class ModsWindow(ctk.CTkToplevel):
         self.help_label.grid(row=6, column=0, padx=22, pady=(0, 12), sticky="ew")
         if self._native_mode:
             self.sync_checkbox.grid_remove()
+
+    def _bring_to_front(self) -> None:
+        try:
+            self.deiconify()
+            self.lift()
+            self.attributes("-topmost", True)
+            self.focus_force()
+        except Exception:
+            pass
+        self.after(250, self._release_topmost)
+
+    def _release_topmost(self) -> None:
+        try:
+            self.attributes("-topmost", False)
+        except Exception:
+            pass
+
+    # ------------------------------------------------------------------ drop
+    def _setup_drop(self) -> None:
+        try:
+            from ..core.drop_target import enable_drop
+
+            enable_drop(self, self._on_drop_paths)
+        except Exception as exc:
+            self._log.warning("启用拖放安装失败: %s", exc)
+
+    def _on_drop_paths(self, paths: list[str]) -> None:
+        if not paths:
+            return
+        if self._busy:
+            self.banner.configure(text="当前有任务进行中，稍后再拖入 Mod。")
+            return
+        names = "、".join(Path(item).name for item in paths[:3])
+        if len(paths) > 3:
+            names += " …"
+        self._set_busy(True, f"正在安装拖入的 Mod：{names}")
+        self._thread(
+            lambda: self.app.install_dropped_mods(
+                paths, on_status=self._post_banner
+            ),
+            self._drop_done,
+            self._action_failed,
+        )
+
+    def _post_banner(self, text: str) -> None:
+        self._post(lambda: self.banner.configure(text=text))
+
+    def _drop_done(self, report) -> None:
+        self._set_busy(False)
+        text = report.summary() if hasattr(report, "summary") else str(report)
+        errors = getattr(report, "errors", None) or []
+        self.banner.configure(
+            text=text
+            + ("\n" + "\n".join(str(item) for item in errors[:3]) if errors else ""),
+            text_color="#f87171" if errors else "#4ade80",
+        )
+        self.refresh()
 
     # ------------------------------------------------------------------ async
     def _thread(self, fn: Callable, done: Callable, error: Callable) -> None:
