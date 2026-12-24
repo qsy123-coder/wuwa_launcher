@@ -1,0 +1,576 @@
+"""Hidden Timbre native backend client (Phase 1 of the native-shell refactor).
+
+The launcher no longer reimplements Timbre's runtime deployment, tier choice,
+game launch, Mod intake or profile handling.  Instead it starts the bundled
+``timbre.exe`` hidden with a loopback WebView2 DevTools port and calls Timbre's
+own Tauri commands through ``window.__TAURI_INTERNALS__.invoke``.
+
+This module owns the transport:
+
+* baseline seeding (bundled ``payload\\overtone`` + release index ``kept.toml``
+  copied only when ``%APPDATA%`` is missing or older, never downgrading a
+  native update);
+* ``auto_update = false`` in Timbre's global config (check only, manual update);
+* starting / hiding / stopping ``timbre.exe``;
+* a serialized ``invoke(command, args)`` returning the command value or raising
+  :class:`TimbreCommandError` with Timbre's own ``kind``/``message``.
+
+Semantic wrappers (deploy, play, tiers, Mod library, updates) live in
+``timbre_service.py``.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+from . import startup_log
+from . import timbre_cdp
+
+GAME_ID = "wuwa"
+GAME_HEADER = timbre_cdp.GAME_HEADER
+
+# Files the launcher bundles as the first-run/offline baseline.  Only the
+# first five + dxcompiler are needed by deploy_runtime; the optional two are
+# included when present so the staged appdata mirrors the official payload.
+BASELINE_PAYLOAD_FILES = (
+    "overtone-dxgi.dll",
+    "overtone-d3d12.dll",
+    "overtone-start.dll",
+    "dxcompiler.dll",
+    "overtone.settings.json",
+    "overtone-d3d12-runtime.dll",
+    "overtone-elevated.exe",
+)
+
+
+class TimbreError(RuntimeError):
+    """Base error for the native Timbre bridge."""
+
+
+class TimbreCommandError(TimbreError):
+    """A command failed inside Timbre (or its arguments did not match)."""
+
+    def __init__(
+        self,
+        command: str,
+        kind: str,
+        message: str,
+        *,
+        retry_in_ms: int | None = None,
+        raw: str = "",
+    ) -> None:
+        self.command = command
+        self.kind = kind
+        self.message = message
+        self.retry_in_ms = retry_in_ms
+        self.raw = raw
+        super().__init__(f"{command}: [{kind}] {message}")
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "command": self.command,
+            "kind": self.kind,
+            "message": self.message,
+            "retry_in_ms": self.retry_in_ms,
+        }
+
+
+class TimbreUnavailable(TimbreError):
+    """Timbre could not be started or the DevTools connection was lost."""
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    temp.write_text(text, encoding="utf-8")
+    os.replace(temp, path)
+
+
+def _release_sequence(kept_path: Path) -> int | None:
+    """The ``sequence = N`` in a Timbre release index, or ``None``."""
+    try:
+        head = kept_path.read_text(encoding="utf-8", errors="replace")[:4096]
+    except OSError:
+        return None
+    for line in head.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("sequence"):
+            _key, sep, value = stripped.partition("=")
+            if sep:
+                try:
+                    return int(value.strip().strip('"'))
+                except ValueError:
+                    return None
+    return None
+
+
+def parse_timbre_error(command: str, raw: str) -> TimbreCommandError:
+    """Turn Timbre's JS thrown error into a :class:`TimbreCommandError`."""
+    text = raw.strip()
+    if text.startswith('"') and text.endswith('"'):
+        try:
+            text = json.loads(text)
+        except ValueError:
+            pass
+    if text.startswith("{"):
+        try:
+            data = json.loads(text)
+        except ValueError:
+            data = None
+        if isinstance(data, dict) and "kind" in data and "message" in data:
+            retry = data.get("retry_in_ms")
+            return TimbreCommandError(
+                command,
+                str(data.get("kind") or "Error"),
+                str(data.get("message") or ""),
+                retry_in_ms=int(retry) if isinstance(retry, int) else None,
+                raw=raw,
+            )
+    if "missing required key" in text or "invalid args" in text:
+        return TimbreCommandError(command, "InvalidArgs", text, raw=raw)
+    if text.startswith("Command ") and text.endswith(" not found"):
+        return TimbreCommandError(command, "UnknownCommand", text, raw=raw)
+    return TimbreCommandError(command, "Failed", text or "unknown error", raw=raw)
+
+
+def invoke_expression(command: str, args: Any, game: str = GAME_ID) -> str:
+    """JavaScript evaluating one Timbre Tauri command in the WebView page."""
+    arg = "undefined" if args is None else json.dumps(args, ensure_ascii=False)
+    return (
+        "(async()=>{"
+        "const sleep=(ms)=>new Promise(r=>setTimeout(r,ms));"
+        "for(let i=0;i<100;i++){"
+        "if(window.__TAURI_INTERNALS__&&"
+        "typeof window.__TAURI_INTERNALS__.invoke==='function')break;"
+        "await sleep(200);}"
+        "try{"
+        "const v=await window.__TAURI_INTERNALS__.invoke("
+        + json.dumps(command)
+        + ","
+        + arg
+        + ",{headers:"
+        + json.dumps({GAME_HEADER: game})
+        + "});"
+        "return {ok:true,value:v===undefined?null:v};"
+        "}catch(e){"
+        "let s;try{s=JSON.stringify(e)}catch(_){s=String(e)}"
+        "return {ok:false,error:s};"
+        "}})()"
+    )
+
+
+class TimbreClient:
+    """Start Timbre hidden and invoke its native Tauri commands."""
+
+    def __init__(
+        self,
+        timbre_dir: Path | str,
+        *,
+        payload_dir: Path | str | None = None,
+        payload_ini: Path | str | None = None,
+        kept_toml: Path | str | None = None,
+        appdata: Path | str | None = None,
+        localappdata: Path | str | None = None,
+        game: str = GAME_ID,
+        seed_baseline: bool = True,
+        hide_windows: bool = True,
+        start_timeout: float = 90.0,
+        call_timeout: float = 45.0,
+        warmup_s: float = 1.5,
+        env_extra: dict[str, str] | None = None,
+    ) -> None:
+        self.timbre_dir = Path(timbre_dir)
+        self.timbre_exe = self.timbre_dir / "timbre.exe"
+        self.payload_dir = Path(payload_dir) if payload_dir else None
+        self.payload_ini = Path(payload_ini) if payload_ini else None
+        self.kept_toml = Path(kept_toml) if kept_toml else None
+        self.game = game
+        self._seed_enabled = bool(seed_baseline)
+        self.hide_windows = bool(hide_windows)
+        self.start_timeout = float(start_timeout)
+        self.call_timeout = float(call_timeout)
+        self.warmup_s = float(warmup_s)
+        self.env_extra = dict(env_extra or {})
+
+        # Resolve APPDATA roots at construction so tests can redirect them.
+        self._appdata = (
+            Path(appdata)
+            if appdata is not None
+            else Path(os.environ.get("APPDATA", ""))
+        )
+        self._localappdata = (
+            Path(localappdata)
+            if localappdata is not None
+            else Path(os.environ.get("LOCALAPPDATA", ""))
+        )
+        self._lock = threading.RLock()
+        self._proc: subprocess.Popen | None = None
+        self._ws: timbre_cdp._WebSocket | None = None
+        self._port: int = 0
+        self._started_at: float = 0.0
+        self._seeded: dict[str, object] | None = None
+        self._closed = False
+
+    # ------------------------------------------------------------------ paths
+    @property
+    def overtone_appdata(self) -> Path:
+        return self._appdata / "Overtone"
+
+    @property
+    def overtone_payload(self) -> Path:
+        return self.overtone_appdata / "payload"
+
+    @property
+    def timbre_appdata(self) -> Path:
+        return self._appdata / "com.timbre.app"
+
+    @property
+    def kept_path(self) -> Path:
+        return self.timbre_appdata / "releases" / "kept.toml"
+
+    @property
+    def global_config_path(self) -> Path:
+        return self.timbre_appdata / "config.json"
+
+    @property
+    def game_config_path(self) -> Path:
+        return self.timbre_appdata / "games" / self.game / "config.json"
+
+    @property
+    def timbre_log_path(self) -> Path:
+        return self._localappdata / "Overtone" / "timbre.log"
+
+    @property
+    def is_running(self) -> bool:
+        return self._proc is not None and self._proc.poll() is None
+
+    # ---------------------------------------------------------------- baseline
+    def seed_baseline(self, *, force: bool = False) -> dict[str, object]:
+        """Seed the first-run/offline baseline into Timbre's APPDATA.
+
+        Copies the bundled payload and release index only when the destination
+        is missing or older (lower ``kept.toml`` sequence).  A native update
+        that wrote a newer index/payload is never overwritten.
+        """
+        report: dict[str, object] = {
+            "payload_copied": [],
+            "kept": "kept",
+            "sequence": None,
+        }
+        if not self._seed_enabled and not force:
+            return report
+        target_payload = self.overtone_payload
+        dest_seq = _release_sequence(self.kept_path)
+        src_seq = _release_sequence(self.kept_toml) if self.kept_toml else None
+        report["sequence"] = dest_seq if dest_seq is not None else src_seq
+
+        seed_payload = True
+        if (
+            not force
+            and dest_seq is not None
+            and src_seq is not None
+            and dest_seq > src_seq
+        ):
+            # Native update moved ahead of the bundled baseline.
+            seed_payload = False
+            report["kept"] = "newer-native"
+
+        if seed_payload and self.payload_dir is not None and self.payload_dir.is_dir():
+            target_payload.mkdir(parents=True, exist_ok=True)
+            copied: list[str] = []
+            for name in BASELINE_PAYLOAD_FILES:
+                source = self.payload_dir / name
+                if not source.is_file():
+                    continue
+                target = target_payload / name
+                if target.is_file() and not force:
+                    # Keep an existing file of the same baseline (may have been
+                    # placed by Timbre); only copy when missing.
+                    continue
+                try:
+                    shutil.copy2(source, target)
+                    copied.append(name)
+                except OSError as exc:
+                    startup_log.log(
+                        f"timbre-client: 复制 baseline {name} 失败: {exc}",
+                        "WARNING",
+                    )
+            report["payload_copied"] = copied
+            ini_source = self.payload_ini
+            ini_target = self.overtone_appdata / "payload.ini"
+            if ini_source is not None and ini_source.is_file() and (
+                force or not ini_target.is_file()
+            ):
+                try:
+                    shutil.copy2(ini_source, ini_target)
+                    report["payload_ini"] = "copied"
+                except OSError:
+                    report["payload_ini"] = "failed"
+        if (
+            self.kept_toml is not None
+            and self.kept_toml.is_file()
+            and seed_payload
+            and (force or dest_seq is None or (src_seq is not None and dest_seq < src_seq))
+        ):
+            try:
+                self.kept_path.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(self.kept_toml, self.kept_path)
+                report["kept"] = "copied"
+            except OSError:
+                report["kept"] = "failed"
+        self._seeded = report
+        return report
+
+    def ensure_config(self) -> None:
+        """Keep Timbre in check-only mode: auto_update=false, game registered."""
+        path = self.global_config_path
+        data: dict[str, Any] = {}
+        if path.is_file():
+            try:
+                raw = json.loads(path.read_text(encoding="utf-8-sig"))
+                if isinstance(raw, dict):
+                    data = raw
+            except (OSError, ValueError):
+                data = {}
+        changed = False
+        if data.get("auto_update") is not False:
+            data["auto_update"] = False
+            changed = True
+        games = data.get("games")
+        if not isinstance(games, list):
+            games = []
+            data["games"] = games
+            changed = True
+        if self.game not in games:
+            games.append(self.game)
+            changed = True
+        if not data.get("active_game"):
+            data["active_game"] = self.game
+            changed = True
+        if changed or not path.is_file():
+            _atomic_write_text(path, json.dumps(data, ensure_ascii=False, indent=2))
+
+    def ensure_game_provision(
+        self, library: Path | str | None = None, install: Path | str | None = None
+    ) -> None:
+        """Fill missing Mod library / game folder values without overwriting."""
+        path = self.game_config_path
+        data: dict[str, Any] = {}
+        if path.is_file():
+            try:
+                raw = json.loads(path.read_text(encoding="utf-8-sig"))
+                if isinstance(raw, dict):
+                    data = raw
+            except (OSError, ValueError):
+                data = {}
+        changed = False
+        if library is not None and not data.get("mods_root"):
+            data["mods_root"] = str(library)
+            changed = True
+        if install is not None and not data.get("game_folder"):
+            data["game_folder"] = str(install)
+            changed = True
+        data.setdefault("archive_folder", None)
+        if "tint" not in data:
+            data["tint"] = [10, 20, 30, 255]
+        if "enable_on_import" not in data:
+            data["enable_on_import"] = True
+        if changed or not path.is_file():
+            _atomic_write_text(path, json.dumps(data, ensure_ascii=False, indent=2))
+
+    # ---------------------------------------------------------------- process
+    @staticmethod
+    def _popen_kwargs(env: dict[str, str]) -> dict[str, object]:
+        kwargs: dict[str, object] = {
+            "cwd": None,
+            "env": env,
+            "stdout": subprocess.DEVNULL,
+            "stderr": subprocess.DEVNULL,
+        }
+        if os.name == "nt":
+            startupinfo = subprocess.STARTUPINFO()
+            startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            startupinfo.wShowWindow = 0
+            kwargs["startupinfo"] = startupinfo
+            flags = 0
+            if hasattr(subprocess, "DETACHED_PROCESS"):
+                flags |= subprocess.DETACHED_PROCESS
+            if hasattr(subprocess, "CREATE_NEW_PROCESS_GROUP"):
+                flags |= subprocess.CREATE_NEW_PROCESS_GROUP
+            kwargs["creationflags"] = flags
+        return kwargs
+
+    def _build_env(self, port: int) -> dict[str, str]:
+        env = dict(os.environ)
+        if self._appdata:
+            env["APPDATA"] = str(self._appdata)
+        if self._localappdata:
+            env["LOCALAPPDATA"] = str(self._localappdata)
+        env.update(self.env_extra)
+        extra = f"--remote-debugging-port={port}"
+        existing = env.get("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "")
+        env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = (
+            f"{existing} {extra}".strip()
+        )
+        return env
+
+    def _hide_windows(self, pid: int) -> None:
+        if not self.hide_windows or os.name != "nt":
+            return
+        try:
+            from .timbre_window import hide_timbre_windows
+
+            hide_timbre_windows(pid)
+        except Exception:
+            pass
+
+    def ensure(self) -> None:
+        """Start hidden Timbre if needed and make the CDP connection ready."""
+        with self._lock:
+            if self._closed:
+                raise TimbreUnavailable("TimbreClient 已关闭")
+            if self._ws is not None and self.is_running:
+                return
+            self._cleanup_transport()
+            if not self.timbre_exe.is_file():
+                raise TimbreUnavailable(f"找不到 Timbre：{self.timbre_exe}")
+            self.seed_baseline()
+            self.ensure_config()
+            if self._appdata:
+                try:
+                    self._appdata.mkdir(parents=True, exist_ok=True)
+                except OSError:
+                    pass
+            if self._localappdata:
+                try:
+                    (self._localappdata / "Overtone").mkdir(
+                        parents=True, exist_ok=True
+                    )
+                except OSError:
+                    pass
+            port = timbre_cdp.free_port()
+            env = self._build_env(port)
+            kwargs = self._popen_kwargs(env)
+            kwargs["cwd"] = str(self.timbre_dir)
+            try:
+                proc = subprocess.Popen(
+                    [str(self.timbre_exe)],
+                    **kwargs,  # type: ignore[arg-type]
+                )
+            except OSError as exc:
+                raise TimbreUnavailable(f"启动 Timbre 失败：{exc}") from exc
+            self._proc = proc
+            self._port = port
+            self._started_at = time.monotonic()
+            self._hide_windows(proc.pid)
+            try:
+                # wait_for_page compares against wall-clock time.time().
+                target = timbre_cdp.wait_for_page(
+                    port, time.time() + self.start_timeout
+                )
+                if target is None:
+                    raise TimbreUnavailable(
+                        f"Timbre DevTools 页面未就绪（port={port}）"
+                    )
+                ws = timbre_cdp._WebSocket(
+                    target["webSocketDebuggerUrl"], timeout=60.0
+                )
+                time.sleep(max(0.0, self.warmup_s))
+                self._ws = ws
+                startup_log.log(
+                    f"timbre-client: Timbre 已启动 pid={proc.pid} port={port}"
+                )
+            except Exception:
+                self._cleanup_transport()
+                raise
+
+    def _cleanup_transport(self) -> None:
+        ws = self._ws
+        self._ws = None
+        if ws is not None:
+            try:
+                ws.close()
+            except Exception:
+                pass
+        proc = self._proc
+        self._proc = None
+        if proc is not None:
+            try:
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(3)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        try:
+                            proc.wait(2)
+                        except subprocess.TimeoutExpired:
+                            pass
+            except Exception:
+                pass
+        self._port = 0
+
+    def close(self) -> None:
+        with self._lock:
+            self._closed = True
+            self._cleanup_transport()
+
+    def restart(self) -> None:
+        with self._lock:
+            self._closed = False
+            self._cleanup_transport()
+            self.ensure()
+
+    # ----------------------------------------------------------------- invoke
+    def invoke(
+        self,
+        command: str,
+        args: Any = None,
+        *,
+        timeout: float | None = None,
+        game: str | None = None,
+    ) -> Any:
+        """Invoke one native Timbre command and return its value."""
+        with self._lock:
+            self.ensure()
+            ws = self._ws
+            if ws is None:
+                raise TimbreUnavailable("Timbre CDP 连接不可用")
+            # timbre_cdp._evaluate compares against wall-clock time.time().
+            deadline = time.time() + (
+                float(timeout) if timeout is not None else self.call_timeout
+            )
+            expression = invoke_expression(command, args, game or self.game)
+            try:
+                result = timbre_cdp._evaluate(ws, expression, deadline)
+            except Exception as exc:
+                self._cleanup_transport()
+                raise TimbreUnavailable(
+                    f"Timbre IPC 调用 {command} 失败：{exc}"
+                ) from exc
+            if result is None:
+                self._cleanup_transport()
+                raise TimbreUnavailable(
+                    f"Timbre IPC 调用 {command} 超时或连接断开"
+                )
+            if result.get("ok"):
+                return result.get("value")
+            raise parse_timbre_error(command, str(result.get("error") or ""))
+
+    # Backwards-friendly alias.
+    call = invoke
+
+    def __enter__(self) -> "TimbreClient":
+        self.ensure()
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        self.close()

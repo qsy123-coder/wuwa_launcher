@@ -1,0 +1,207 @@
+"""Semantic wrappers over Timbre's native IPC (Phase 1, native shell).
+
+All methods forward to Timbre 26.1223.0's own Rust backend through
+:class:`~wuwa_dx12_launcher.core.timbre_client.TimbreClient`.  The launcher no
+longer reimplements deployment, tier choice, launch arguments, Mod intake or
+profile writes.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any, Iterable
+
+from .timbre_client import TimbreClient, TimbreCommandError, TimbreError
+
+TIERS = ("uhd", "hd", "sd")
+GAME_ID = "wuwa"
+
+
+class TimbreService:
+    """UI-facing semantic API backed by native Timbre commands."""
+
+    def __init__(self, client: TimbreClient) -> None:
+        self.client = client
+
+    # ------------------------------------------------------------------ setup
+    def provision(
+        self, library: Path | str | None = None, install: Path | str | None = None
+    ) -> dict[str, object]:
+        """Seed baseline config/files before the first native call."""
+        report = self.client.seed_baseline()
+        self.client.ensure_config()
+        if library is not None or install is not None:
+            self.client.ensure_game_provision(library, install)
+        return report
+
+    def self_test(self) -> dict[str, object]:
+        """Call a few read-only commands to verify the native contract."""
+        checks: dict[str, object] = {}
+        for command, args in (
+            ("runtime_standing", None),
+            ("runtime_launcher", None),
+            ("runtime_settings", None),
+            ("mod_index", None),
+        ):
+            try:
+                value = self.client.invoke(command, args, timeout=15.0)
+                checks[command] = {"ok": True, "value": value}
+            except TimbreError as exc:
+                checks[command] = {"ok": False, "error": str(exc)}
+        return checks
+
+    # ---------------------------------------------------------------- runtime
+    def standing(self) -> dict[str, Any]:
+        return self.client.invoke("runtime_standing") or {}
+
+    def runtime_launcher(self) -> dict[str, Any]:
+        return self.client.invoke("runtime_launcher") or {}
+
+    def runtime_settings(self) -> dict[str, Any]:
+        return self.client.invoke("runtime_settings") or {}
+
+    def runtime_diagnostics(self) -> dict[str, Any]:
+        return self.client.invoke("runtime_diagnostics") or {}
+
+    def runtime_wanted(self) -> dict[str, Any]:
+        return self.client.invoke("runtime_wanted") or {}
+
+    def deploy(self) -> list[dict[str, Any]]:
+        """Deploy Overtone's runtime files into the game's Win64 folder."""
+        return self.client.invoke("deploy_runtime", timeout=120.0) or []
+
+    def remove_runtime(self) -> Any:
+        return self.client.invoke("remove_runtime")
+
+    def clean_runtime_files(self) -> Any:
+        return self.client.invoke("clean_runtime_files")
+
+    # ----------------------------------------------------------- tiers/launch
+    def play_tiers(self) -> dict[str, Any] | None:
+        """First-call tier probe; Timbre returns null after keep_play_tier."""
+        return self.client.invoke("play_tiers")
+
+    def set_tier(self, tier: str) -> None:
+        value = (tier or "").lower().strip()
+        if value not in TIERS:
+            raise ValueError(f"unknown tier: {tier!r}")
+        self.client.invoke("keep_play_tier", {"tier": value})
+
+    def play(self) -> Any:
+        """Native deploy + launch of the game's Kuro wrapper."""
+        return self.client.invoke("play_game", timeout=180.0)
+
+    def open_game_launcher(self) -> Any:
+        return self.client.invoke("open_game_launcher")
+
+    def last_session(self) -> dict[str, Any] | None:
+        return self.client.invoke("last_session")
+
+    # ----------------------------------------------------------------- mods
+    def describe_library(self) -> dict[str, Any]:
+        return self.client.invoke("describe_library", timeout=240.0) or {}
+
+    def rescan(self) -> dict[str, Any]:
+        return self.client.invoke("rescan", timeout=120.0) or {}
+
+    def library(self) -> list[dict[str, Any]]:
+        return self.client.invoke("library") or []
+
+    def mod_index(self) -> list[dict[str, Any]]:
+        return self.client.invoke("mod_index") or []
+
+    def loadout(self) -> dict[str, Any]:
+        return self.client.invoke("loadout") or {}
+
+    def presets(self) -> list[dict[str, Any]]:
+        return self.client.invoke("presets") or []
+
+    def set_mod_states(self, ids: Iterable[int], enabled: bool) -> dict[str, Any]:
+        return (
+            self.client.invoke(
+                "set_mod_states",
+                {"ids": [int(item) for item in ids], "enabled": bool(enabled)},
+                timeout=120.0,
+            )
+            or {}
+        )
+
+    def mod_pane(self, mod_id: int, names: list[str]) -> Any:
+        return self.client.invoke(
+            "mod_pane", {"id": int(mod_id), "names": [str(n) for n in names]}
+        )
+
+    def mod_switches(self, mod_id: int, names: list[str]) -> Any:
+        return self.client.invoke(
+            "mod_switches", {"id": int(mod_id), "names": [str(n) for n in names]}
+        )
+
+    def rederive_mod(self, mod_id: int) -> Any:
+        return self.client.invoke("rederive_mod", {"id": int(mod_id)})
+
+    def update_anyway(self, folders: Iterable[str]) -> Any:
+        return self.client.invoke(
+            "update_anyway", {"folders": [str(f) for f in folders]}
+        )
+
+    def recover_mod_pictures(self, mod_id: int) -> Any:
+        return self.client.invoke("recover_mod_pictures", {"id": int(mod_id)})
+
+    # ---------------------------------------------------------------- updates
+    def check_updates(self, *, asked: bool = False) -> dict[str, Any]:
+        """Ask Timbre to compare itself and the runtime with upstream releases."""
+        return (
+            self.client.invoke(
+                "look_at_releases", {"asked": bool(asked)}, timeout=90.0
+            )
+            or {}
+        )
+
+    def release_list(self, since: Iterable[object] | None = None) -> dict[str, Any]:
+        return (
+            self.client.invoke(
+                "release_list", {"since": list(since) if since else []}, timeout=90.0
+            )
+            or {}
+        )
+
+    def release_notes(self, ids: Iterable[str]) -> list[dict[str, Any]]:
+        return (
+            self.client.invoke(
+                "release_notes", {"ids": [str(item) for item in ids]}, timeout=90.0
+            )
+            or []
+        )
+
+    def install_update(self) -> Any:
+        """Install the newer Timbre update through Timbre's own updater."""
+        return self.client.invoke("install_update", timeout=600.0)
+
+    def fetch_runtime_payload(self) -> dict[str, Any]:
+        return (
+            self.client.invoke("fetch_runtime_payload", timeout=180.0) or {}
+        )
+
+    # ---------------------------------------------------------------- helpers
+    @staticmethod
+    def deploy_lines(steps: Any) -> list[str]:
+        """Human-readable lines from ``deploy_runtime``'s step array."""
+        lines: list[str] = []
+        if not isinstance(steps, list):
+            return lines
+        for step in steps:
+            if not isinstance(step, dict):
+                continue
+            label = str(step.get("label") or "")
+            did = str(step.get("did") or "")
+            if label:
+                lines.append(f"{label} ({did})" if did else label)
+        return lines
+
+    @staticmethod
+    def available_update(check: dict[str, Any] | None) -> Any:
+        """The update descriptor from ``look_at_releases``, or ``None``."""
+        if not isinstance(check, dict):
+            return None
+        update = check.get("update")
+        return update if update else None

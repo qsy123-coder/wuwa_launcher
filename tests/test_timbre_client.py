@@ -1,0 +1,287 @@
+from __future__ import annotations
+
+import json
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+from wuwa_dx12_launcher.core.timbre_client import (
+    TimbreClient,
+    TimbreCommandError,
+    TimbreUnavailable,
+    invoke_expression,
+    parse_timbre_error,
+)
+from wuwa_dx12_launcher.core import timbre_cdp
+from wuwa_dx12_launcher.core.timbre_service import TimbreService
+
+
+def make_baseline(base: Path, seq: int = 66) -> tuple[Path, Path, Path]:
+    timbre = base / "timbre"
+    timbre.mkdir()
+    (timbre / "timbre.exe").write_bytes(b"MZ")
+    payload = base / "payload"
+    payload.mkdir()
+    for name in ("overtone-dxgi.dll", "overtone-d3d12.dll", "overtone-start.dll",
+                 "dxcompiler.dll", "overtone.settings.json"):
+        (payload / name).write_bytes(f"baseline-{name}".encode())
+    ini = base / "payload.ini"
+    ini.write_text("[Payload]\n", encoding="utf-8")
+    kept = base / "kept.toml"
+    kept.write_text(f"format = 1\nsequence = {seq}\nexpires = \"2027-02-21\"\n",
+                    encoding="utf-8")
+    return timbre, payload, kept
+
+
+def make_client(base: Path, **kwargs) -> TimbreClient:
+    timbre, payload, kept = make_baseline(base, kwargs.pop("seq", 66))
+    return TimbreClient(
+        timbre,
+        payload_dir=payload,
+        payload_ini=base / "payload.ini",
+        kept_toml=kept,
+        appdata=base / "roaming",
+        localappdata=base / "local",
+        warmup_s=0,
+        **kwargs,
+    )
+
+
+class InvokeExpressionTests(unittest.TestCase):
+    def test_expression_carries_command_args_and_game_header(self) -> None:
+        expr = invoke_expression("keep_play_tier", {"tier": "hd"})
+        self.assertIn('invoke("keep_play_tier"', expr)
+        self.assertIn('{"tier": "hd"}', expr)
+        self.assertIn('"timbre-game"', expr)
+        self.assertIn('"wuwa"', expr)
+
+    def test_none_args_becomes_undefined(self) -> None:
+        expr = invoke_expression("runtime_standing", None)
+        self.assertIn('"runtime_standing",undefined', expr)
+
+
+class ErrorParsingTests(unittest.TestCase):
+    def test_envelope_error_is_parsed(self) -> None:
+        raw = json.dumps(
+            {"id": "e1", "kind": "Refused", "message": "game is running",
+             "retry_in_ms": None}
+        )
+        err = parse_timbre_error("play_game", raw)
+        self.assertEqual(err.kind, "Refused")
+        self.assertEqual(err.message, "game is running")
+        self.assertIsNone(err.retry_in_ms)
+
+    def test_json_string_quoted_error_is_parsed(self) -> None:
+        raw = json.dumps(
+            "invalid args `tier` for command `keep_play_tier`: "
+            "command keep_play_tier missing required key tier"
+        )
+        err = parse_timbre_error("keep_play_tier", raw)
+        self.assertEqual(err.kind, "InvalidArgs")
+        self.assertIn("missing required key tier", err.message)
+
+    def test_unknown_command(self) -> None:
+        err = parse_timbre_error("mod_states", "Command mod_states not found")
+        self.assertEqual(err.kind, "UnknownCommand")
+
+
+class InvokeTransportTests(unittest.TestCase):
+    def _live_client(self, base: Path) -> TimbreClient:
+        client = make_client(base)
+        client._ws = object()  # type: ignore[assignment]
+        client._proc = SimpleNamespace(poll=lambda: None, terminate=lambda: None,
+                                       wait=lambda timeout=None: None)
+        return client
+
+    def test_success_returns_value(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            client = self._live_client(Path(tmp))
+            with mock.patch.object(
+                timbre_cdp, "_evaluate",
+                return_value={"ok": True, "value": {"deployed": False}},
+            ) as evaluate:
+                value = client.invoke("runtime_standing")
+            self.assertEqual(value, {"deployed": False})
+            self.assertIn("runtime_standing", evaluate.call_args.args[1])
+            # _evaluate compares against wall-clock time.time(), not monotonic.
+            self.assertGreater(evaluate.call_args.args[2], time.time() - 5)
+
+    def test_error_envelope_raises_command_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            client = self._live_client(Path(tmp))
+            raw = json.dumps({"id": "e1", "kind": "NotFound",
+                              "message": "no newer Timbre to install",
+                              "retry_in_ms": None})
+            with mock.patch.object(
+                timbre_cdp, "_evaluate",
+                return_value={"ok": False, "error": raw},
+            ):
+                with self.assertRaises(TimbreCommandError) as ctx:
+                    client.invoke("install_update")
+            self.assertEqual(ctx.exception.kind, "NotFound")
+            self.assertIn("no newer Timbre", ctx.exception.message)
+
+    def test_timeout_cleans_up_and_raises_unavailable(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            client = self._live_client(Path(tmp))
+            terminated = []
+            client._proc = SimpleNamespace(
+                poll=lambda: None, terminate=lambda: terminated.append(True),
+                wait=lambda timeout=None: None,
+            )
+            with mock.patch.object(timbre_cdp, "_evaluate", return_value=None):
+                with self.assertRaises(TimbreUnavailable):
+                    client.invoke("runtime_standing")
+            self.assertTrue(terminated)
+            self.assertIsNone(client._ws)
+            self.assertIsNone(client._proc)
+
+
+class EnsureTests(unittest.TestCase):
+    def test_ensure_starts_hidden_with_cdp_port_and_seeds_baseline(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            client = make_client(base)
+            proc = SimpleNamespace(pid=4321, poll=lambda: None,
+                                   terminate=lambda: None,
+                                   wait=lambda timeout=None: None)
+            ws = mock.Mock()
+            with (
+                mock.patch.object(timbre_cdp, "free_port", return_value=5555),
+                mock.patch.object(
+                    timbre_cdp, "wait_for_page",
+                    return_value={"webSocketDebuggerUrl": "ws://127.0.0.1:5555/x"},
+                ) as wait_page,
+                mock.patch.object(timbre_cdp, "_WebSocket", return_value=ws) as ws_cls,
+                mock.patch("wuwa_dx12_launcher.core.timbre_client.subprocess.Popen",
+                           return_value=proc) as popen,
+                mock.patch.object(client, "_hide_windows") as hide,
+                mock.patch("wuwa_dx12_launcher.core.timbre_client.time.sleep"),
+            ):
+                client.ensure()
+            self.assertTrue(client.is_running)
+            hide.assert_called_once_with(4321)
+            ws_cls.assert_called_once()
+            self.assertGreater(wait_page.call_args.args[1], time.time() - 5)
+            args, kwargs = popen.call_args
+            self.assertEqual(args[0], [str(client.timbre_exe)])
+            env = kwargs["env"]
+            self.assertIn("--remote-debugging-port=5555",
+                          env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"])
+            self.assertEqual(env["APPDATA"], str(base / "roaming"))
+            self.assertEqual(env["LOCALAPPDATA"], str(base / "local"))
+            # Baseline seeded into isolated APPDATA.
+            self.assertTrue((base / "roaming/Overtone/payload/overtone-dxgi.dll").is_file())
+            self.assertTrue((base / "roaming/com.timbre.app/releases/kept.toml").is_file())
+            cfg = json.loads(
+                (base / "roaming/com.timbre.app/config.json").read_text(encoding="utf-8")
+            )
+            self.assertIs(cfg["auto_update"], False)
+            self.assertIn("wuwa", cfg["games"])
+
+
+class SeedBaselineTests(unittest.TestCase):
+    def test_newer_native_kept_is_not_downgraded(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            client = make_client(base)
+            dest_payload = base / "roaming/Overtone/payload"
+            dest_payload.mkdir(parents=True)
+            native_file = dest_payload / "overtone-dxgi.dll"
+            native_file.write_bytes(b"native-newer")
+            dest_kept = base / "roaming/com.timbre.app/releases/kept.toml"
+            dest_kept.parent.mkdir(parents=True)
+            dest_kept.write_text("sequence = 70\n", encoding="utf-8")
+            report = client.seed_baseline()
+            self.assertEqual(report["kept"], "newer-native")
+            self.assertEqual(native_file.read_bytes(), b"native-newer")
+            self.assertIn("sequence = 70", dest_kept.read_text(encoding="utf-8"))
+
+    def test_missing_payload_is_seeded(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            client = make_client(base)
+            report = client.seed_baseline()
+            self.assertEqual(len(report["payload_copied"]), 5)
+            self.assertTrue((base / "roaming/Overtone/payload.ini").is_file())
+            self.assertEqual(report["kept"], "copied")
+
+    def test_ensure_config_preserves_existing_keys(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            client = make_client(base)
+            path = base / "roaming/com.timbre.app/config.json"
+            path.parent.mkdir(parents=True)
+            path.write_text(
+                json.dumps({"active_game": "wuwa", "auto_update": True,
+                            "blur_adult": True}),
+                encoding="utf-8",
+            )
+            client.ensure_config()
+            data = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(data["active_game"], "wuwa")
+            self.assertIs(data["auto_update"], False)
+            self.assertIs(data["blur_adult"], True)
+            self.assertIn("wuwa", data["games"])
+
+
+class ServiceTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.client = mock.Mock()
+        self.service = TimbreService(self.client)
+
+    def test_set_tier_validates_and_forwards(self) -> None:
+        self.service.set_tier("HD")
+        self.client.invoke.assert_called_once_with("keep_play_tier", {"tier": "hd"})
+        with self.assertRaises(ValueError):
+            self.service.set_tier("4k")
+
+    def test_play_and_describe_forward(self) -> None:
+        self.client.invoke.return_value = []
+        self.assertEqual(self.service.deploy(), [])
+        self.client.invoke.assert_called_with("deploy_runtime", timeout=120.0)
+        self.service.play()
+        self.client.invoke.assert_called_with("play_game", timeout=180.0)
+        self.client.invoke.return_value = {"written": 1}
+        self.assertEqual(self.service.describe_library(), {"written": 1})
+
+    def test_set_mod_states_sends_ids_and_enabled(self) -> None:
+        self.client.invoke.return_value = {}
+        self.service.set_mod_states([1, 2], True)
+        self.client.invoke.assert_called_once_with(
+            "set_mod_states", {"ids": [1, 2], "enabled": True}, timeout=120.0
+        )
+
+    def test_check_updates_and_helpers(self) -> None:
+        self.client.invoke.return_value = {"update": {"version": "26.1224.0"}}
+        check = self.service.check_updates()
+        self.client.invoke.assert_called_with(
+            "look_at_releases", {"asked": False}, timeout=90.0
+        )
+        self.assertEqual(
+            TimbreService.available_update(check), {"version": "26.1224.0"}
+        )
+        self.assertIsNone(TimbreService.available_update({"update": None}))
+        lines = TimbreService.deploy_lines(
+            [{"label": "placed dxgi", "did": "Wrote"}, {"label": "held", "did": "Held"}]
+        )
+        self.assertEqual(lines, ["placed dxgi (Wrote)", "held (Held)"])
+
+    def test_self_test_reports_errors_without_raising(self) -> None:
+        def fake_invoke(command, args=None, timeout=None):
+            if command == "runtime_standing":
+                return {"deployed": True}
+            raise TimbreCommandError(command, "Failed", "boom")
+
+        self.client.invoke.side_effect = fake_invoke
+        report = self.service.self_test()
+        self.assertTrue(report["runtime_standing"]["ok"])
+        self.assertFalse(report["runtime_launcher"]["ok"])
+        self.assertIn("boom", report["runtime_launcher"]["error"])
+
+
+if __name__ == "__main__":
+    unittest.main()
