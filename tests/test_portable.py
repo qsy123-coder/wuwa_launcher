@@ -12,7 +12,7 @@ from wuwa_dx12_launcher.core import bootstrap as bootstrap_module
 from wuwa_dx12_launcher.core.bootstrap import BootstrapService
 from wuwa_dx12_launcher.core.config import AppConfig
 from wuwa_dx12_launcher.core.errors import AppError, ErrorCode
-from wuwa_dx12_launcher.core.mods import count_mods
+from wuwa_dx12_launcher.core.mods import count_mods, count_mod_roots
 from wuwa_dx12_launcher.core.paths import (
     expected_xxmi_exe,
     is_xxmi_ready,
@@ -188,6 +188,23 @@ class ModsTests(unittest.TestCase):
             (root / "B" / "Sub" / "mod.ini").write_text("", encoding="utf-8")
             summary = count_mods(root)
             self.assertEqual(summary.count, 3)
+
+    def test_count_mod_roots_matches_mod_list(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "A").mkdir()
+            (root / "A" / "mod.ini").write_text("", encoding="utf-8")
+            (root / "B").mkdir()
+            (root / "B" / "part.ini").write_text("", encoding="utf-8")
+            (root / "B" / "Sub").mkdir()
+            (root / "B" / "Sub" / "mod.ini").write_text("", encoding="utf-8")
+            native = root / "C"
+            native.mkdir()
+            (native / ".JASM_ModConfig.json").write_text("{}", encoding="utf-8")
+            (native / "model.glb").write_bytes(b"glTF")
+            roots = count_mod_roots(root)
+            self.assertEqual(roots.count, 3)
+            self.assertEqual(sorted(roots.names), ["A", "B", "C"])
 
 
 class PayloadTests(unittest.TestCase):

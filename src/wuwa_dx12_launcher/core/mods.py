@@ -40,3 +40,27 @@ def count_mods(mods_dir: Path | str) -> ModsSummary:
 
     names = [owners[key] for key in sorted(owners.keys(), key=str.lower)]
     return ModsSummary(path=root, count=len(names), names=names[:200])
+
+
+def count_mod_roots(mods_dir: Path | str) -> ModsSummary:
+    """Count real Mod roots (matching what Overtone/Timbre list).
+
+    ``count_mods`` counts every folder holding any ``*.ini``; a single Mod
+    with sub-folders (``Sword/mod.ini``, ``ButtonUI/*.ini``) is counted more
+    than once, while a native GLB Mod without any ini is not counted at all.
+    ``iter_mod_roots`` stops at each Mod root (JASM config / description /
+    top-level ini), which matches Timbre's ``mod_index`` count.
+    """
+    root = Path(mods_dir)
+    if not root.is_dir():
+        return ModsSummary(path=root, count=0, names=[])
+    try:
+        from .overtone_mods import iter_mod_roots
+
+        found = iter_mod_roots(root)
+    except Exception:
+        found = []
+    if found:
+        names = sorted((path.name for path in found), key=str.lower)
+        return ModsSummary(path=root, count=len(names), names=names[:200])
+    return count_mods(root)

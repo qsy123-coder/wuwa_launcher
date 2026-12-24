@@ -11,7 +11,7 @@ import customtkinter as ctk
 from .. import APP_NAME, __version__
 from ..core.diagnostics import get_logger, log_error
 from ..core.errors import AppError, ErrorCode
-from ..core.mods import count_mods
+from ..core.mods import count_mod_roots
 from ..core.paths import detect_tiers, normalize_game_path
 from ..core.process_guard import ProcessGuard
 from .settings_window import SettingsWindow
@@ -38,7 +38,7 @@ MODE_OPTIONS = (
     (
         "dx12",
         "DX12 WWMI 版本",
-        "原生 DX12 · WWMI 模组加载 · RenoDX DLSS5 · 不含 Overtone",
+        "原生 DX12 · WWMI 模组加载 · 不含 Overtone",
     ),
 )
 
@@ -560,7 +560,7 @@ class SimpleWindow(ctk.CTk):
             text_color=("gray20", "gray80") if config.game_root else "#f87171",
         )
         wwmi = Path(config.wwmi_dir) if config.wwmi_dir else None
-        mods = count_mods(wwmi / "Mods") if wwmi else None
+        mods = count_mod_roots(wwmi / "Mods") if wwmi else None
         if mods and mods.count:
             self.mods_value.configure(
                 text=f"已检测到 {mods.count} 个", text_color="#4ade80"

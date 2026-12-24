@@ -41,7 +41,7 @@ MODE_OPTIONS = (
     (
         "dx12",
         "DX12 WWMI 版本",
-        "原生 DX12 · WWMI 模组加载 · RenoDX DLSS5 · 不含 Overtone",
+        "原生 DX12 · WWMI 模组加载 · 不含 Overtone",
     ),
 )
 MODE_VALUES = list(MODE_LABELS.values())

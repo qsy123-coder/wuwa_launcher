@@ -36,6 +36,11 @@ Python 复刻 Timbre 的部署、启动、档位、Mod 导入/开关/库管理�
 - 旧版 Python 实现保留在 `overtone_native_backend=false` 回退开关后面（过渡用，
   后续版本清理）。
 
+- 修复首页「Mod 已检测到 N 个」数量偏大：改为按真实 Mod 根目录统计
+  （`count_mod_roots`，与原生 `mod_index` 一致；不再把同一 Mod 的子目录 ini 重复
+  计数，也不再漏掉没有 ini 的原生 GLB Mod）。
+- 第三个启动方式（DX12 WWMI）的说明去掉「RenoDX DLSS5」文案，该模式不含 DLSS5。
+
 ## 三、更新策略：自动检查 + 手动更新按钮
 
 - 内置 Timbre 不再锁更新源：保留官方 `tonewright/overtone-releases`，启动器启动后
