@@ -127,11 +127,13 @@ wuwa_launcher/
 │   │   ├── drop_target.py / mod_installer.py
 │   │   ├── backup.py / rollback.py / diag_bundle.py / startup_log.py / ...
 │   ├── gui/
-│   │   ├── simple_window.py  # 简洁界面（默认）
-│   │   ├── main_window.py    # 高级界面
-│   │   ├── mods_window.py    # Mod 管理窗口（原生命令驱动）
-│   │   ├── settings_window.py / backup_window.py / key_menu.py / widgets.py
-├── tests/                    # 单元测试（当前 439 个，py -3.12 run_tests.py）
+│   │   ├── app_window.py     # 单窗口 SPA 壳子（侧栏 + 页面栈）
+│   │   ├── theme.py          # 设计 token（颜色/字体/间距）
+│   │   ├── launch_page.py    # 启动页（模式、画质、状态、启动）
+│   │   ├── mods_window.py    # Mod 管理页（原生命令驱动；兼容别名 ModsWindow）
+│   │   ├── settings_page.py / backup_page.py / key_menu.py / widgets.py
+│   │   ├── simple_window.py / main_window.py  # 旧入口兼容别名
+├── tests/                    # 单元测试（当前 449 个，py -3.12 run_tests.py）
 ├── tools/                    # build_payload.py、timbre_probe.py、e2e_dual_mode.py 等
 ├── docs/                     # 计划/PRD/契约/发布说明
 ├── assets/                   # DLSS5 运行时等大文件（部分被 .gitignore 排除）
@@ -153,7 +155,7 @@ py -3.12 run.py --status
 py -3.12 run.py --switch overtone --no-launch
 py -3.12 run.py --diagnose
 
-# 单元测试（当前 439 个）
+# 单元测试（当前 449 个）
 py -3.12 run_tests.py
 
 # 发布打包（同一天重打包用 -Stamp 区分，别覆盖已发出的 zip）

@@ -923,16 +923,10 @@ class Application:
 
     def run_gui(self) -> None:
         startup_log.mark_phase("gui-select")
-        if self.portable is not None and not self.config.advanced_ui:
-            startup_log.log("app: 使用简易界面")
-            from .gui.simple_window import SimpleWindow
+        from .gui.app_window import AppWindow
 
-            window = SimpleWindow(self)
-        else:
-            startup_log.log("app: 使用高级界面")
-            from .gui.main_window import MainWindow
-
-            window = MainWindow(self)
+        startup_log.log("app: 使用单页界面")
+        window = AppWindow(self)
         install_tk_hooks(window)
         self.gui_window = window
         startup_log.mark_phase("gui-created", window=type(window).__name__)

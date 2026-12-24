@@ -1,10 +1,9 @@
-"""Mod switch window: folder prefix and Overtone profile in one place."""
+"""Mod management page: folder prefix and Overtone profile in one place."""
 
 from __future__ import annotations
 
 import threading
 from pathlib import Path
-from tkinter import messagebox
 from typing import TYPE_CHECKING, Callable
 
 import customtkinter as ctk
@@ -12,13 +11,15 @@ import customtkinter as ctk
 from ..core.diagnostics import get_logger, log_error
 from ..core.errors import AppError
 from ..core.overtone_mods import OvertoneModLibrary
-from .widgets import show_error
+from . import theme as T
+from .widgets import ask_confirm, show_error
 
 if TYPE_CHECKING:
     from ..app import Application
+    from .app_window import AppWindow
 
 
-class ModsWindow(ctk.CTkToplevel):
+class ModsPage(ctk.CTkFrame):
     """One switch per mod.  The folder prefix is authoritative.
 
     Toggling renames the folder (so 3DMigoto / JASM / XXMI see the state) and
@@ -27,13 +28,17 @@ class ModsWindow(ctk.CTkToplevel):
     itself renames folders.
     """
 
-    def __init__(self, master, app: "Application") -> None:
-        super().__init__(master)
-        self.app = app
+    title = "Mod 管理"
+
+    def __init__(self, master, window: "AppWindow") -> None:
+        super().__init__(master, fg_color="transparent")
+        self.window = window
+        self.app: "Application" = window.app
         self._log = get_logger()
         self._library: OvertoneModLibrary | None = None
         self._mods: list[dict[str, object]] = []
         self._busy = False
+        self._loaded = False
         self._native_mode = bool(
             getattr(self.app.config, "overtone_native_backend", True)
             and hasattr(
@@ -45,65 +50,68 @@ class ModsWindow(ctk.CTkToplevel):
         self._native_data: dict[str, object] | None = None
         self._native_root = ""
 
-        self.title("Mod 开关 · Overtone / WWMI")
-        self.geometry("780x640")
-        self.minsize(660, 480)
         self.grid_columnconfigure(0, weight=1)
         self.grid_rowconfigure(3, weight=1)
         self._build()
-        self.after(100, self.refresh)
-        self._setup_drop()
-        self.after(40, self._bring_to_front)
+
+    def on_show(self) -> None:
+        if not self._busy:
+            self.refresh()
 
     # ------------------------------------------------------------------ ui
     def _build(self) -> None:
-        header = ctk.CTkFrame(self, fg_color="transparent")
-        header.grid(row=0, column=0, padx=20, pady=(16, 4), sticky="ew")
-        header.grid_columnconfigure(0, weight=1)
         ctk.CTkLabel(
-            header,
-            text="Mod 开关",
-            font=ctk.CTkFont(size=22, weight="bold"),
-            anchor="w",
-        ).grid(row=0, column=0, sticky="w")
-        ctk.CTkLabel(
-            header,
+            self,
             text=(
                 "Mod 列表、启用/停用、导入全部走 Timbre 原生后端（set_mod_states / describe_library / rescan）。"
                 if self._native_mode
                 else "开关会同时改文件夹的 DISABLED_ 前缀和 Overtone 的 overtone.profile.toml。"
             ),
-            font=ctk.CTkFont(size=12),
-            text_color=("gray40", "gray65"),
+            font=T.Fonts.small,
+            text_color=T.TEXT_MUTED,
             anchor="w",
-        ).grid(row=1, column=0, sticky="w", pady=(2, 0))
+        ).grid(row=0, column=0, sticky="ew", pady=(0, 10))
 
-        info = ctk.CTkFrame(self, corner_radius=10, fg_color=("gray92", "gray17"))
-        info.grid(row=1, column=0, padx=20, pady=(8, 4), sticky="ew")
+        info = ctk.CTkFrame(
+            self,
+            corner_radius=T.RADIUS_CARD,
+            fg_color=T.SURFACE,
+            border_width=1,
+            border_color=T.BORDER,
+        )
+        info.grid(row=1, column=0, sticky="ew", pady=(0, 8))
         info.grid_columnconfigure(1, weight=1)
         ctk.CTkLabel(
-            info, text="库目录", width=56, anchor="w", text_color=("gray40", "gray60")
-        ).grid(row=0, column=0, padx=(14, 6), pady=(9, 2), sticky="w")
+            info, text="库目录", width=56, anchor="w",
+            font=T.Fonts.body, text_color=T.TEXT_MUTED,
+        ).grid(row=0, column=0, padx=(14, 6), pady=(10, 2), sticky="w")
         self.library_label = ctk.CTkLabel(
-            info, text="-", anchor="w", font=ctk.CTkFont(size=11)
+            info, text="-", anchor="w", font=T.Fonts.small, text_color=T.TEXT
         )
-        self.library_label.grid(row=0, column=1, padx=(0, 14), pady=(9, 2), sticky="ew")
+        self.library_label.grid(row=0, column=1, padx=(0, 14), pady=(10, 2), sticky="ew")
         ctk.CTkLabel(
-            info, text="Profile", width=56, anchor="w", text_color=("gray40", "gray60")
-        ).grid(row=1, column=0, padx=(14, 6), pady=(2, 9), sticky="w")
+            info, text="Profile", width=56, anchor="w",
+            font=T.Fonts.body, text_color=T.TEXT_MUTED,
+        ).grid(row=1, column=0, padx=(14, 6), pady=(2, 10), sticky="w")
         self.profile_label = ctk.CTkLabel(
-            info, text="-", anchor="w", font=ctk.CTkFont(size=11)
+            info, text="-", anchor="w", font=T.Fonts.small, text_color=T.TEXT
         )
-        self.profile_label.grid(row=1, column=1, padx=(0, 14), pady=(2, 9), sticky="ew")
+        self.profile_label.grid(row=1, column=1, padx=(0, 14), pady=(2, 10), sticky="ew")
         self.search_var = ctk.StringVar()
         self.search_entry = ctk.CTkEntry(
             info,
             textvariable=self.search_var,
             placeholder_text="搜索 Mod / 角色 / 作者 ...",
-            height=30,
+            placeholder_text_color=T.TEXT_MUTED,
+            height=34,
+            corner_radius=T.RADIUS_CONTROL,
+            fg_color=T.SURFACE_2,
+            border_color=T.BORDER,
+            text_color=T.TEXT,
+            font=T.Fonts.body,
         )
         self.search_entry.grid(
-            row=2, column=0, columnspan=2, padx=14, pady=(2, 10), sticky="ew"
+            row=2, column=0, columnspan=2, padx=14, pady=(2, 12), sticky="ew"
         )
         self.search_var.trace_add("write", lambda *_: self._render_native_list())
         if not self._native_mode:
@@ -114,31 +122,35 @@ class ModsWindow(ctk.CTkToplevel):
             text="正在读取 Mod 列表 ...",
             anchor="w",
             justify="left",
-            wraplength=720,
-            font=ctk.CTkFont(size=12),
-            text_color=("gray35", "gray70"),
+            wraplength=760,
+            font=T.Fonts.small,
+            text_color=T.TEXT_MUTED,
         )
-        self.banner.grid(row=2, column=0, padx=22, pady=(4, 4), sticky="ew")
+        self.banner.grid(row=2, column=0, sticky="ew", pady=(4, 6))
 
         self.list_frame = ctk.CTkScrollableFrame(
-            self, fg_color=("gray94", "gray13"), corner_radius=10
+            self,
+            fg_color=T.SURFACE,
+            corner_radius=T.RADIUS_CARD,
+            border_width=1,
+            border_color=T.BORDER,
         )
-        self.list_frame.grid(row=3, column=0, padx=18, pady=(2, 6), sticky="nsew")
+        self.list_frame.grid(row=3, column=0, sticky="nsew", pady=(0, 8))
         self.list_frame.grid_columnconfigure(0, weight=1)
         self.empty_label = ctk.CTkLabel(
-            self.list_frame, text="", text_color=("gray40", "gray60")
+            self.list_frame, text="", text_color=T.TEXT_MUTED
         )
         self.empty_label.grid(row=0, column=0, pady=24)
 
         actions = ctk.CTkFrame(self, fg_color="transparent")
-        actions.grid(row=4, column=0, padx=16, pady=(2, 4), sticky="ew")
+        actions.grid(row=4, column=0, sticky="ew", pady=(0, 4))
         for index in range(6):
             actions.grid_columnconfigure(index, weight=1)
         self.buttons: list[ctk.CTkButton] = []
         specs = [
             ("刷新", self.refresh),
             ("Timbre 导入", self.on_import),
-            ("从文件夹同步（JASM）", self.on_sync),
+            ("文件夹同步", self.on_sync),
             ("全部启用", lambda: self.on_apply_all(True)),
             ("全部停用", lambda: self.on_apply_all(False)),
             ("打开库目录", self.on_open_library),
@@ -147,14 +159,11 @@ class ModsWindow(ctk.CTkToplevel):
             button = ctk.CTkButton(
                 actions,
                 text=text,
-                height=32,
-                fg_color="transparent",
-                border_width=1,
-                text_color=("gray20", "gray80"),
-                hover_color=("gray85", "gray28"),
+                height=34,
                 command=command,
+                **T.secondary_button_kwargs(),
             )
-            button.grid(row=0, column=index, padx=3, sticky="ew")
+            button.grid(row=0, column=index, padx=(0 if index == 0 else 4, 0), sticky="ew")
             self.buttons.append(button)
         self.import_button = self.buttons[1]
 
@@ -168,8 +177,14 @@ class ModsWindow(ctk.CTkToplevel):
             onvalue=True,
             offvalue=False,
             command=self._on_sync_before_launch,
+            font=T.Fonts.small,
+            text_color=T.TEXT,
+            fg_color=T.ACCENT,
+            hover_color=T.ACCENT_HOVER,
+            border_color=T.BORDER,
+            checkmark_color=T.ACCENT_TEXT,
         )
-        self.sync_checkbox.grid(row=5, column=0, padx=22, pady=(2, 2), sticky="w")
+        self.sync_checkbox.grid(row=5, column=0, sticky="w", pady=(4, 2))
 
         self.help_label = ctk.CTkLabel(
             self,
@@ -187,42 +202,16 @@ class ModsWindow(ctk.CTkToplevel):
             ),
             anchor="w",
             justify="left",
-            wraplength=730,
-            font=ctk.CTkFont(size=11),
-            text_color=("gray45", "gray60"),
+            wraplength=760,
+            font=T.Fonts.small,
+            text_color=T.TEXT_MUTED,
         )
-        self.help_label.grid(row=6, column=0, padx=22, pady=(0, 12), sticky="ew")
+        self.help_label.grid(row=6, column=0, sticky="ew", pady=(2, 0))
         if self._native_mode:
             self.sync_checkbox.grid_remove()
 
-    def _bring_to_front(self) -> None:
-        if not self._alive():
-            return
-        try:
-            self.deiconify()
-            self.lift()
-            self.attributes("-topmost", True)
-            self.focus_force()
-        except Exception:
-            pass
-        self.after(250, self._release_topmost)
-
-    def _release_topmost(self) -> None:
-        try:
-            self.attributes("-topmost", False)
-        except Exception:
-            pass
-
     # ------------------------------------------------------------------ drop
-    def _setup_drop(self) -> None:
-        try:
-            from ..core.drop_target import enable_drop
-
-            enable_drop(self, self._on_drop_paths)
-        except Exception as exc:
-            self._log.warning("启用拖放安装失败: %s", exc)
-
-    def _on_drop_paths(self, paths: list[str]) -> None:
+    def on_drop_paths(self, paths: list[str]) -> None:
         if not paths:
             return
         if self._busy:
@@ -240,6 +229,8 @@ class ModsWindow(ctk.CTkToplevel):
             self._action_failed,
         )
 
+    _on_drop_paths = on_drop_paths
+
     def _post_banner(self, text: str) -> None:
         if not self._alive():
             return
@@ -252,7 +243,7 @@ class ModsWindow(ctk.CTkToplevel):
         self.banner.configure(
             text=text
             + ("\n" + "\n".join(str(item) for item in errors[:3]) if errors else ""),
-            text_color="#f87171" if errors else "#4ade80",
+            text_color=T.DANGER if errors else T.SUCCESS,
         )
         self.refresh()
 
@@ -270,7 +261,7 @@ class ModsWindow(ctk.CTkToplevel):
         threading.Thread(target=worker, daemon=True).start()
 
     def _alive(self) -> bool:
-        """True while the Toplevel still exists (closing destroys it)."""
+        """True while the page widget still exists."""
         try:
             return bool(self.winfo_exists())
         except Exception:
@@ -305,7 +296,7 @@ class ModsWindow(ctk.CTkToplevel):
                 return
         if message is not None:
             try:
-                self.banner.configure(text=message, text_color=("gray35", "gray70"))
+                self.banner.configure(text=message, text_color=T.TEXT_MUTED)
             except Exception:
                 pass
 
@@ -390,7 +381,8 @@ class ModsWindow(ctk.CTkToplevel):
         )
         if isinstance(scan, dict) and scan.get("found") is not None:
             summary += f" · 本次扫描 {scan.get('found')} 个"
-        self.banner.configure(text=summary, text_color=("gray35", "gray70"))
+        self.banner.configure(text=summary, text_color=T.TEXT_MUTED)
+        self._loaded = True
         self._render_native_list()
 
     def _render_native_list(self) -> None:
@@ -424,7 +416,8 @@ class ModsWindow(ctk.CTkToplevel):
                     if not self._native_mods
                     else "没有匹配搜索条件的 Mod。"
                 ),
-                text_color=("gray40", "gray60"),
+                text_color=T.TEXT_MUTED,
+                font=T.Fonts.body,
             ).grid(row=0, column=0, pady=24)
             return
         for index, mod in enumerate(mods):
@@ -432,7 +425,7 @@ class ModsWindow(ctk.CTkToplevel):
 
     def _add_native_row(self, index: int, mod: dict[str, object]) -> None:
         row = ctk.CTkFrame(
-            self.list_frame, corner_radius=8, fg_color=("gray90", "gray20")
+            self.list_frame, corner_radius=T.RADIUS_CONTROL, fg_color=T.SURFACE_2
         )
         row.grid(row=index, column=0, sticky="ew", padx=6, pady=3)
         row.grid_columnconfigure(1, weight=1)
@@ -446,22 +439,26 @@ class ModsWindow(ctk.CTkToplevel):
             command=lambda mod=mod, variable=variable: self._native_toggle(
                 mod, variable
             ),
+            progress_color=T.ACCENT,
+            button_color=T.SURFACE,
+            button_hover_color=T.BORDER,
         )
-        switch.grid(row=0, column=0, rowspan=2, padx=(12, 8), pady=8)
+        switch.grid(row=0, column=0, rowspan=2, padx=(12, 8), pady=10)
 
         ctk.CTkLabel(
             row,
             text=str(mod.get("name") or mod.get("folder_name")),
             anchor="w",
-            font=ctk.CTkFont(size=13, weight="bold"),
+            font=T.Fonts.body,
+            text_color=T.TEXT,
         ).grid(row=0, column=1, sticky="ew", pady=(8, 0))
         enabled = bool(mod.get("enabled"))
         ctk.CTkLabel(
             row,
             text="已启用" if enabled else "未启用",
             anchor="e",
-            font=ctk.CTkFont(size=11),
-            text_color="#4ade80" if enabled else ("gray45", "gray60"),
+            font=T.Fonts.small,
+            text_color=T.SUCCESS if enabled else T.TEXT_MUTED,
         ).grid(row=0, column=2, padx=(8, 12), pady=(8, 0), sticky="e")
 
         detail_parts = []
@@ -475,8 +472,8 @@ class ModsWindow(ctk.CTkToplevel):
             row,
             text="  ·  ".join(detail_parts),
             anchor="w",
-            font=ctk.CTkFont(size=10),
-            text_color=("gray45", "gray60"),
+            font=T.Fonts.small,
+            text_color=T.TEXT_MUTED,
         ).grid(row=1, column=1, columnspan=2, sticky="ew", pady=(0, 8), padx=(0, 12))
 
     def _native_toggle(self, mod: dict[str, object], variable) -> None:
@@ -503,7 +500,7 @@ class ModsWindow(ctk.CTkToplevel):
             steps = ((result.get("plan") or {}).get("steps")) or []
         self.banner.configure(
             text=f"已更新 {len(steps)} 个 Mod（Timbre 原生）",
-            text_color="#4ade80",
+            text_color=T.SUCCESS,
         )
         self.refresh()
 
@@ -526,7 +523,7 @@ class ModsWindow(ctk.CTkToplevel):
             )
         else:
             text = "Timbre 重扫完成"
-        self.banner.configure(text=text, text_color="#4ade80")
+        self.banner.configure(text=text, text_color=T.SUCCESS)
         self.refresh()
 
     def _native_import(self) -> None:
@@ -552,7 +549,7 @@ class ModsWindow(ctk.CTkToplevel):
         if refused:
             text += f"，拒绝 {len(refused)} 个"
         self.banner.configure(
-            text=text, text_color="#fbbf24" if refused else "#4ade80"
+            text=text, text_color=T.WARNING if refused else T.SUCCESS
         )
         self.refresh()
 
@@ -568,10 +565,11 @@ class ModsWindow(ctk.CTkToplevel):
         if not pending:
             self.banner.configure(text=f"所有 Mod 都已经是{verb}状态。")
             return
-        if not messagebox.askyesno(
+        if not ask_confirm(
+            self,
             f"全部{verb}",
             f"将{verb} {len(pending)} 个 Mod（Timbre 原生 set_mod_states）。\n\n继续吗？",
-            parent=self,
+            confirm_text=f"全部{verb}",
         ):
             return
         ids = [int(mod["id"]) for mod in pending]
@@ -601,12 +599,13 @@ class ModsWindow(ctk.CTkToplevel):
                     "overtone.profile.toml。"
                 ),
                 justify="left",
-                text_color="#fbbf24",
+                text_color=T.WARNING,
+                font=T.Fonts.body,
             )
             self.empty_label.grid(row=0, column=0, pady=24, padx=12)
             self.banner.configure(
                 text="未找到 Overtone 库：先启动一次 Overtone 模式。",
-                text_color="#fbbf24",
+                text_color=T.WARNING,
             )
             for button in self.buttons:
                 button.configure(state="normal")
@@ -620,7 +619,7 @@ class ModsWindow(ctk.CTkToplevel):
             + ("" if status.get("profile_exists") else "（不存在）")
         )
         if status.get("error"):
-            self.banner.configure(text=str(status["error"]), text_color="#f87171")
+            self.banner.configure(text=str(status["error"]), text_color=T.DANGER)
             return
         self._mods = list(status.get("mods") or [])
         undescribed = [mod for mod in self._mods if not mod.get("converted")]
@@ -635,19 +634,22 @@ class ModsWindow(ctk.CTkToplevel):
             ctk.CTkLabel(
                 self.list_frame,
                 text="库里还没有 Mod。把 Mod 放进 WWMI\\Mods 后点“刷新”。",
-                text_color=("gray40", "gray60"),
+                text_color=T.TEXT_MUTED,
+                font=T.Fonts.body,
             ).grid(row=0, column=0, pady=24)
-            self.banner.configure(text=status_text(status), text_color=("gray35", "gray70"))
+            self.banner.configure(text=status_text(status), text_color=T.TEXT_MUTED)
+            self._loaded = True
             return
         for index, mod in enumerate(self._mods):
             self._add_row(index, mod)
         self.banner.configure(
-            text=status_text(status), text_color=("gray35", "gray70")
+            text=status_text(status), text_color=T.TEXT_MUTED
         )
+        self._loaded = True
 
     def _add_row(self, index: int, mod: dict[str, object]) -> None:
         row = ctk.CTkFrame(
-            self.list_frame, corner_radius=8, fg_color=("gray90", "gray20")
+            self.list_frame, corner_radius=T.RADIUS_CONTROL, fg_color=T.SURFACE_2
         )
         row.grid(row=index, column=0, sticky="ew", padx=6, pady=3)
         row.grid_columnconfigure(1, weight=1)
@@ -661,14 +663,18 @@ class ModsWindow(ctk.CTkToplevel):
             command=lambda mod=mod, variable=variable: self._on_switch(
                 mod, variable
             ),
+            progress_color=T.ACCENT,
+            button_color=T.SURFACE,
+            button_hover_color=T.BORDER,
         )
-        switch.grid(row=0, column=0, rowspan=2, padx=(12, 8), pady=8)
+        switch.grid(row=0, column=0, rowspan=2, padx=(12, 8), pady=10)
 
         ctk.CTkLabel(
             row,
             text=str(mod.get("name") or mod.get("folder")),
             anchor="w",
-            font=ctk.CTkFont(size=13, weight="bold"),
+            font=T.Fonts.body,
+            text_color=T.TEXT,
         ).grid(row=0, column=1, sticky="ew", pady=(8, 0))
 
         state_text, state_color = mod_state(mod)
@@ -676,7 +682,7 @@ class ModsWindow(ctk.CTkToplevel):
             row,
             text=state_text,
             anchor="e",
-            font=ctk.CTkFont(size=11),
+            font=T.Fonts.small,
             text_color=state_color,
         ).grid(row=0, column=2, padx=(8, 12), pady=(8, 0), sticky="e")
 
@@ -687,8 +693,8 @@ class ModsWindow(ctk.CTkToplevel):
             row,
             text=detail,
             anchor="w",
-            font=ctk.CTkFont(size=10),
-            text_color=("gray45", "gray60"),
+            font=T.Fonts.small,
+            text_color=T.TEXT_MUTED,
         ).grid(row=1, column=1, columnspan=2, sticky="ew", pady=(0, 8), padx=(0, 12))
 
     # ------------------------------------------------------------------ actions
@@ -710,7 +716,7 @@ class ModsWindow(ctk.CTkToplevel):
 
     def _toggle_done(self, report) -> None:
         self._set_busy(False)
-        self.banner.configure(text=report.summary(), text_color="#4ade80")
+        self.banner.configure(text=report.summary(), text_color=T.SUCCESS)
         self.refresh()
 
     def on_sync(self) -> None:
@@ -728,7 +734,7 @@ class ModsWindow(ctk.CTkToplevel):
 
     def _sync_done(self, report) -> None:
         self._set_busy(False)
-        color = "#4ade80" if not report.errors else "#f87171"
+        color = T.SUCCESS if not report.errors else T.DANGER
         self.banner.configure(text=report.summary(), text_color=color)
         self.refresh()
 
@@ -745,10 +751,11 @@ class ModsWindow(ctk.CTkToplevel):
         if not pending:
             self.banner.configure(text=f"所有 Mod 都已经是{verb}状态。")
             return
-        if not messagebox.askyesno(
+        if not ask_confirm(
+            self,
             f"全部{verb}",
             f"将{verb} {len(pending)} 个 Mod（同时改文件夹前缀与 Overtone profile）。\n\n继续吗？",
-            parent=self,
+            confirm_text=f"全部{verb}",
         ):
             return
         relatives = {str(mod.get("relative") or "") for mod in pending}
@@ -770,7 +777,7 @@ class ModsWindow(ctk.CTkToplevel):
         failed = any(change.error for change in report.changes)
         self.banner.configure(
             text=report.summary(),
-            text_color="#f87171" if failed else "#4ade80",
+            text_color=T.DANGER if failed else T.SUCCESS,
         )
         self.refresh()
 
@@ -790,11 +797,12 @@ class ModsWindow(ctk.CTkToplevel):
         from ..core.overtone_import import run_intake, timbre_running
 
         running = timbre_running()
-        if running and not messagebox.askyesno(
+        if running and not ask_confirm(
+            self,
             "重启 Timbre 导入",
             "Timbre 正在运行，但它只在启动时做 intake。\n\n"
             "现在关闭并重启 Timbre，把新装的 Mod 导入 Overtone 库吗？",
-            parent=self,
+            confirm_text="重启并导入",
         ):
             return
         self._set_busy(True, "正在启动 Timbre 导入（可能需要 10–60 秒）...")
@@ -817,7 +825,7 @@ class ModsWindow(ctk.CTkToplevel):
             text += "。到 Overtone Home 点 Read the library again，或重进游戏。"
         self.banner.configure(
             text=text,
-            text_color="#f87171" if report.error else "#4ade80",
+            text_color=T.DANGER if report.error else T.SUCCESS,
         )
         self.refresh()
 
@@ -841,7 +849,7 @@ class ModsWindow(ctk.CTkToplevel):
         self._set_busy(False)
         self._log.error("Mod 操作失败: %s", exc)
         try:
-            self.banner.configure(text=str(exc), text_color="#f87171")
+            self.banner.configure(text=str(exc), text_color=T.DANGER)
         except Exception:
             return
         if isinstance(exc, AppError):
@@ -866,6 +874,10 @@ class ModsWindow(ctk.CTkToplevel):
             pass
 
 
+# Backwards-compatible name: the page used to be a Toplevel window.
+ModsWindow = ModsPage
+
+
 def mod_state(mod: dict[str, object]) -> tuple[str, object]:
     enabled = bool(mod.get("enabled"))
     converted = bool(mod.get("converted"))
@@ -874,19 +886,19 @@ def mod_state(mod: dict[str, object]) -> tuple[str, object]:
     if converted and readable is False:
         # an old format (43/63/66/82) or a newer than 97: the deployed host refuses it, so
         # it cannot be drawn even though a description file exists.
-        return ("描述格式不兼容（需 Timbre 重描述）", "#f87171")
+        return ("描述格式不兼容（需 Timbre 重描述）", T.DANGER)
     if not converted:
-        return ("未入库（需 Timbre 导入）", "#fbbf24")
+        return ("未入库（需 Timbre 导入）", T.WARNING)
     if enabled and in_profile:
-        return ("Overtone 已激活", "#4ade80")
+        return ("Overtone 已激活", T.SUCCESS)
     if enabled and not in_profile:
-        return ("待同步（点“从文件夹同步”）", "#fbbf24")
+        return ("待同步（点“从文件夹同步”）", T.WARNING)
     if not enabled and in_profile:
         # Selected in Overtone's Home while the folder stays DISABLED_.
         # That is a real selection (Overtone draws by the profile), not an
         # error; the launcher keeps it until the folder is renamed.
-        return ("Overtone 已启用（文件夹停用）", "#fbbf24")
-    return ("Overtone 未激活", ("gray45", "gray60"))
+        return ("Overtone 已启用（文件夹停用）", T.WARNING)
+    return ("Overtone 未激活", T.TEXT_MUTED)
 
 
 def status_text(status: dict[str, object]) -> str:
