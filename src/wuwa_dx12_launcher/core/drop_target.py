@@ -118,11 +118,38 @@ class DropTarget:
             self.enable()
 
     def enable(self) -> None:
-        if sys.platform != "win32" or self._old_proc:
+        if sys.platform != "win32":
             return
+        self._attach()
+        # Tk creates its real TkTopLevel wrapper only when the window is
+        # mapped; re-check shortly after the mainloop starts and move the
+        # hook to the final HWND if Tk recreated it.
+        for delay in (50, 250, 800):
+            try:
+                self.widget.after(delay, self._recheck)
+            except Exception:
+                break
+
+    def _recheck(self) -> None:
+        try:
+            hwnd = _toplevel_hwnd(self.widget)
+        except Exception:
+            return
+        if hwnd != self.hwnd or not self._old_proc:
+            self._attach()
+
+    def _attach(self) -> None:
         user32 = _user32()
         shell32 = _shell32()
-        self.hwnd = _toplevel_hwnd(self.widget)
+        try:
+            hwnd = _toplevel_hwnd(self.widget)
+        except Exception:
+            return
+        if hwnd == self.hwnd and self._old_proc:
+            return
+        if self._old_proc:
+            self.close()
+        self.hwnd = hwnd
         # Let the medium-integrity Explorer deliver drops to this elevated window.
         for message in (WM_DROPFILES, WM_COPYDATA, WM_COPYGLOBALDATA):
             try:
@@ -131,7 +158,10 @@ class DropTarget:
                 )
             except Exception:
                 pass
-        shell32.DragAcceptFiles(self.hwnd, True)
+        try:
+            shell32.DragAcceptFiles(self.hwnd, True)
+        except Exception:
+            pass
         self._new_proc = WNDPROC(self._window_proc)
         try:
             old = user32.SetWindowLongPtrW(
