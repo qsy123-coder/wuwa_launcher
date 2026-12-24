@@ -76,6 +76,13 @@ XXMI 检测与 DX11/DX12 资产准备。
 
 ### 第三种启动方式：DX12 Overtone（对照 Timbre）
 
+> 0.6.0 起 Overtone 模式默认是 **Timbre 26.1223.0 原生后端的壳子**：隐藏启动
+> `payload	imbre`，通过本机 WebView2 IPC 调 `deploy_runtime` / `play_game` /
+> `play_tiers` / `keep_play_tier` / `describe_library` / `rescan` / `set_mod_states` /
+> `look_at_releases` / `install_update` 等原生命令；Mod 管理也在本启动器内完成，
+> 上游更新自动检查、手动点「更新」按钮走 Timbre 自己的更新包，不接在线模组库。
+> 以下旧实现说明保留给 `overtone_native_backend=false` 回退路径。
+
 `--switch overtone` 复刻 Timbre 26.1223.0 的 `overtone-launch`：
 
 1. 把 payload 拷进 `Client\Binaries\Win64`，五个文件与 **Overtone 26.1223.0**
