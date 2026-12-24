@@ -133,7 +133,7 @@ wuwa_launcher/
 │   │   ├── mods_window.py    # Mod 管理页（原生命令驱动；兼容别名 ModsWindow）
 │   │   ├── settings_page.py / backup_page.py / key_menu.py / widgets.py
 │   │   ├── simple_window.py / main_window.py  # 旧入口兼容别名
-├── tests/                    # 单元测试（当前 449 个，py -3.12 run_tests.py）
+├── tests/                    # 单元测试（当前 451 个，py -3.12 run_tests.py）
 ├── tools/                    # build_payload.py、timbre_probe.py、e2e_dual_mode.py 等
 ├── docs/                     # 计划/PRD/契约/发布说明
 ├── assets/                   # DLSS5 运行时等大文件（部分被 .gitignore 排除）
@@ -155,7 +155,7 @@ py -3.12 run.py --status
 py -3.12 run.py --switch overtone --no-launch
 py -3.12 run.py --diagnose
 
-# 单元测试（当前 449 个）
+# 单元测试（当前 451 个）
 py -3.12 run_tests.py
 
 # 发布打包（同一天重打包用 -Stamp 区分，别覆盖已发出的 zip）

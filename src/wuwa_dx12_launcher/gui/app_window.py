@@ -1,4 +1,4 @@
-"""Single-window SPA shell: sidebar + topbar + page stack."""
+"""Single-window SPA shell: flat Swiss black/white sidebar + page stack."""
 
 from __future__ import annotations
 
@@ -9,18 +9,17 @@ import customtkinter as ctk
 
 from .. import APP_NAME, __version__
 from ..core.diagnostics import get_logger
-from ..core.errors import AppError
 from . import theme as T
-from .widgets import InlineBanner, show_error
+from .widgets import FlatButton, InlineBanner, show_error
 
 if TYPE_CHECKING:
     from ..app import Application
 
 NAV_ITEMS = (
-    ("launch", "启动"),
-    ("mods", "Mod 管理"),
-    ("settings", "设置"),
-    ("backup", "备份与回退"),
+    ("launch", "启动", "▶"),
+    ("mods", "Mod 管理", "▦"),
+    ("settings", "设置", "⚙"),
+    ("backup", "备份与回退", "▣"),
 )
 
 
@@ -28,76 +27,111 @@ class Sidebar(ctk.CTkFrame):
     def __init__(
         self,
         master,
-        items: tuple[tuple[str, str], ...],
+        items: tuple[tuple[str, str, str], ...],
         on_select: Callable[[str], None],
     ) -> None:
         super().__init__(
             master,
             width=T.SIDEBAR_W,
             corner_radius=0,
-            fg_color=T.SURFACE,
-            border_width=1,
-            border_color=T.BORDER,
+            fg_color=T.BLACK,
+            border_width=0,
         )
         self.grid_propagate(False)
         self.grid_columnconfigure(0, weight=1)
-        self.grid_rowconfigure(1, weight=1)
-        self._buttons: dict[str, ctk.CTkButton] = {}
+        self.grid_rowconfigure(3, weight=1)
+        self._buttons: dict[str, FlatButton] = {}
 
         brand = ctk.CTkFrame(self, fg_color="transparent")
-        brand.grid(row=0, column=0, sticky="ew", padx=16, pady=(18, 14))
+        brand.grid(row=0, column=0, sticky="ew", padx=16, pady=(24, 28))
+        mark = ctk.CTkLabel(
+            brand,
+            text="≈",
+            width=40,
+            height=40,
+            font=ctk.CTkFont(size=22, weight="bold"),
+            fg_color=T.WHITE,
+            text_color=T.BLACK,
+            corner_radius=0,
+        )
+        mark.grid(row=0, column=0, rowspan=2, padx=(0, 12))
         ctk.CTkLabel(
             brand,
-            text="鸣潮启动器",
+            text="WUTHERING",
             anchor="w",
-            font=T.Fonts.section,
-            text_color=T.TEXT,
-        ).grid(row=0, column=0, sticky="w")
+            font=T.Fonts.label,
+            text_color=T.WHITE,
+        ).grid(row=0, column=1, sticky="w")
         ctk.CTkLabel(
             brand,
-            text=f"v{__version__}",
+            text=f"启动器 · v{__version__}",
             anchor="w",
             font=T.Fonts.small,
-            text_color=T.TEXT_MUTED,
-        ).grid(row=1, column=0, sticky="w")
+            text_color=T.WHITE,
+        ).grid(row=1, column=1, sticky="w")
+
+        ctk.CTkLabel(
+            self,
+            text="导航",
+            anchor="w",
+            font=T.Fonts.label,
+            text_color=T.WHITE,
+        ).grid(row=1, column=0, sticky="new", padx=24, pady=(0, 4))
 
         nav = ctk.CTkFrame(self, fg_color="transparent")
-        nav.grid(row=1, column=0, sticky="new", padx=10, pady=4)
+        nav.grid(row=2, column=0, sticky="new", padx=16, pady=(0, 0))
         nav.grid_columnconfigure(0, weight=1)
-        for row, (key, label) in enumerate(items):
-            button = ctk.CTkButton(
+        for row, (key, label, glyph) in enumerate(items):
+            button = FlatButton(
                 nav,
-                text=label,
+                text=f"{glyph}   {label}",
+                variant="nav",
                 anchor="w",
-                height=36,
-                corner_radius=T.RADIUS_CONTROL,
-                fg_color="transparent",
-                hover_color=T.SURFACE_2,
-                text_color=T.TEXT,
-                font=T.Fonts.body,
+                height=42,
+                font=T.Fonts.button,
                 command=lambda k=key: on_select(k),
             )
-            button.grid(row=row, column=0, sticky="ew", pady=2)
+            button.grid(row=row, column=0, sticky="ew", pady=(0, 4))
             self._buttons[key] = button
 
-        hint = ctk.CTkLabel(
-            self,
-            text="把 Mod 拖进窗口即可安装",
+        foot = ctk.CTkFrame(self, fg_color="transparent")
+        foot.grid(row=4, column=0, sticky="sew", padx=16, pady=(16, 20))
+        foot.grid_columnconfigure(1, weight=1)
+        ctk.CTkFrame(foot, height=2, fg_color=T.WHITE).grid(
+            row=0, column=0, columnspan=2, sticky="ew", pady=(0, 16)
+        )
+        self._status_dot = ctk.CTkLabel(
+            foot, text="■", width=14, font=T.Fonts.small, text_color=T.MINT
+        )
+        self._status_dot.grid(row=1, column=0, sticky="w", padx=(8, 6))
+        self._status_text = ctk.CTkLabel(
+            foot,
+            text="环境检测中",
+            anchor="w",
+            font=T.Fonts.label,
+            text_color=T.WHITE,
+        )
+        self._status_text.grid(row=1, column=1, sticky="w")
+        ctk.CTkLabel(
+            foot,
+            text="拖入 zip / exe / 文件夹\n即可安装 Mod",
             anchor="w",
             justify="left",
-            wraplength=168,
             font=T.Fonts.small,
-            text_color=T.TEXT_MUTED,
-        )
-        hint.grid(row=2, column=0, sticky="sw", padx=16, pady=(8, 14))
+            text_color=T.WHITE,
+        ).grid(row=2, column=0, columnspan=2, sticky="w", padx=8, pady=(8, 0))
 
     def set_active(self, key: str) -> None:
         for name, button in self._buttons.items():
-            active = name == key
-            button.configure(
-                fg_color=T.SURFACE_2 if active else "transparent",
-                text_color=T.ACCENT if active else T.TEXT,
-            )
+            button.set_selected(name == key)
+
+    def set_status(self, text: str, tone: str = "info") -> None:
+        color = {"success": T.MINT, "warning": T.OCHRE, "error": T.PINK}.get(tone, T.WHITE)
+        try:
+            self._status_dot.configure(text_color=color)
+            self._status_text.configure(text=text)
+        except Exception:
+            pass
 
 
 class PageStack(ctk.CTkFrame):
@@ -156,56 +190,78 @@ class AppWindow(ctk.CTk):
         super().__init__()
         self.app = app
         self._log = get_logger()
-        self._pages_step = 0
-        ctk.set_appearance_mode("dark")
+        ctk.set_appearance_mode("light")
         ctk.set_default_color_theme("blue")
         T.Fonts.init()
 
         self.title(f"{APP_NAME}  v{__version__}")
-        self.geometry("1040x720")
-        self.minsize(840, 560)
-        self.configure(fg_color=T.BG)
+        self.geometry("1120x760")
+        self.minsize(900, 600)
+        self.configure(fg_color=T.WHITE)
         self.grid_columnconfigure(0, weight=0)
         self.grid_columnconfigure(1, weight=1)
-        self.grid_rowconfigure(2, weight=1)
+        self.grid_rowconfigure(3, weight=1)
 
         self.sidebar = Sidebar(self, NAV_ITEMS, on_select=self.navigate)
-        self.sidebar.grid(row=0, column=0, rowspan=3, sticky="nsw")
+        self.sidebar.grid(row=0, column=0, rowspan=4, sticky="nsw")
 
-        topbar = ctk.CTkFrame(self, height=T.TOPBAR_H, fg_color="transparent")
-        topbar.grid(row=0, column=1, sticky="ew", padx=T.PAD_PAGE, pady=(14, 0))
+        topbar = ctk.CTkFrame(self, height=T.TOPBAR_H, fg_color=T.WHITE)
+        topbar.grid(row=0, column=1, sticky="ew", padx=T.PAD_PAGE, pady=(0, 0))
         topbar.grid_columnconfigure(0, weight=1)
         topbar.grid_propagate(False)
         self.page_title = ctk.CTkLabel(
             topbar,
             text="",
             anchor="w",
-            font=T.Fonts.title,
-            text_color=T.TEXT,
+            font=T.Fonts.body,
+            text_color=T.BLACK,
         )
         self.page_title.grid(row=0, column=0, sticky="w")
 
-        self.update_button = ctk.CTkButton(
+        self.env_chip = ctk.CTkLabel(
+            topbar,
+            text="环境检测中",
+            font=T.Fonts.label,
+            fg_color=T.BLACK,
+            text_color=T.WHITE,
+            corner_radius=0,
+            height=30,
+            width=88,
+        )
+        self.env_chip.grid(row=0, column=1, padx=(8, 0))
+        self.update_button = FlatButton(
             topbar,
             text="更新",
-            width=110,
-            height=32,
+            width=104,
+            height=34,
+            variant="primary",
             command=lambda: None,
-            **T.primary_button_kwargs(),
         )
-        self.update_button.grid(row=0, column=1, sticky="e")
+        self.update_button.grid(row=0, column=2, padx=(8, 0))
         self.update_button.grid_remove()
+        FlatButton(
+            topbar,
+            text="↻",
+            width=40,
+            height=34,
+            variant="secondary",
+            command=self.refresh,
+        ).grid(row=0, column=3, padx=(8, 0))
+
+        ctk.CTkFrame(self, height=T.BORDER_W, fg_color=T.BLACK).grid(
+            row=1, column=1, sticky="ew"
+        )
 
         self.banner = InlineBanner(self)
         self.banner.grid(
-            row=1, column=1, sticky="ew", padx=T.PAD_PAGE, pady=(8, 0)
+            row=2, column=1, sticky="ew", padx=T.PAD_PAGE, pady=(16, 0)
         )
         self.banner.grid_remove()
 
         self.stack = PageStack(self, self)
         self.stack.grid(
-            row=2, column=1, sticky="nsew",
-            padx=T.PAD_PAGE, pady=(12, T.PAD_PAGE),
+            row=3, column=1, sticky="nsew",
+            padx=T.PAD_PAGE, pady=(16, 16),
         )
 
         self._setup_drop()
@@ -216,14 +272,28 @@ class AppWindow(ctk.CTk):
             self.after(400, lambda: show_error(self, app.startup_error))
         self.after(60, self._fit_to_screen)
 
+    def set_env_state(self, text: str, tone: str = "info") -> None:
+        colors = {
+            "success": (T.MINT, T.WHITE),
+            "warning": (T.OCHRE, T.WHITE),
+            "error": (T.PINK, T.WHITE),
+        }
+        bg, fg = colors.get(tone, (T.BLACK, T.WHITE))
+        try:
+            self.env_chip.configure(text=text, fg_color=bg, text_color=fg)
+            self.sidebar.set_status(text, tone)
+        except Exception:
+            pass
+
     def _fit_to_screen(self) -> None:
         """Clamp the physical window size to the screen work area (high DPI)."""
         try:
             self.update_idletasks()
+            scale = ctk.ScalingTracker.get_widget_scaling(self) or 1.0
             screen_w = self.winfo_screenwidth()
             screen_h = self.winfo_screenheight()
-            width = min(max(self.winfo_reqwidth(), 960), screen_w - 60)
-            height = min(max(self.winfo_reqheight(), 600), screen_h - 100)
+            width = min(max(self.winfo_reqwidth(), int(1080 * scale)), screen_w - 60)
+            height = min(max(self.winfo_reqheight(), int(680 * scale)), screen_h - 100)
             self.tk.call("wm", "geometry", self._w, f"{width}x{height}+30+30")
         except Exception:
             pass
@@ -233,10 +303,11 @@ class AppWindow(ctk.CTk):
         return f"用 {self._START_LABELS.get(key, key.upper())} 开始游戏"
 
     def navigate(self, key: str) -> None:
+        self.banner.hide()
         page = self.stack.show(key)
         self._current = key
         self.sidebar.set_active(key)
-        self.page_title.configure(text=getattr(page, "title", ""))
+        self.page_title.configure(text=f"鸣潮启动器  /  {getattr(page, 'title', '')}")
 
     @property
     def launch_page(self):
@@ -276,20 +347,18 @@ class AppWindow(ctk.CTk):
         danger: bool = False,
     ) -> bool:
         """In-window modal confirmation (replaces messagebox.askyesno)."""
-        overlay = ctk.CTkFrame(
-            self, fg_color=("#c8ccd4", "#070a0e"), corner_radius=0
-        )
+        overlay = ctk.CTkFrame(self, fg_color=T.BLACK, corner_radius=0)
         overlay.place(relx=0, rely=0, relwidth=1, relheight=1)
         overlay.lift()
         overlay.bind("<Button-1>", lambda _e: None)
 
         card = ctk.CTkFrame(
             overlay,
-            width=480,
-            fg_color=T.SURFACE,
-            border_width=1,
-            border_color=T.BORDER,
-            corner_radius=T.RADIUS_CARD,
+            width=520,
+            fg_color=T.WHITE,
+            border_width=T.BORDER_W,
+            border_color=T.WHITE,
+            corner_radius=0,
         )
         card.place(relx=0.5, rely=0.5, anchor="center")
         card.grid_columnconfigure(0, weight=1)
@@ -301,22 +370,22 @@ class AppWindow(ctk.CTk):
                 text=title,
                 anchor="w",
                 font=T.Fonts.section,
-                text_color=T.TEXT,
-            ).grid(row=row, column=0, padx=20, pady=(18, 6), sticky="ew")
+                text_color=T.BLACK,
+            ).grid(row=row, column=0, padx=24, pady=(22, 8), sticky="ew")
             row += 1
         ctk.CTkLabel(
             card,
             text=message,
             anchor="w",
             justify="left",
-            wraplength=420,
+            wraplength=460,
             font=T.Fonts.body,
-            text_color=T.TEXT,
-        ).grid(row=row, column=0, padx=20, pady=(0, 16), sticky="ew")
+            text_color=T.BLACK,
+        ).grid(row=row, column=0, padx=24, pady=(0, 20), sticky="ew")
         row += 1
 
         buttons = ctk.CTkFrame(card, fg_color="transparent")
-        buttons.grid(row=row, column=0, padx=20, pady=(0, 18), sticky="e")
+        buttons.grid(row=row, column=0, padx=24, pady=(0, 22), sticky="e")
         result = tk.BooleanVar(master=self, value=False)
         decided = tk.IntVar(master=self, value=0)
 
@@ -324,28 +393,21 @@ class AppWindow(ctk.CTk):
             result.set(ok)
             decided.set(1)
 
-        ctk.CTkButton(
+        FlatButton(
             buttons,
             text=cancel_text,
-            width=88,
-            height=34,
+            width=96,
+            height=38,
+            variant="secondary",
             command=lambda: finish(False),
-            **T.secondary_button_kwargs(),
         ).grid(row=0, column=0, padx=(0, 8))
-        confirm_kwargs = dict(T.primary_button_kwargs())
-        if danger:
-            confirm_kwargs.update(
-                fg_color=T.DANGER,
-                hover_color=T.DANGER,
-                text_color=T.ACCENT_TEXT,
-            )
-        ctk.CTkButton(
+        FlatButton(
             buttons,
             text=confirm_text,
-            width=100,
-            height=34,
+            width=110,
+            height=38,
+            variant="primary",
             command=lambda: finish(True),
-            **confirm_kwargs,
         ).grid(row=0, column=1)
 
         try:

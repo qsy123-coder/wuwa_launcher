@@ -102,10 +102,11 @@ class ShellStyleTests(unittest.TestCase):
         primary = theme.primary_button_kwargs()
         secondary = theme.secondary_button_kwargs()
         ghost = theme.ghost_button_kwargs()
-        self.assertEqual(primary["fg_color"], theme.ACCENT)
-        self.assertEqual(secondary["fg_color"], theme.SURFACE_2)
-        self.assertEqual(secondary["border_color"], theme.BORDER)
-        self.assertEqual(ghost["fg_color"], "transparent")
+        self.assertEqual(primary["fg_color"], theme.BLACK)
+        self.assertEqual(secondary["fg_color"], theme.WHITE)
+        self.assertEqual(secondary["border_color"], theme.BLACK)
+        self.assertEqual(secondary["border_width"], theme.BORDER_W)
+        self.assertEqual(ghost["fg_color"], theme.WHITE)
 
     def test_single_window_start_labels_match_modes(self) -> None:
         window = AppWindow.__new__(AppWindow)
@@ -122,6 +123,39 @@ class ShellStyleTests(unittest.TestCase):
         )
         self.assertEqual(text, "Overtone 已激活")
         self.assertEqual(color, theme.SUCCESS)
+
+    def test_flat_design_tokens(self) -> None:
+        self.assertEqual(theme.BLACK, "#000000")
+        self.assertEqual(theme.WHITE, "#ffffff")
+        self.assertEqual(theme.PINK, "#ff3366")
+        self.assertEqual(theme.MINT, "#00d4aa")
+        self.assertEqual(theme.YELLOW, "#ffcc00")
+        self.assertEqual(theme.OCHRE, "#b45700")
+        self.assertEqual(theme.RADIUS_CARD, 0)
+        self.assertEqual(theme.RADIUS_CONTROL, 0)
+        self.assertEqual(theme.RADIUS_TAG, 0)
+        self.assertEqual(theme.BORDER_W, 2)
+
+    def test_flat_button_state_colors(self) -> None:
+        primary = widgets.FlatButton.__new__(widgets.FlatButton)
+        primary._flat_variant = "primary"
+        primary._flat_selected = False
+        self.assertEqual(primary._flat_colors("normal"), (theme.BLACK, theme.WHITE, theme.BLACK))
+        self.assertEqual(primary._flat_colors("hover"), (theme.WHITE, theme.BLACK, theme.BLACK))
+        self.assertEqual(primary._flat_colors("active"), (theme.PINK, theme.WHITE, theme.PINK))
+
+        secondary = widgets.FlatButton.__new__(widgets.FlatButton)
+        secondary._flat_variant = "secondary"
+        secondary._flat_selected = False
+        self.assertEqual(secondary._flat_colors("normal"), (theme.WHITE, theme.BLACK, theme.BLACK))
+        self.assertEqual(secondary._flat_colors("hover"), (theme.BLACK, theme.WHITE, theme.BLACK))
+
+        segment = widgets.FlatButton.__new__(widgets.FlatButton)
+        segment._flat_variant = "segment"
+        segment._flat_selected = True
+        self.assertEqual(segment._flat_colors("normal"), (theme.BLACK, theme.WHITE, theme.BLACK))
+        segment._flat_selected = False
+        self.assertEqual(segment._flat_colors("normal"), (theme.WHITE, theme.BLACK, theme.WHITE))
 
 
 if __name__ == "__main__":

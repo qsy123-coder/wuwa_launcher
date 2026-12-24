@@ -12,7 +12,7 @@ from ..core.diagnostics import get_logger, log_error
 from ..core.errors import AppError
 from ..core.overtone_mods import OvertoneModLibrary
 from . import theme as T
-from .widgets import ask_confirm, show_error
+from .widgets import FlatButton, FlatSwitch, ask_confirm, show_error
 
 if TYPE_CHECKING:
     from ..app import Application
@@ -60,58 +60,73 @@ class ModsPage(ctk.CTkFrame):
 
     # ------------------------------------------------------------------ ui
     def _build(self) -> None:
+        head = ctk.CTkFrame(self, fg_color="transparent")
+        head.grid(row=0, column=0, sticky="ew", pady=(0, 20))
+        head.grid_columnconfigure(0, weight=1)
         ctk.CTkLabel(
-            self,
+            head,
+            text="Mod 管理",
+            anchor="w",
+            font=T.Fonts.display,
+            text_color=T.BLACK,
+        ).grid(row=0, column=0, sticky="w")
+        ctk.CTkLabel(
+            head,
             text=(
-                "Mod 列表、启用/停用、导入全部走 Timbre 原生后端（set_mod_states / describe_library / rescan）。"
+                "Mod 列表、启用/停用、导入全部由内置 Timbre 原生后端处理。"
                 if self._native_mode
                 else "开关会同时改文件夹的 DISABLED_ 前缀和 Overtone 的 overtone.profile.toml。"
             ),
-            font=T.Fonts.small,
-            text_color=T.TEXT_MUTED,
             anchor="w",
-        ).grid(row=0, column=0, sticky="ew", pady=(0, 10))
+            justify="left",
+            wraplength=680,
+            font=T.Fonts.body,
+            text_color=T.BLACK,
+        ).grid(row=1, column=0, sticky="w", pady=(6, 0))
 
         info = ctk.CTkFrame(
             self,
-            corner_radius=T.RADIUS_CARD,
-            fg_color=T.SURFACE,
-            border_width=1,
-            border_color=T.BORDER,
+            corner_radius=0,
+            fg_color=T.WHITE,
+            border_width=T.BORDER_W,
+            border_color=T.BLACK,
         )
-        info.grid(row=1, column=0, sticky="ew", pady=(0, 8))
+        info.grid(row=1, column=0, sticky="ew", pady=(0, 10))
         info.grid_columnconfigure(1, weight=1)
+        info.grid_columnconfigure(3, weight=1)
         ctk.CTkLabel(
-            info, text="库目录", width=56, anchor="w",
-            font=T.Fonts.body, text_color=T.TEXT_MUTED,
-        ).grid(row=0, column=0, padx=(14, 6), pady=(10, 2), sticky="w")
+            info, text="库目录", anchor="w",
+            font=T.Fonts.small, text_color=T.BLACK,
+        ).grid(row=0, column=0, padx=(14, 8), pady=(10, 4), sticky="w")
         self.library_label = ctk.CTkLabel(
-            info, text="-", anchor="w", font=T.Fonts.small, text_color=T.TEXT
+            info, text="-", anchor="w", font=T.Fonts.small, text_color=T.BLACK
         )
-        self.library_label.grid(row=0, column=1, padx=(0, 14), pady=(10, 2), sticky="ew")
+        self.library_label.grid(row=0, column=1, padx=(0, 14), pady=(10, 4), sticky="ew")
         ctk.CTkLabel(
-            info, text="Profile", width=56, anchor="w",
-            font=T.Fonts.body, text_color=T.TEXT_MUTED,
-        ).grid(row=1, column=0, padx=(14, 6), pady=(2, 10), sticky="w")
+            info, text="Profile", anchor="w",
+            font=T.Fonts.small, text_color=T.BLACK,
+        ).grid(row=0, column=2, padx=(8, 8), pady=(10, 4), sticky="w")
         self.profile_label = ctk.CTkLabel(
-            info, text="-", anchor="w", font=T.Fonts.small, text_color=T.TEXT
+            info, text="-", anchor="w", font=T.Fonts.small, text_color=T.BLACK
         )
-        self.profile_label.grid(row=1, column=1, padx=(0, 14), pady=(2, 10), sticky="ew")
-        self.search_var = ctk.StringVar()
+        self.profile_label.grid(row=0, column=3, padx=(0, 14), pady=(10, 4), sticky="ew")
+        self._search_hint = "搜索 Mod / 角色 / 作者 ..."
+        self.search_var = ctk.StringVar(value=self._search_hint)
         self.search_entry = ctk.CTkEntry(
             info,
             textvariable=self.search_var,
-            placeholder_text="搜索 Mod / 角色 / 作者 ...",
-            placeholder_text_color=T.TEXT_MUTED,
-            height=34,
-            corner_radius=T.RADIUS_CONTROL,
-            fg_color=T.SURFACE_2,
-            border_color=T.BORDER,
-            text_color=T.TEXT,
+            height=38,
+            corner_radius=0,
+            border_width=T.BORDER_W,
+            fg_color=T.WHITE,
+            border_color=T.BLACK,
+            text_color=T.BLACK,
             font=T.Fonts.body,
         )
+        self.search_entry.bind("<FocusIn>", self._on_search_focus_in)
+        self.search_entry.bind("<FocusOut>", self._on_search_focus_out)
         self.search_entry.grid(
-            row=2, column=0, columnspan=2, padx=14, pady=(2, 12), sticky="ew"
+            row=1, column=0, columnspan=4, padx=14, pady=(4, 10), sticky="ew"
         )
         self.search_var.trace_add("write", lambda *_: self._render_native_list())
         if not self._native_mode:
@@ -122,18 +137,18 @@ class ModsPage(ctk.CTkFrame):
             text="正在读取 Mod 列表 ...",
             anchor="w",
             justify="left",
-            wraplength=760,
+            wraplength=540,
             font=T.Fonts.small,
-            text_color=T.TEXT_MUTED,
+            text_color=T.BLACK,
         )
-        self.banner.grid(row=2, column=0, sticky="ew", pady=(4, 6))
+        self.banner.grid(row=2, column=0, sticky="ew", pady=(4, 8))
 
         self.list_frame = ctk.CTkScrollableFrame(
             self,
-            fg_color=T.SURFACE,
-            corner_radius=T.RADIUS_CARD,
-            border_width=1,
-            border_color=T.BORDER,
+            fg_color=T.WHITE,
+            corner_radius=0,
+            border_width=T.BORDER_W,
+            border_color=T.BLACK,
         )
         self.list_frame.grid(row=3, column=0, sticky="nsew", pady=(0, 8))
         self.list_frame.grid_columnconfigure(0, weight=1)
@@ -146,7 +161,7 @@ class ModsPage(ctk.CTkFrame):
         actions.grid(row=4, column=0, sticky="ew", pady=(0, 4))
         for index in range(6):
             actions.grid_columnconfigure(index, weight=1)
-        self.buttons: list[ctk.CTkButton] = []
+        self.buttons: list[FlatButton] = []
         specs = [
             ("刷新", self.refresh),
             ("Timbre 导入", self.on_import),
@@ -156,14 +171,14 @@ class ModsPage(ctk.CTkFrame):
             ("打开库目录", self.on_open_library),
         ]
         for index, (text, command) in enumerate(specs):
-            button = ctk.CTkButton(
+            button = FlatButton(
                 actions,
                 text=text,
-                height=34,
+                height=40,
+                variant="secondary",
                 command=command,
-                **T.secondary_button_kwargs(),
             )
-            button.grid(row=0, column=index, padx=(0 if index == 0 else 4, 0), sticky="ew")
+            button.grid(row=0, column=index, padx=(0 if index == 0 else 8, 0), sticky="ew")
             self.buttons.append(button)
         self.import_button = self.buttons[1]
 
@@ -178,37 +193,42 @@ class ModsPage(ctk.CTkFrame):
             offvalue=False,
             command=self._on_sync_before_launch,
             font=T.Fonts.small,
-            text_color=T.TEXT,
-            fg_color=T.ACCENT,
-            hover_color=T.ACCENT_HOVER,
-            border_color=T.BORDER,
-            checkmark_color=T.ACCENT_TEXT,
+            text_color=T.BLACK,
+            fg_color=T.BLACK,
+            hover_color=T.PINK,
+            border_color=T.BLACK,
+            border_width=T.BORDER_W,
+            corner_radius=0,
+            checkmark_color=T.WHITE,
+            checkbox_width=18,
+            checkbox_height=18,
         )
         self.sync_checkbox.grid(row=5, column=0, sticky="w", pady=(4, 2))
 
         self.help_label = ctk.CTkLabel(
             self,
             text=(
-                "Mod 的启用/停用、导入、重扫全部由内置 Timbre 原生后端处理；"
-                "游戏运行中也可直接导入/切换，原生热更新会同步到游戏。"
-                "可把 zip / exe / 文件夹拖进本窗口直接安装 Mod。"
+                "可把 zip / exe / 文件夹拖进窗口直接安装 Mod；启用、停用与热更新走 Timbre 原生后端。"
                 if self._native_mode
-                else (
-                    "文件夹前缀是唯一状态：启动器打开时会自动监视改名并同步（约 1–2 秒），"
-                    "JASM 浮窗勾选后不用再点按钮；没生效时点“从文件夹同步”。"
-                    "Overtone 会热重载 profile；DX11 需要重进游戏。"
-                    "也可把 zip / exe / 文件夹拖进本窗口直接安装 Mod。"
-                )
+                else "可把 zip / exe / 文件夹拖进窗口直接安装 Mod；文件夹前缀是唯一状态，必要时点“文件夹同步”。"
             ),
             anchor="w",
             justify="left",
-            wraplength=760,
+            wraplength=680,
             font=T.Fonts.small,
-            text_color=T.TEXT_MUTED,
+            text_color=T.BLACK,
         )
-        self.help_label.grid(row=6, column=0, sticky="ew", pady=(2, 0))
+        self.help_label.grid(row=6, column=0, sticky="ew", pady=(6, 0))
         if self._native_mode:
             self.sync_checkbox.grid_remove()
+
+    def _on_search_focus_in(self, _event=None) -> None:
+        if self.search_var.get() == self._search_hint:
+            self.search_var.set("")
+
+    def _on_search_focus_out(self, _event=None) -> None:
+        if not self.search_var.get().strip():
+            self.search_var.set(self._search_hint)
 
     # ------------------------------------------------------------------ drop
     def on_drop_paths(self, paths: list[str]) -> None:
@@ -391,6 +411,8 @@ class ModsPage(ctk.CTkFrame):
         for child in self.list_frame.winfo_children():
             child.destroy()
         query = self.search_var.get().strip().lower()
+        if query == self._search_hint.lower():
+            query = ""
         mods = self._native_mods
         if query:
             def matches(mod: dict[str, object]) -> bool:
@@ -425,41 +447,46 @@ class ModsPage(ctk.CTkFrame):
 
     def _add_native_row(self, index: int, mod: dict[str, object]) -> None:
         row = ctk.CTkFrame(
-            self.list_frame, corner_radius=T.RADIUS_CONTROL, fg_color=T.SURFACE_2
+            self.list_frame, corner_radius=0, fg_color=T.WHITE,
+            border_width=T.BORDER_W, border_color=T.BLACK,
         )
-        row.grid(row=index, column=0, sticky="ew", padx=6, pady=3)
-        row.grid_columnconfigure(1, weight=1)
+        row.grid(row=index, column=0, sticky="ew", padx=8, pady=5)
+        row.grid_columnconfigure(2, weight=1)
+
+        ctk.CTkLabel(
+            row, text="✦", width=44, height=44,
+            font=ctk.CTkFont(size=16, weight="bold"),
+            fg_color=T.BLACK, text_color=T.WHITE, corner_radius=0,
+        ).grid(row=0, column=0, rowspan=2, padx=(12, 12), pady=10)
 
         variable = ctk.BooleanVar(value=bool(mod.get("enabled")))
-        switch = ctk.CTkSwitch(
+        switch = FlatSwitch(
             row,
-            text="",
-            width=44,
             variable=variable,
             command=lambda mod=mod, variable=variable: self._native_toggle(
                 mod, variable
             ),
-            progress_color=T.ACCENT,
-            button_color=T.SURFACE,
-            button_hover_color=T.BORDER,
         )
-        switch.grid(row=0, column=0, rowspan=2, padx=(12, 8), pady=10)
+        switch.grid(row=0, column=3, rowspan=2, padx=(12, 14))
 
         ctk.CTkLabel(
             row,
             text=str(mod.get("name") or mod.get("folder_name")),
             anchor="w",
-            font=T.Fonts.body,
+            font=T.Fonts.button,
             text_color=T.TEXT,
-        ).grid(row=0, column=1, sticky="ew", pady=(8, 0))
+        ).grid(row=0, column=1, sticky="ew", pady=(10, 0))
         enabled = bool(mod.get("enabled"))
-        ctk.CTkLabel(
+        state_label = ctk.CTkLabel(
             row,
-            text="已启用" if enabled else "未启用",
-            anchor="e",
+            text="已启用" if enabled else "已停用",
+            height=22,
             font=T.Fonts.small,
-            text_color=T.SUCCESS if enabled else T.TEXT_MUTED,
-        ).grid(row=0, column=2, padx=(8, 12), pady=(8, 0), sticky="e")
+            fg_color=T.MINT if enabled else T.BLACK,
+            text_color=T.WHITE,
+            corner_radius=0,
+        )
+        state_label.grid(row=0, column=2, padx=(8, 12), pady=(10, 0), sticky="e")
 
         detail_parts = []
         if mod.get("object_name") or mod.get("object_slug"):
@@ -473,8 +500,8 @@ class ModsPage(ctk.CTkFrame):
             text="  ·  ".join(detail_parts),
             anchor="w",
             font=T.Fonts.small,
-            text_color=T.TEXT_MUTED,
-        ).grid(row=1, column=1, columnspan=2, sticky="ew", pady=(0, 8), padx=(0, 12))
+            text_color=T.BLACK,
+        ).grid(row=1, column=1, columnspan=2, sticky="ew", pady=(0, 10), padx=(0, 12))
 
     def _native_toggle(self, mod: dict[str, object], variable) -> None:
         if self._busy:
@@ -649,33 +676,35 @@ class ModsPage(ctk.CTkFrame):
 
     def _add_row(self, index: int, mod: dict[str, object]) -> None:
         row = ctk.CTkFrame(
-            self.list_frame, corner_radius=T.RADIUS_CONTROL, fg_color=T.SURFACE_2
+            self.list_frame, corner_radius=0, fg_color=T.WHITE,
+            border_width=T.BORDER_W, border_color=T.BLACK,
         )
-        row.grid(row=index, column=0, sticky="ew", padx=6, pady=3)
-        row.grid_columnconfigure(1, weight=1)
+        row.grid(row=index, column=0, sticky="ew", padx=8, pady=5)
+        row.grid_columnconfigure(2, weight=1)
+
+        ctk.CTkLabel(
+            row, text="✦", width=44, height=44,
+            font=ctk.CTkFont(size=16, weight="bold"),
+            fg_color=T.BLACK, text_color=T.WHITE, corner_radius=0,
+        ).grid(row=0, column=0, rowspan=2, padx=(12, 12), pady=10)
 
         variable = ctk.BooleanVar(value=bool(mod.get("enabled")))
-        switch = ctk.CTkSwitch(
+        switch = FlatSwitch(
             row,
-            text="",
-            width=44,
             variable=variable,
             command=lambda mod=mod, variable=variable: self._on_switch(
                 mod, variable
             ),
-            progress_color=T.ACCENT,
-            button_color=T.SURFACE,
-            button_hover_color=T.BORDER,
         )
-        switch.grid(row=0, column=0, rowspan=2, padx=(12, 8), pady=10)
+        switch.grid(row=0, column=3, rowspan=2, padx=(12, 14))
 
         ctk.CTkLabel(
             row,
             text=str(mod.get("name") or mod.get("folder")),
             anchor="w",
-            font=T.Fonts.body,
+            font=T.Fonts.button,
             text_color=T.TEXT,
-        ).grid(row=0, column=1, sticky="ew", pady=(8, 0))
+        ).grid(row=0, column=1, sticky="ew", pady=(10, 0))
 
         state_text, state_color = mod_state(mod)
         ctk.CTkLabel(
@@ -683,8 +712,8 @@ class ModsPage(ctk.CTkFrame):
             text=state_text,
             anchor="e",
             font=T.Fonts.small,
-            text_color=state_color,
-        ).grid(row=0, column=2, padx=(8, 12), pady=(8, 0), sticky="e")
+            text_color=state_color if state_color not in (T.TEXT_MUTED, T.BLACK) else T.BLACK,
+        ).grid(row=0, column=2, padx=(8, 12), pady=(10, 0), sticky="e")
 
         detail = str(mod.get("relative") or "")
         if mod.get("author"):
@@ -694,8 +723,8 @@ class ModsPage(ctk.CTkFrame):
             text=detail,
             anchor="w",
             font=T.Fonts.small,
-            text_color=T.TEXT_MUTED,
-        ).grid(row=1, column=1, columnspan=2, sticky="ew", pady=(0, 8), padx=(0, 12))
+            text_color=T.BLACK,
+        ).grid(row=1, column=1, columnspan=2, sticky="ew", pady=(0, 10), padx=(0, 12))
 
     # ------------------------------------------------------------------ actions
     def _on_switch(self, mod: dict[str, object], variable) -> None:
@@ -852,6 +881,17 @@ class ModsPage(ctk.CTkFrame):
             self.banner.configure(text=str(exc), text_color=T.DANGER)
         except Exception:
             return
+        try:
+            for child in self.list_frame.winfo_children():
+                child.destroy()
+            ctk.CTkLabel(
+                self.list_frame,
+                text=f"无法读取 Mod 列表：{exc}",
+                font=T.Fonts.body,
+                text_color=T.PINK,
+            ).grid(row=0, column=0, padx=16, pady=24, sticky="w")
+        except Exception:
+            pass
         if isinstance(exc, AppError):
             show_error(self, exc)
         else:

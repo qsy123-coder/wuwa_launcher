@@ -19,6 +19,8 @@ from ..core.process_guard import ProcessGuard
 from ..core.reshade_replace import replace_reshade_proxy, validate_reshade_dll
 from . import theme as T
 from .widgets import (
+    FlatButton,
+    FlatSegmented,
     InlineBanner,
     StatusCard,
     ask_confirm,
@@ -59,6 +61,10 @@ MODE_LABELS = {"dx12": "DX12 WWMI", "overtone": "DX12 Overtone", "dx11": "DX11 X
 TARGET_NAMES = {"dx11": "DX11", "dx12": "DX12", "overtone": "DX12 Overtone"}
 
 
+def _short(text: str, limit: int = 26) -> str:
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
 def _first_issue(report: "EnvironmentReport", code: str):
     for issue in report.issues:
         if issue.code == code:
@@ -97,8 +103,7 @@ class LaunchPage(ctk.CTkFrame):
         self._update_checked = False
         self._update_info: object | None = None
         self._updating = False
-        self.mode_radios: dict[str, ctk.CTkRadioButton] = {}
-        self.mode_frames: dict[str, ctk.CTkFrame] = {}
+        self.mode_cards: dict[str, dict] = {}
         initial = "overtone" if self._overtone_only else (
             self.app.config.mode
             if self.app.config.mode in {"dx11", "dx12", "overtone"}
@@ -113,306 +118,475 @@ class LaunchPage(ctk.CTkFrame):
         self.after(1400, self._check_updates_async)
 
     # ------------------------------------------------------------------ ui
-    def _card(self, master) -> ctk.CTkFrame:
-        card = ctk.CTkFrame(
-            master,
-            corner_radius=T.RADIUS_CARD,
-            fg_color=T.SURFACE,
-            border_width=1,
-            border_color=T.BORDER,
+    def _section_header(self, parent, row: int, title: str, hint: str = "") -> int:
+        head = ctk.CTkFrame(parent, fg_color="transparent")
+        head.grid(row=row, column=0, sticky="ew", pady=(20, 8))
+        head.grid_columnconfigure(0, weight=1)
+        ctk.CTkLabel(
+            head, text=title, anchor="w",
+            font=T.Fonts.section, text_color=T.TEXT,
+        ).grid(row=0, column=0, sticky="w")
+        if hint:
+            hint_label = ctk.CTkLabel(
+                head, text=hint, anchor="e",
+                font=T.Fonts.small, text_color=T.TEXT,
+            )
+            hint_label.grid(row=0, column=1, sticky="e")
+            self._hint_labels[title] = hint_label
+        ctk.CTkFrame(parent, height=2, fg_color=T.BLACK).grid(
+            row=row + 1, column=0, sticky="ew", pady=(0, 12)
         )
-        card.grid_columnconfigure(0, weight=1)
-        return card
+        return row + 2
 
-    def _section_label(self, master, text: str) -> ctk.CTkLabel:
-        return ctk.CTkLabel(
-            master,
-            text=text,
-            anchor="w",
-            font=T.Fonts.section,
-            text_color=T.TEXT,
+    def _chip(self, parent, text: str, bg: str, fg: str) -> ctk.CTkFrame:
+        frame = ctk.CTkFrame(parent, fg_color=bg, corner_radius=0)
+        label = ctk.CTkLabel(
+            frame, text=text, font=T.Fonts.label, text_color=fg,
+            fg_color=bg, corner_radius=0, height=24,
         )
+        label.pack(padx=8, pady=2)
+        frame.label = label
+        return frame
+
+    def _set_chip(self, chip: ctk.CTkFrame, text: str, bg: str, fg: str) -> None:
+        chip.configure(fg_color=bg)
+        chip.label.configure(text=text, fg_color=bg, text_color=fg)
 
     def _build(self) -> None:
         self.body = ctk.CTkScrollableFrame(self, fg_color="transparent")
         self.body.grid(row=0, column=0, sticky="nsew")
         self.body.grid_columnconfigure(0, weight=1)
         body = self.body
+        self._hint_labels: dict[str, ctk.CTkLabel] = {}
 
+        # ---- hero: white block + black current-mode panel
+        hero = ctk.CTkFrame(
+            body, fg_color=T.WHITE, border_width=T.BORDER_W,
+            border_color=T.BLACK, corner_radius=0,
+        )
+        hero.grid(row=0, column=0, sticky="ew")
+        hero.grid_columnconfigure(0, weight=1)
+
+        left = ctk.CTkFrame(hero, fg_color=T.WHITE)
+        left.grid(row=0, column=0, sticky="nsew", padx=20, pady=14)
+        left.grid_columnconfigure(0, weight=1)
+
+        eyebrow = ctk.CTkFrame(left, fg_color="transparent")
+        eyebrow.grid(row=0, column=0, sticky="w", pady=(0, 12))
         ctk.CTkLabel(
-            body,
-            text="选择启动方式，点“开始游戏”。可把 Mod（zip / exe / 文件夹）拖进窗口安装。",
-            anchor="w",
-            font=T.Fonts.small,
-            text_color=T.TEXT_MUTED,
-        ).grid(row=0, column=0, sticky="ew", pady=(0, 12))
+            eyebrow, text="■", width=14, font=T.Fonts.small, text_color=T.BLACK
+        ).grid(row=0, column=0, padx=(0, 8))
+        ctk.CTkLabel(
+            eyebrow, text="WUTHERING WAVES · MOD LAUNCHER",
+            anchor="w", font=T.Fonts.label, text_color=T.BLACK,
+        ).grid(row=0, column=1)
 
-        self.banner = InlineBanner(body)
-        self.banner.grid(row=1, column=0, sticky="ew", pady=(0, 12))
-        self.banner.grid_remove()
+        title_row = ctk.CTkFrame(left, fg_color="transparent")
+        title_row.grid(row=1, column=0, sticky="w")
+        ctk.CTkLabel(
+            title_row, text="鸣潮 ", anchor="w",
+            font=T.Fonts.display, text_color=T.BLACK,
+        ).grid(row=0, column=0)
+        highlight = ctk.CTkFrame(title_row, fg_color=T.YELLOW, corner_radius=0)
+        highlight.grid(row=0, column=1)
+        ctk.CTkLabel(
+            highlight, text="启动台", font=T.Fonts.display,
+            text_color=T.BLACK, fg_color=T.YELLOW, corner_radius=0,
+        ).pack(padx=6)
+
+        self.hero_sub = ctk.CTkLabel(
+            left,
+            text="三种启动链路共存，自动准备环境、切换文件、校验模块与日志。选好方式，点一下就行。",
+            anchor="w", justify="left", wraplength=420,
+            font=T.Fonts.body, text_color=T.BLACK,
+        )
+        self.hero_sub.grid(row=2, column=0, sticky="ew", pady=(12, 0))
+
+        meta = ctk.CTkFrame(left, fg_color="transparent")
+        meta.grid(row=3, column=0, sticky="w", pady=(18, 0))
+        self.hero_status_chip = self._chip(meta, "环境检测中", T.BLACK, T.WHITE)
+        self.hero_status_chip.grid(row=0, column=0, padx=(0, 8), sticky="w")
+        self.hero_mods_chip = self._chip(meta, "Mod 0 个", T.BLACK, T.WHITE)
+        self.hero_mods_chip.grid(row=0, column=1, sticky="w")
+        self.hero_game_chip = self._chip(meta, "游戏 检测中", T.BLACK, T.WHITE)
+        self.hero_game_chip.grid(row=1, column=0, columnspan=2, pady=(8, 0), sticky="w")
+
+        side = ctk.CTkFrame(hero, fg_color=T.BLACK, corner_radius=0, width=240)
+        side.grid(row=0, column=1, sticky="nsew")
+        side.grid_columnconfigure(0, weight=1)
+        side.grid_rowconfigure(1, weight=1)
+        side_top = ctk.CTkFrame(side, fg_color="transparent")
+        side_top.grid(row=0, column=0, sticky="new", padx=20, pady=(14, 8))
+        side_top.grid_columnconfigure(0, weight=1)
+        ctk.CTkLabel(
+            side_top, text="当前启动方式", anchor="w",
+            font=T.Fonts.label, text_color=T.WHITE,
+        ).grid(row=0, column=0, sticky="w")
+        mode_line = ctk.CTkFrame(side_top, fg_color="transparent")
+        mode_line.grid(row=1, column=0, sticky="w", pady=(10, 0))
+        self.hero_mode_icon = ctk.CTkLabel(
+            mode_line, text="▤", width=34, height=34,
+            font=ctk.CTkFont(size=16, weight="bold"),
+            fg_color=T.WHITE, text_color=T.BLACK, corner_radius=0,
+        )
+        self.hero_mode_icon.grid(row=0, column=0, padx=(0, 10))
+        self.hero_mode_name = ctk.CTkLabel(
+            mode_line, text="DX11 XXMI", anchor="w",
+            font=T.Fonts.section, text_color=T.WHITE,
+        )
+        self.hero_mode_name.grid(row=0, column=1, sticky="w")
+        self.hero_mode_desc = ctk.CTkLabel(
+            side_top, text="", anchor="w", justify="left", wraplength=190,
+            font=T.Fonts.small, text_color=T.WHITE,
+        )
+        self.hero_mode_desc.grid(row=2, column=0, sticky="ew", pady=(8, 0))
+        self.hero_tags = ctk.CTkFrame(side, fg_color="transparent")
+        self.hero_tags.grid(row=1, column=0, sticky="sw", padx=20, pady=(8, 18))
 
         # ---- 启动方式
-        modes = self._card(body)
-        modes.grid(row=2, column=0, sticky="ew", pady=(0, 12))
-        self._section_label(modes, "启动方式").grid(
-            row=0, column=0, padx=T.PAD_CARD, pady=(T.PAD_CARD, 8), sticky="w"
-        )
+        row = self._section_header(body, 1, "启动方式", "点击卡片切换 · 3 种模式")
+        mode_grid = ctk.CTkFrame(body, fg_color="transparent")
+        mode_grid.grid(row=row, column=0, sticky="ew")
         options = [
             item for item in MODE_OPTIONS
             if not self._overtone_only or item[0] == "overtone"
         ]
         for index, (key, title, desc) in enumerate(options):
-            self._mode_card(modes, 1 + index, key, title, desc)
+            mode_grid.grid_columnconfigure(index, weight=1)
+            self._mode_card(mode_grid, index, key, title, desc)
+        row += 1
 
         # ---- 画质与选项
-        options_card = self._card(body)
-        options_card.grid(row=3, column=0, sticky="ew", pady=(0, 12))
-        options_card.grid_columnconfigure(1, weight=1)
-        options_card.grid_columnconfigure(2, weight=1)
-        self._section_label(options_card, "画质与选项").grid(
-            row=0, column=0, columnspan=3, padx=T.PAD_CARD,
-            pady=(T.PAD_CARD, 8), sticky="w",
-        )
-
-        ctk.CTkLabel(
-            options_card, text="画质", width=44, anchor="w",
-            font=T.Fonts.body, text_color=T.TEXT,
-        ).grid(row=1, column=0, padx=(T.PAD_CARD, 8), pady=(0, 8), sticky="w")
         self.tier_var = ctk.StringVar(
             value=(self.app.config.resource_tier or "hd").upper()
         )
-        self.tier_segment = ctk.CTkSegmentedButton(
-            options_card,
+        opts = ctk.CTkFrame(
+            body, fg_color=T.WHITE, border_width=T.BORDER_W,
+            border_color=T.BLACK, corner_radius=0,
+        )
+        opts.grid(row=row, column=0, sticky="ew", pady=(16, 0))
+        opts.grid_columnconfigure(3, weight=1)
+        ctk.CTkLabel(
+            opts, text="画质", anchor="w",
+            font=T.Fonts.label, text_color=T.TEXT,
+        ).grid(row=0, column=0, padx=(24, 12), pady=12)
+        self.tier_segment = FlatSegmented(
+            opts,
             values=["UHD", "HD", "SD"],
             variable=self.tier_var,
             command=self._on_tier,
-            font=T.Fonts.body,
-            fg_color=T.SURFACE_2,
-            selected_color=T.ACCENT,
-            selected_hover_color=T.ACCENT_HOVER,
-            unselected_color=T.SURFACE_2,
-            unselected_hover_color=T.BORDER,
-            text_color=T.TEXT,
         )
-        self.tier_segment.grid(row=1, column=1, padx=(0, 8), pady=(0, 8), sticky="w")
+        self.tier_segment.grid(row=0, column=1, pady=12, sticky="w")
         self.tier_hint = ctk.CTkLabel(
-            options_card,
-            text="",
-            anchor="w",
-            font=T.Fonts.small,
-            text_color=T.TEXT_MUTED,
+            opts, text="", anchor="w",
+            font=T.Fonts.small, text_color=T.TEXT,
         )
-        self.tier_hint.grid(row=1, column=2, padx=(0, T.PAD_CARD), pady=(0, 8), sticky="w")
+        self.tier_hint.grid(row=0, column=2, padx=(14, 0), pady=12, sticky="w")
 
         self.follow_tier_var = ctk.BooleanVar(
             value=bool(getattr(self.app.config, "overtone_follow_game_tier", False))
         )
         self.follow_tier_check = ctk.CTkCheckBox(
-            options_card,
+            opts,
             text="实验：不传 -krqlv，跟随游戏档位（已知会让封装卡在启动前，别开）",
             variable=self.follow_tier_var,
             command=self._on_follow_tier,
             font=T.Fonts.small,
             text_color=T.TEXT,
-            fg_color=T.ACCENT,
-            hover_color=T.ACCENT_HOVER,
-            border_color=T.BORDER,
-            checkmark_color=T.ACCENT_TEXT,
+            fg_color=T.BLACK,
+            hover_color=T.PINK,
+            border_color=T.BLACK,
+            border_width=T.BORDER_W,
+            corner_radius=0,
+            checkmark_color=T.WHITE,
+            checkbox_width=18,
+            checkbox_height=18,
         )
         self.follow_tier_check.grid(
-            row=2, column=0, columnspan=3, padx=T.PAD_CARD, pady=(0, 4), sticky="w"
+            row=1, column=0, columnspan=4, padx=24, pady=(0, 8), sticky="w"
         )
         self.auto_fallback_var = ctk.BooleanVar(
             value=bool(getattr(self.app.config, "overtone_tier_fallback", True))
         )
         self.auto_fallback_check = ctk.CTkCheckBox(
-            options_card,
+            opts,
             text="启动后 2 分钟内因资源图集缺失崩溃时，自动换档重试",
             variable=self.auto_fallback_var,
             command=self._on_tier_fallback,
             font=T.Fonts.small,
             text_color=T.TEXT,
-            fg_color=T.ACCENT,
-            hover_color=T.ACCENT_HOVER,
-            border_color=T.BORDER,
-            checkmark_color=T.ACCENT_TEXT,
+            fg_color=T.BLACK,
+            hover_color=T.PINK,
+            border_color=T.BLACK,
+            border_width=T.BORDER_W,
+            corner_radius=0,
+            checkmark_color=T.WHITE,
+            checkbox_width=18,
+            checkbox_height=18,
         )
         self.auto_fallback_check.grid(
-            row=3, column=0, columnspan=3, padx=T.PAD_CARD, pady=(0, 8), sticky="w"
+            row=2, column=0, columnspan=4, padx=24, pady=(0, 12), sticky="w"
         )
+        row += 1
 
-        actions = ctk.CTkFrame(body, fg_color="transparent")
-        actions.grid(row=4, column=0, sticky="ew", pady=(0, 12))
-        for index in range(4):
-            actions.grid_columnconfigure(index, weight=1)
-        for index, (text, command) in enumerate(
-            [
-                ("一键修复", self.repair),
-                ("一键回退", self.rollback),
-                ("导出诊断", self.export_diagnostics),
-                ("打开日志", self.open_logs),
-            ]
-        ):
-            ctk.CTkButton(
-                actions,
-                text=text,
-                height=34,
-                command=command,
-                **T.secondary_button_kwargs(),
-            ).grid(row=0, column=index, padx=(0 if index == 0 else 4, 0), sticky="ew")
-
-        # ---- 运行环境
-        env_card = self._card(body)
-        env_card.grid(row=5, column=0, sticky="ew", pady=(0, 12))
-        env_card.grid_columnconfigure(1, weight=1)
-        self._section_label(env_card, "运行环境").grid(
-            row=0, column=0, columnspan=2, padx=T.PAD_CARD,
-            pady=(T.PAD_CARD, 6), sticky="w",
-        )
-        self.game_value = self._row(env_card, 1, "游戏")
-        self.mods_value = self._row(env_card, 2, "Mod")
-        self.mode_value = self._row(env_card, 3, "模式")
-        self.mode_value.configure(
-            text=MODE_LABELS.get(self.mode_var.get(), "DX11 XXMI")
-        )
-
-        self.env_details = ctk.CTkFrame(body, fg_color="transparent")
-        self.env_details.grid(row=6, column=0, sticky="ew")
-        self.env_details.grid_columnconfigure(0, weight=1)
-        self.env_details.grid_columnconfigure(1, weight=1)
-        self.card_game = StatusCard(self.env_details, "游戏", self.open_settings)
-        self.card_game.grid(row=0, column=0, padx=(0, 6), pady=4, sticky="ew")
-        self.card_wwmi = StatusCard(self.env_details, "WWMI", self.open_settings)
-        self.card_wwmi.grid(row=0, column=1, padx=(6, 0), pady=4, sticky="ew")
-        self.card_reshade = StatusCard(self.env_details, "ReShade / 滤镜", self.open_settings)
-        self.card_reshade.grid(row=1, column=0, padx=(0, 6), pady=4, sticky="ew")
-        self.card_addon = StatusCard(self.env_details, "WWMI-DX12 Add-on", self.deploy)
-        self.card_addon.grid(row=1, column=1, padx=(6, 0), pady=4, sticky="ew")
-        if not self._env_flow:
-            self.env_details.grid_remove()
-
-        # ---- fixed bottom action dock (always visible without scrolling)
-        dock = ctk.CTkFrame(self, fg_color="transparent")
-        dock.grid(row=1, column=0, sticky="ew", pady=(10, 0))
-        dock.grid_columnconfigure(0, weight=1)
-
-        self.status = ctk.CTkLabel(
-            dock,
-            text="",
-            anchor="w",
-            justify="left",
-            font=T.Fonts.small,
-            text_color=T.TEXT_MUTED,
-        )
-        self.status.grid(row=0, column=0, sticky="ew", pady=(0, 6))
-
-        self.progress = ctk.CTkProgressBar(
-            dock,
-            height=4,
-            progress_color=T.ACCENT,
-            fg_color=T.SURFACE_2,
-        )
-        self.progress.grid(row=1, column=0, sticky="ew", pady=(0, 8))
-        self.progress.set(0)
-        self.progress.grid_remove()
-
-        primary_kwargs = T.primary_button_kwargs()
-        primary_kwargs["font"] = T.Fonts.hero_button
-        self.primary = ctk.CTkButton(
-            dock,
+        # ---- 主启动按钮
+        launch_row = ctk.CTkFrame(body, fg_color="transparent")
+        launch_row.grid(row=row, column=0, sticky="ew", pady=(16, 0))
+        launch_row.grid_columnconfigure(0, weight=1)
+        self.primary = FlatButton(
+            launch_row,
             text="正在准备 ...",
-            height=44,
+            height=56,
+            variant="primary",
+            font=T.Fonts.hero_button,
             command=self._on_start,
             state="disabled",
-            **primary_kwargs,
         )
-        self.primary.grid(row=2, column=0, sticky="ew")
+        self.primary.grid(row=0, column=0, sticky="ew")
+        row += 1
 
-        self.download = ctk.CTkButton(
-            dock,
+        self.status = ctk.CTkLabel(
+            body, text="", anchor="w", justify="left",
+            font=T.Fonts.small, text_color=T.TEXT,
+        )
+        self.status.grid(row=row, column=0, sticky="ew", pady=(10, 0))
+        row += 1
+
+        self.progress = ctk.CTkProgressBar(
+            body, height=6, corner_radius=0,
+            progress_color=T.BLACK, fg_color=T.WHITE,
+        )
+        self.progress.grid(row=row, column=0, sticky="ew", pady=(8, 0))
+        self.progress.set(0)
+        self.progress.grid_remove()
+        row += 1
+
+        self.download = FlatButton(
+            body,
             text="打开鸣潮官网下载",
-            height=34,
+            height=40,
+            variant="secondary",
             command=lambda: webbrowser.open(GAME_DOWNLOAD),
-            **T.secondary_button_kwargs(),
         )
-        self.download.grid(row=3, column=0, sticky="ew", pady=(8, 0))
+        self.download.grid(row=row, column=0, sticky="ew", pady=(10, 0))
         self.download.grid_remove()
+        row += 1
 
+        quick = ctk.CTkFrame(body, fg_color="transparent")
+        quick.grid(row=row, column=0, sticky="ew", pady=(16, 0))
+        for index in range(4):
+            quick.grid_columnconfigure(index, weight=1)
+        for index, (text, command) in enumerate(
+            [
+                ("✦  一键修复", self.repair),
+                ("◷  一键回退", self.rollback),
+                ("↓  导出诊断", self.export_diagnostics),
+                ("›_ 打开日志", self.open_logs),
+            ]
+        ):
+            FlatButton(
+                quick,
+                text=text,
+                height=44,
+                variant="secondary",
+                command=command,
+            ).grid(row=0, column=index, padx=(0 if index == 0 else 8, 0), sticky="ew")
+        row += 1
+
+        # ---- 运行环境
+        row = self._section_header(body, row, "运行环境", "2 / 4 项就绪")
+        env_details = ctk.CTkFrame(body, fg_color="transparent")
+        env_details.grid(row=row, column=0, sticky="ew")
+        env_details.grid_columnconfigure(0, weight=1)
+        env_details.grid_columnconfigure(1, weight=1)
+        self.card_game = StatusCard(env_details, "游戏目录", self.open_settings)
+        self.card_game.grid(row=0, column=0, padx=(0, 8), pady=(0, 8), sticky="ew")
+        self.card_wwmi = StatusCard(env_details, "WWMI 目录", self.open_settings)
+        self.card_wwmi.grid(row=0, column=1, padx=(8, 0), pady=(0, 8), sticky="ew")
+        self.card_reshade = StatusCard(env_details, "ReShade 滤镜", self.open_settings)
+        self.card_reshade.grid(row=1, column=0, padx=(0, 8), sticky="ew")
+        self.card_addon = StatusCard(env_details, "WWMI-DX12 Add-on", self.deploy)
+        self.card_addon.grid(row=1, column=1, padx=(8, 0), sticky="ew")
+
+        self._update_hero_mode()
         self._update_mode_specific()
 
-    @staticmethod
-    def _row(parent, row: int, label: str) -> ctk.CTkLabel:
-        ctk.CTkLabel(
-            parent,
-            text=label,
-            width=64,
-            anchor="w",
-            font=T.Fonts.body,
-            text_color=T.TEXT_MUTED,
-        ).grid(row=row, column=0, padx=(T.PAD_CARD, 8), pady=5, sticky="w")
-        value = ctk.CTkLabel(
-            parent, text="检测中 ...", anchor="w",
-            font=T.Fonts.body, text_color=T.TEXT,
-        )
-        value.grid(row=row, column=1, padx=(0, T.PAD_CARD), pady=5, sticky="ew")
-        return value
+    def _mode_card(self, parent, column: int, key: str, title: str, desc: str) -> None:
+        glyphs = {"dx11": "▤", "overtone": "✦", "dx12": "▣"}
+        badges = {"dx11": "推荐", "overtone": "衣柜", "dx12": "原生"}
+        badge_text = badges.get(key, "")
+        badge_hl = key == "dx11"
 
-    def _mode_card(self, parent, row: int, key: str, title: str, desc: str) -> None:
         frame = ctk.CTkFrame(
             parent,
-            corner_radius=T.RADIUS_CONTROL,
-            fg_color=T.SURFACE_2,
-            border_width=1,
-            border_color=T.BORDER,
+            corner_radius=0,
+            fg_color=T.WHITE,
+            border_width=T.BORDER_W,
+            border_color=T.BLACK,
         )
-        frame.grid(
-            row=row, column=0, padx=T.PAD_CARD, pady=(0, 8), sticky="ew"
+        frame.grid(row=0, column=column, sticky="nsew", padx=(0 if column == 0 else 8, 0))
+        frame.grid_columnconfigure(0, weight=1)
+
+        top = ctk.CTkFrame(frame, fg_color="transparent")
+        top.grid(row=0, column=0, sticky="ew", padx=16, pady=(16, 10))
+        top.grid_columnconfigure(0, weight=1)
+        icon_frame = ctk.CTkFrame(
+            top, width=40, height=40, fg_color=T.WHITE,
+            border_width=T.BORDER_W, border_color=T.BLACK, corner_radius=0,
         )
-        frame.grid_columnconfigure(1, weight=1)
-        radio = ctk.CTkRadioButton(
-            frame,
-            text="",
-            width=20,
-            variable=self.mode_var,
-            value=key,
-            command=lambda k=key: self._on_mode(k),
-            fg_color=T.ACCENT,
-            hover_color=T.ACCENT_HOVER,
-            border_color=T.BORDER,
+        icon_frame.grid(row=0, column=0, sticky="w")
+        icon_frame.grid_propagate(False)
+        icon_label = ctk.CTkLabel(
+            icon_frame, text=glyphs.get(key, "◆"),
+            font=ctk.CTkFont(size=16, weight="bold"),
+            fg_color=T.WHITE, text_color=T.BLACK,
         )
-        radio.grid(row=0, column=0, rowspan=2, padx=(12, 6), pady=8, sticky="n")
+        icon_label.place(relx=0.5, rely=0.5, anchor="center")
+
+        check_frame = ctk.CTkFrame(
+            top, width=22, height=22, fg_color=T.WHITE,
+            border_width=T.BORDER_W, border_color=T.BLACK, corner_radius=0,
+        )
+        check_frame.grid(row=0, column=1, sticky="ne")
+        check_frame.grid_propagate(False)
+        check_mark = ctk.CTkLabel(
+            check_frame, text="", font=ctk.CTkFont(size=11, weight="bold"),
+            fg_color="transparent", text_color=T.WHITE,
+        )
+        check_mark.place(relx=0.5, rely=0.5, anchor="center")
+
+        name_row = ctk.CTkFrame(frame, fg_color="transparent")
+        name_row.grid(row=1, column=0, sticky="ew", padx=16)
+        clean_title = title.replace("（推荐）", "").replace(" 版本", "")
         title_label = ctk.CTkLabel(
-            frame,
-            text=title,
-            anchor="w",
-            font=T.Fonts.body,
-            text_color=T.TEXT,
+            name_row, text=clean_title, anchor="w",
+            font=T.Fonts.button, text_color=T.BLACK,
         )
-        title_label.grid(row=0, column=1, sticky="w", pady=(8, 0))
-        desc_label = ctk.CTkLabel(
-            frame,
-            text=desc,
-            anchor="w",
-            justify="left",
-            wraplength=520,
+        title_label.pack(side="left")
+        badge = ctk.CTkLabel(
+            name_row, text=badge_text, height=22, corner_radius=0,
             font=T.Fonts.small,
-            text_color=T.TEXT_MUTED,
+            fg_color=T.YELLOW if badge_hl else T.BLACK,
+            text_color=T.BLACK if badge_hl else T.WHITE,
         )
-        desc_label.grid(row=1, column=1, sticky="w", pady=(0, 8), padx=(0, 12))
-        for widget in (frame, title_label, desc_label):
+        badge.pack(side="left", padx=(8, 0))
+
+        desc_label = ctk.CTkLabel(
+            frame, text=desc, anchor="w", justify="left", wraplength=200,
+            font=T.Fonts.small, text_color=T.BLACK, fg_color=T.WHITE,
+        )
+        desc_label.grid(row=2, column=0, sticky="ew", padx=16, pady=(8, 12))
+
+        tags_frame = ctk.CTkFrame(frame, fg_color="transparent")
+        tags_frame.grid(row=3, column=0, sticky="w", padx=16, pady=(0, 16))
+        tag_texts = {
+            "dx11": ("3DMigoto", "ReShade", "DLSS5"),
+            "overtone": ("Timbre 原生", "按角色", "热重载"),
+            "dx12": ("DX12", "WWMI", "ReShade"),
+        }.get(key, ())
+        tag_labels = []
+        for index, tag in enumerate(tag_texts):
+            label = ctk.CTkLabel(
+                tags_frame, text=tag, height=22, corner_radius=0,
+                font=T.Fonts.small, fg_color=T.BLACK, text_color=T.WHITE,
+            )
+            label.grid(row=0, column=index, padx=(0 if index == 0 else 6, 0))
+            tag_labels.append(label)
+
+        card = {
+            "frame": frame,
+            "top": top,
+            "icon_frame": icon_frame,
+            "icon": icon_label,
+            "check_frame": check_frame,
+            "check_mark": check_mark,
+            "name_row": name_row,
+            "title": title_label,
+            "badge": badge,
+            "badge_hl": badge_hl,
+            "desc": desc_label,
+            "tags_frame": tags_frame,
+            "tags": tag_labels,
+        }
+        self.mode_cards[key] = card
+        widgets = [
+            frame, top, icon_frame, icon_label, check_frame, check_mark,
+            name_row, title_label, badge, desc_label, tags_frame, *tag_labels,
+        ]
+        for widget in widgets:
+            widget.configure(cursor="hand2")
             widget.bind("<Button-1>", lambda _e, k=key: self._select_mode(k))
-        self.mode_radios[key] = radio
-        self.mode_frames[key] = frame
+            widget.bind("<Enter>", lambda _e, k=key: self._hover_mode(k, True))
+            widget.bind("<Leave>", lambda _e, k=key: self._hover_mode(k, False))
+        self._paint_mode_card(card, self.mode_var.get() == key, self.mode_var.get() == key)
+
+    def _paint_mode_card(self, card, active: bool, dark: bool) -> None:
+        try:
+            card["frame"].configure(fg_color=T.BLACK if dark else T.WHITE)
+            card["title"].configure(text_color=T.WHITE if dark else T.BLACK)
+            card["desc"].configure(
+                text_color=T.WHITE if dark else T.BLACK,
+                fg_color=T.BLACK if dark else T.WHITE,
+            )
+            card["icon_frame"].configure(border_color=T.WHITE if dark else T.BLACK)
+            card["check_frame"].configure(
+                fg_color=T.PINK if active else (T.BLACK if dark else T.WHITE),
+                border_color=T.PINK if active else (T.WHITE if dark else T.BLACK),
+            )
+            card["check_mark"].configure(text="✓" if dark else "", text_color=T.WHITE)
+            if card["badge_hl"]:
+                card["badge"].configure(fg_color=T.YELLOW, text_color=T.BLACK)
+            else:
+                card["badge"].configure(
+                    fg_color=T.WHITE if dark else T.BLACK,
+                    text_color=T.BLACK if dark else T.WHITE,
+                )
+            for tag in card["tags"]:
+                tag.configure(
+                    fg_color=T.WHITE if dark else T.BLACK,
+                    text_color=T.BLACK if dark else T.WHITE,
+                )
+        except Exception:
+            pass
+
+    def _hover_mode(self, key: str, hovering: bool) -> None:
+        if self._busy or key not in self.mode_cards:
+            return
         if self.mode_var.get() == key:
-            self._highlight_mode(key)
+            return
+        self._paint_mode_card(self.mode_cards[key], False, hovering)
 
     def _highlight_mode(self, key: str) -> None:
-        # Only paint the border: every radio shares mode_var, so setting it is
-        # what checks one of them.
-        for name, frame in self.mode_frames.items():
-            frame.configure(
-                border_color=T.ACCENT if name == key else T.BORDER
+        for name, card in self.mode_cards.items():
+            self._paint_mode_card(card, name == key, name == key)
+        self._update_hero_mode()
+
+    def _update_hero_mode(self) -> None:
+        key = self.mode_var.get()
+        glyphs = {"dx11": "▤", "overtone": "✦", "dx12": "▣"}
+        tags_map = {
+            "dx11": ("3DMigoto", "ReShade", "DLSS5"),
+            "overtone": ("Timbre 原生", "按角色", "热重载"),
+            "dx12": ("DX12", "WWMI", "ReShade"),
+        }
+        desc_map = {item[0]: item[2] for item in MODE_OPTIONS}
+        if not hasattr(self, "hero_mode_name"):
+            return
+        self.hero_mode_icon.configure(text=glyphs.get(key, "◆"))
+        self.hero_mode_name.configure(text=MODE_LABELS.get(key, "DX11 XXMI"))
+        self.hero_mode_desc.configure(text=desc_map.get(key, ""))
+        for child in self.hero_tags.winfo_children():
+            child.destroy()
+        for index, tag in enumerate(tags_map.get(key, ())):
+            box = ctk.CTkFrame(
+                self.hero_tags, fg_color=T.BLACK,
+                border_width=T.BORDER_W, border_color=T.WHITE, corner_radius=0,
             )
+            box.grid(row=0, column=index, padx=(0 if index == 0 else 8, 0))
+            ctk.CTkLabel(
+                box, text=tag, height=22, font=T.Fonts.small,
+                fg_color=T.BLACK, text_color=T.WHITE, corner_radius=0,
+            ).pack(padx=6, pady=1)
 
     def _update_mode_specific(self) -> None:
         overtone = self.mode_var.get() == "overtone"
@@ -428,6 +602,8 @@ class LaunchPage(ctk.CTkFrame):
         return f"用 {label} 开始游戏"
 
     def _select_mode(self, key: str) -> None:
+        if self._busy:
+            return
         if self._overtone_only and key != "overtone":
             return
         self.mode_var.set(key)
@@ -571,8 +747,19 @@ class LaunchPage(ctk.CTkFrame):
         )
 
     def _set_banner(self, text: str, tone: str) -> None:
-        if self._alive():
-            self.banner.show(text, tone, auto_hide_ms=None)
+        if not self._alive():
+            return
+        # Readiness messages only update the status chips; action errors use
+        # show_error()/notify() so they still surface in the global banner.
+        if tone == "success":
+            self.window.set_env_state("环境就绪", "success")
+            if hasattr(self, "hero_status_chip"):
+                self._set_chip(self.hero_status_chip, "环境就绪", T.MINT, T.WHITE)
+        else:
+            bg = T.PINK if tone == "error" else T.OCHRE
+            self.window.set_env_state("需要处理", tone if tone in {"warning", "error"} else "info")
+            if hasattr(self, "hero_status_chip"):
+                self._set_chip(self.hero_status_chip, "需要处理", bg, T.WHITE)
 
     # ------------------------------------------------------------------ update
     def _check_updates_async(self) -> None:
@@ -660,8 +847,6 @@ class LaunchPage(ctk.CTkFrame):
             return
         state = "disabled" if busy else "normal"
         self.primary.configure(state=state)
-        for radio in self.mode_radios.values():
-            radio.configure(state=state)
         self.tier_segment.configure(state=state)
         self.follow_tier_check.configure(state=state)
         self.auto_fallback_check.configure(state=state)
@@ -714,9 +899,9 @@ class LaunchPage(ctk.CTkFrame):
         self._ready = ready
         self._prepared_wwmi = self.app.config.wwmi_dir
         saved = "overtone" if self._overtone_only else self.app.config.mode
-        if saved not in self.mode_radios:
-            saved = "dx11" if "dx11" in self.mode_radios else next(
-                iter(self.mode_radios), "overtone"
+        if saved not in self.mode_cards:
+            saved = "dx11" if "dx11" in self.mode_cards else next(
+                iter(self.mode_cards), "overtone"
             )
         self.mode_var.set(saved)
         self._highlight_mode(saved)
@@ -731,6 +916,13 @@ class LaunchPage(ctk.CTkFrame):
         )
         if ready:
             self._start_ready = True
+            self.window.set_env_state("环境就绪", "success")
+            self._set_chip(self.hero_status_chip, "环境就绪", T.MINT, T.WHITE)
+            self._set_chip(
+                self.hero_game_chip,
+                f"游戏 {_short(self.app.config.game_root or '未检测到')}",
+                T.BLACK, T.WHITE,
+            )
             self.primary.configure(
                 text=self._start_text(saved), state="normal", command=self._on_start
             )
@@ -745,7 +937,9 @@ class LaunchPage(ctk.CTkFrame):
                     self.after(200, lambda: self._ask_wwmi(hint))
         elif game_missing:
             self._start_ready = False
-            self.game_value.configure(text="未找到，请选择目录", text_color=T.DANGER)
+            self._set_chip(self.hero_game_chip, "游戏 未找到", T.OCHRE, T.WHITE)
+            self.window.set_env_state("需要目录", "warning")
+            self._set_chip(self.hero_status_chip, "需要目录", T.OCHRE, T.WHITE)
             self.primary.configure(
                 text="选择游戏目录", state="normal", command=self.choose_game
             )
@@ -757,6 +951,8 @@ class LaunchPage(ctk.CTkFrame):
             self._set_status("第一次使用：先告诉我鸣潮装在哪里。")
         else:
             self._start_ready = False
+            self.window.set_env_state("需要设置", "warning")
+            self._set_chip(self.hero_status_chip, "需要设置", T.OCHRE, T.WHITE)
             self.primary.configure(
                 text="选择 WWMI 目录", state="normal", command=self.open_settings
             )
@@ -779,9 +975,9 @@ class LaunchPage(ctk.CTkFrame):
         if isinstance(exc, AppError):
             self._error = exc
             if code == ErrorCode.GAME_NOT_FOUND:
-                self.game_value.configure(
-                    text="未找到，请选择目录", text_color=T.DANGER
-                )
+                self._set_chip(self.hero_game_chip, "游戏 未找到", T.OCHRE, T.WHITE)
+                self.window.set_env_state("需要目录", "warning")
+                self._set_chip(self.hero_status_chip, "需要目录", T.OCHRE, T.WHITE)
                 self.primary.configure(
                     text="选择游戏目录", state="normal", command=self.choose_game
                 )
@@ -821,24 +1017,21 @@ class LaunchPage(ctk.CTkFrame):
         if not self._alive():
             return
         config = self.app.config
-        self.game_value.configure(
-            text=config.game_root or "未检测到",
-            text_color=T.TEXT if config.game_root else T.DANGER,
-        )
         wwmi = Path(config.wwmi_dir) if config.wwmi_dir else None
         mods = count_mod_roots(wwmi / "Mods") if wwmi else None
-        if mods and mods.count:
-            self.mods_value.configure(
-                text=f"已检测到 {mods.count} 个", text_color=T.SUCCESS
+        if hasattr(self, "hero_game_chip"):
+            self._set_chip(
+                self.hero_game_chip,
+                f"游戏 {_short(config.game_root or '未检测到')}",
+                T.BLACK if config.game_root else T.OCHRE,
+                T.WHITE,
             )
-        else:
-            self.mods_value.configure(
-                text="未检测到 Mod（仍可启动）", text_color=T.WARNING
+            self._set_chip(
+                self.hero_mods_chip,
+                f"Mod {mods.count if mods else 0} 个",
+                T.BLACK, T.WHITE,
             )
-        titles = {key: title for key, title, _desc in MODE_OPTIONS}
-        self.mode_value.configure(
-            text=titles.get(self.mode_var.get(), "DX11 XXMI（推荐）")
-        )
+            self._update_hero_mode()
         self.tier_var.set((config.resource_tier or "hd").upper())
         installed: list[str] = []
         if self.report is not None and getattr(self.report, "tiers", None):
@@ -1183,7 +1376,7 @@ class LaunchPage(ctk.CTkFrame):
         labels = {"dx11": "DX11", "dx12": "DX12", "overtone": "DX12 Overtone"}
         mode = labels.get(target, target.upper())
         self._log.info("界面：%s 已启动", mode)
-        if target in self.mode_radios:
+        if target in self.mode_cards:
             self.mode_var.set(target)
             self._highlight_mode(target)
             self._update_mode_specific()
@@ -1242,7 +1435,7 @@ class LaunchPage(ctk.CTkFrame):
         self._set_busy(False)
         self._set_status(f"{label} 没起来，已回到 DX11。原因：{exc}")
         self._set_banner(f"{label} 没起来，已回到 DX11。原因：{exc}", "warning")
-        if "dx11" in self.mode_radios:
+        if "dx11" in self.mode_cards:
             self._select_mode("dx11")
         self._start_ready = True
         self.primary.configure(
@@ -1349,7 +1542,7 @@ class LaunchPage(ctk.CTkFrame):
             self._set_status(text)
             self._set_banner(text, "success")
         saved = self.app.config.mode
-        if saved in self.mode_radios:
+        if saved in self.mode_cards:
             self._select_mode(saved)
         self.refresh()
 
@@ -1485,7 +1678,7 @@ class LaunchPage(ctk.CTkFrame):
 
     def _on_restore_done(self, result: dict) -> None:
         self._set_busy(False)
-        if "dx11" in self.mode_radios:
+        if "dx11" in self.mode_cards:
             self._select_mode("dx11")
         notify(self, "已恢复 DX11 基线，可直接用 XXMI 正常启动。", "success")
         self.refresh()

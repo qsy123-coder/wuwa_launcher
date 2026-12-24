@@ -84,7 +84,8 @@ Python 复刻 Timbre 的部署、启动、档位、Mod 导入/开关/库管理�
 - 启动器退出时不再被后台更新检查持锁阻塞，立即结束隐藏 Timbre。
 - 修复 Mod 管理窗口加载过程中关闭窗口时，后台回调操作已销毁控件触发的
   `_tkinter.TclError`。
-- 界面重构为单窗口单页（左侧导航：启动 / Mod 管理 / 设置 / 备份与回退），
+- 界面重构为单窗口单页（左侧导航：启动 / Mod 管理 / 设置 / 备份与回退），采用极简扁平风
+  （黑白结构、2px 黑描边、零圆角、无阴影渐变，信号粉/薄荷青/亮黄/赭色分工明确），
   Mod、设置、备份页面内嵌在同一窗口，确认与提示改为窗内遮罩 / 横幅，不再弹出
   额外的 `CTkToplevel` 或系统 messagebox。
 - 修复把 zip / exe / 文件夹拖进窗口时启动器直接退出：`WM_DROPFILES` 窗口过程
@@ -93,7 +94,7 @@ Python 复刻 Timbre 的部署、启动、档位、Mod 导入/开关/库管理�
 
 ## 五、验证
 
-- 449 个单元测试通过（`py -3.12 run_tests.py`）。
+- 451 个单元测试通过（`py -3.12 run_tests.py`）。
 - 隔离环境实测（假游戏目录、临时 APPDATA）：隐藏 Timbre 启动 → `runtime_standing`
   → `deploy_runtime`（五件套）→ `set_tier` → `remove_runtime` → `check_updates`
   → `rescan` / `describe_library` / `set_mod_states` 全链路通过。

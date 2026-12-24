@@ -30,6 +30,9 @@ from ..core.reshade_filters import ensure_light_preset, split_paths
 from ..core.xxmi_repair import repair_xxmi
 from . import theme as T
 from .widgets import (
+    FlatButton,
+    FlatSegmented,
+    FlatSwitch,
     ask_confirm,
     choose_from_list,
     notify,
@@ -51,7 +54,7 @@ class SettingsPage(ctk.CTkFrame):
         self.window = window
         self.app: "Application" = window.app
         self.grid_columnconfigure(0, weight=1)
-        self.grid_rowconfigure(1, weight=1)
+        self.grid_rowconfigure(2, weight=1)
 
         config = self.app.config
         self.game_var = ctk.StringVar(value=config.game_root)
@@ -87,31 +90,42 @@ class SettingsPage(ctk.CTkFrame):
         # silently replacing the user's choice with the bundled tree.
         self._non_ascii_warned = False
 
+        head = ctk.CTkFrame(self, fg_color="transparent")
+        head.grid(row=0, column=0, sticky="ew", pady=(0, 20))
+        head.grid_columnconfigure(0, weight=1)
+        ctk.CTkLabel(
+            head,
+            text="设置",
+            anchor="w",
+            font=T.Fonts.display,
+            text_color=T.BLACK,
+        ).grid(row=0, column=0, sticky="w")
+        ctk.CTkLabel(
+            head,
+            text="路径、滤镜、网络与维护。所有更改保存在本地 config.json，切换模式前会自动备份。",
+            anchor="w",
+            justify="left",
+            font=T.Fonts.body,
+            text_color=T.BLACK,
+        ).grid(row=1, column=0, sticky="w", pady=(6, 0))
+
         self._tab_names = ("路径", "滤镜", "网络与高级", "维护")
-        self.tab_bar = ctk.CTkSegmentedButton(
+        self.tab_bar = FlatSegmented(
             self,
             values=list(self._tab_names),
             command=self._switch_tab,
-            font=T.Fonts.body,
-            height=34,
-            fg_color=T.SURFACE_2,
-            selected_color=T.ACCENT,
-            selected_hover_color=T.ACCENT_HOVER,
-            unselected_color=T.SURFACE_2,
-            unselected_hover_color=T.BORDER,
-            text_color=T.TEXT,
         )
-        self.tab_bar.grid(row=0, column=0, sticky="w", pady=(0, 10))
+        self.tab_bar.grid(row=1, column=0, sticky="w", pady=(0, 16))
         self.tab_bar.set(self._tab_names[0])
 
         self.tab_body = ctk.CTkFrame(
             self,
-            corner_radius=T.RADIUS_CARD,
-            fg_color=T.SURFACE,
-            border_width=1,
-            border_color=T.BORDER,
+            corner_radius=0,
+            fg_color=T.WHITE,
+            border_width=T.BORDER_W,
+            border_color=T.BLACK,
         )
-        self.tab_body.grid(row=1, column=0, sticky="nsew")
+        self.tab_body.grid(row=2, column=0, sticky="nsew")
         self.tab_body.grid_columnconfigure(0, weight=1)
         self.tab_body.grid_rowconfigure(0, weight=1)
         self.tab_frames: dict[str, ctk.CTkScrollableFrame] = {}
@@ -126,7 +140,7 @@ class SettingsPage(ctk.CTkFrame):
         self._switch_tab(self._tab_names[0])
 
         footer = ctk.CTkFrame(self, fg_color="transparent")
-        footer.grid(row=2, column=0, sticky="ew", pady=(10, 0))
+        footer.grid(row=3, column=0, sticky="ew", pady=(16, 0))
         footer.grid_columnconfigure(0, weight=1)
         ctk.CTkLabel(
             footer,
@@ -134,23 +148,23 @@ class SettingsPage(ctk.CTkFrame):
             anchor="w",
             justify="left",
             font=T.Fonts.small,
-            text_color=T.TEXT_MUTED,
+            text_color=T.BLACK,
         ).grid(row=0, column=0, sticky="ew")
-        ctk.CTkButton(
+        FlatButton(
             footer,
             text="还原",
-            width=90,
-            height=36,
+            width=96,
+            height=40,
+            variant="secondary",
             command=self._reload_values,
-            **T.secondary_button_kwargs(),
         ).grid(row=0, column=1, padx=(8, 0))
-        ctk.CTkButton(
+        FlatButton(
             footer,
             text="保存设置",
-            width=110,
-            height=36,
+            width=116,
+            height=40,
+            variant="primary",
             command=self.save,
-            **T.primary_button_kwargs(),
         ).grid(row=0, column=2, padx=(8, 0))
 
         self._update_proxy_state()
@@ -204,17 +218,19 @@ class SettingsPage(ctk.CTkFrame):
         ctk.CTkEntry(
             frame,
             textvariable=variable,
-            corner_radius=T.RADIUS_CONTROL,
-            fg_color=T.SURFACE_2,
-            border_color=T.BORDER,
-            text_color=T.TEXT,
+            height=38,
+            corner_radius=0,
+            border_width=T.BORDER_W,
+            fg_color=T.WHITE,
+            border_color=T.BLACK,
+            text_color=T.BLACK,
             font=T.Fonts.body,
         ).grid(row=0, column=1, sticky="ew", padx=(0, 8))
-        ctk.CTkButton(
+        FlatButton(
             frame, text="浏览", width=62, height=34, command=browse,
             **T.secondary_button_kwargs(),
         ).grid(row=0, column=2, padx=(0, 6))
-        ctk.CTkButton(
+        FlatButton(
             frame, text="检测", width=62, height=34, command=detect,
             **T.secondary_button_kwargs(),
         ).grid(row=0, column=3)
@@ -225,9 +241,9 @@ class SettingsPage(ctk.CTkFrame):
             text=text,
             justify="left",
             anchor="w",
-            wraplength=700,
+            wraplength=540,
             font=T.Fonts.small,
-            text_color=T.TEXT_MUTED,
+            text_color=T.BLACK,
         )
         label.grid(**grid_kwargs)
         return label
@@ -235,21 +251,26 @@ class SettingsPage(ctk.CTkFrame):
     def _card(self, parent, row: int, **grid_kwargs):
         frame = ctk.CTkFrame(
             parent,
-            corner_radius=T.RADIUS_CARD,
-            fg_color=T.SURFACE_2,
-            border_width=1,
-            border_color=T.BORDER,
+            corner_radius=0,
+            fg_color=T.WHITE,
+            border_width=T.BORDER_W,
+            border_color=T.BLACK,
         )
         frame.grid(row=row, sticky="ew", **grid_kwargs)
         return frame
 
     def _checkbox(self, parent, text: str, variable, **kwargs):
         kwargs.setdefault("font", T.Fonts.body)
-        kwargs.setdefault("text_color", T.TEXT)
-        kwargs.setdefault("fg_color", T.ACCENT)
-        kwargs.setdefault("hover_color", T.ACCENT_HOVER)
-        kwargs.setdefault("border_color", T.BORDER)
-        kwargs.setdefault("checkmark_color", T.ACCENT_TEXT)
+        kwargs.setdefault("text_color", T.BLACK)
+        kwargs.setdefault("text_color_disabled", T.BLACK)
+        kwargs.setdefault("fg_color", T.BLACK)
+        kwargs.setdefault("hover_color", T.PINK)
+        kwargs.setdefault("border_color", T.BLACK)
+        kwargs.setdefault("border_width", T.BORDER_W)
+        kwargs.setdefault("corner_radius", 0)
+        kwargs.setdefault("checkmark_color", T.WHITE)
+        kwargs.setdefault("checkbox_width", 18)
+        kwargs.setdefault("checkbox_height", 18)
         return ctk.CTkCheckBox(parent, text=text, variable=variable, **kwargs)
 
     # ------------------------------------------------------------------ paths
@@ -266,8 +287,8 @@ class SettingsPage(ctk.CTkFrame):
         self._path_row(parent, 3, "XXMI 启动器", self.xxmi_var, self._browse_xxmi, self._detect_xxmi)
 
         hint = ctk.CTkFrame(
-            parent, corner_radius=T.RADIUS_CARD, fg_color=T.SURFACE_2,
-            border_width=1, border_color=T.BORDER,
+            parent, corner_radius=0, fg_color=T.WHITE,
+            border_width=T.BORDER_W, border_color=T.BLACK,
         )
         hint.grid(row=4, column=0, sticky="ew", padx=14, pady=(16, 8))
         self._help_label(
@@ -291,7 +312,7 @@ class SettingsPage(ctk.CTkFrame):
             ),
             justify="left",
             anchor="w",
-            wraplength=700,
+            wraplength=540,
             text_color=T.TEXT_MUTED,
             font=T.Fonts.small,
         ).pack(anchor="w", pady=(4, 0))
@@ -311,7 +332,7 @@ class SettingsPage(ctk.CTkFrame):
             ),
             justify="left",
             anchor="w",
-            wraplength=700,
+            wraplength=540,
             text_color=T.TEXT_MUTED,
             font=T.Fonts.small,
         ).pack(anchor="w", pady=(4, 0))
@@ -419,22 +440,30 @@ class SettingsPage(ctk.CTkFrame):
             box, text="预设", width=96, anchor="w",
             font=T.Fonts.body, text_color=T.TEXT,
         ).grid(row=2, column=0, sticky="w", pady=6)
+        preset_wrap = ctk.CTkFrame(
+            box, fg_color=T.WHITE, border_width=T.BORDER_W,
+            border_color=T.BLACK, corner_radius=0,
+        )
+        preset_wrap.grid(row=2, column=1, sticky="ew", padx=(0, 8), pady=6)
+        preset_wrap.grid_columnconfigure(0, weight=1)
         self.preset_menu = ctk.CTkOptionMenu(
-            box,
+            preset_wrap,
             values=["（沿用 ReShade.ini 当前预设）"],
             command=self._on_preset_selected,
             width=360,
-            fg_color=T.SURFACE_2,
-            button_color=T.SURFACE_2,
-            button_hover_color=T.BORDER,
-            text_color=T.TEXT,
-            dropdown_fg_color=T.SURFACE,
-            dropdown_hover_color=T.SURFACE_2,
-            dropdown_text_color=T.TEXT,
+            height=34,
+            corner_radius=0,
+            fg_color=T.WHITE,
+            button_color=T.WHITE,
+            button_hover_color=T.YELLOW,
+            text_color=T.BLACK,
+            dropdown_fg_color=T.WHITE,
+            dropdown_hover_color=T.YELLOW,
+            dropdown_text_color=T.BLACK,
             font=T.Fonts.body,
         )
-        self.preset_menu.grid(row=2, column=1, sticky="ew", padx=(0, 8), pady=6)
-        ctk.CTkButton(
+        self.preset_menu.grid(row=0, column=0, sticky="ew", padx=2, pady=2)
+        FlatButton(
             box, text="刷新", width=62, height=34,
             command=self._refresh_preset_menu,
             **T.secondary_button_kwargs(),
@@ -446,10 +475,10 @@ class SettingsPage(ctk.CTkFrame):
         ).grid(row=3, column=0, sticky="w", pady=6)
         ctk.CTkEntry(
             box, textvariable=self.reshade_shader_dirs_var,
-            corner_radius=T.RADIUS_CONTROL, fg_color=T.SURFACE_2,
-            border_color=T.BORDER, text_color=T.TEXT, font=T.Fonts.body,
+            corner_radius=0, border_width=T.BORDER_W, fg_color=T.WHITE,
+            border_color=T.BLACK, text_color=T.BLACK, font=T.Fonts.body,
         ).grid(row=3, column=1, sticky="ew", padx=(0, 8), pady=6)
-        ctk.CTkButton(
+        FlatButton(
             box, text="添加", width=62, height=34, command=self._add_shader_dir,
             **T.secondary_button_kwargs(),
         ).grid(row=3, column=2, sticky="e", pady=6)
@@ -460,10 +489,10 @@ class SettingsPage(ctk.CTkFrame):
         ).grid(row=4, column=0, sticky="w", pady=6)
         ctk.CTkEntry(
             box, textvariable=self.reshade_preset_dirs_var,
-            corner_radius=T.RADIUS_CONTROL, fg_color=T.SURFACE_2,
-            border_color=T.BORDER, text_color=T.TEXT, font=T.Fonts.body,
+            corner_radius=0, border_width=T.BORDER_W, fg_color=T.WHITE,
+            border_color=T.BLACK, text_color=T.BLACK, font=T.Fonts.body,
         ).grid(row=4, column=1, sticky="ew", padx=(0, 8), pady=6)
-        ctk.CTkButton(
+        FlatButton(
             box, text="添加", width=62, height=34, command=self._add_preset_dir,
             **T.secondary_button_kwargs(),
         ).grid(row=4, column=2, sticky="e", pady=6)
@@ -504,8 +533,8 @@ class SettingsPage(ctk.CTkFrame):
         parent.grid_columnconfigure(0, weight=1)
 
         proxy_frame = ctk.CTkFrame(
-            parent, corner_radius=T.RADIUS_CARD, fg_color=T.SURFACE_2,
-            border_width=1, border_color=T.BORDER,
+            parent, corner_radius=0, fg_color=T.WHITE,
+            border_width=T.BORDER_W, border_color=T.BLACK,
         )
         proxy_frame.grid(row=0, column=0, sticky="ew", padx=14, pady=(14, 8))
         proxy_frame.grid_columnconfigure(1, weight=1)
@@ -513,18 +542,11 @@ class SettingsPage(ctk.CTkFrame):
             proxy_frame, text="下载代理", anchor="w", width=96,
             font=T.Fonts.body, text_color=T.TEXT,
         ).grid(row=0, column=0, padx=12, pady=(12, 4), sticky="w")
-        self.proxy_segment = ctk.CTkSegmentedButton(
+        self.proxy_segment = FlatSegmented(
             proxy_frame,
             values=["自动", "手动", "直连"],
             variable=self.proxy_mode_var,
             command=lambda _value: self._update_proxy_state(),
-            font=T.Fonts.body,
-            fg_color=T.SURFACE,
-            selected_color=T.ACCENT,
-            selected_hover_color=T.ACCENT_HOVER,
-            unselected_color=T.SURFACE,
-            unselected_hover_color=T.BORDER,
-            text_color=T.TEXT,
         )
         self.proxy_segment.grid(row=0, column=1, padx=12, pady=(12, 4), sticky="w")
         ctk.CTkLabel(
@@ -535,14 +557,17 @@ class SettingsPage(ctk.CTkFrame):
             proxy_frame,
             textvariable=self.proxy_url_var,
             placeholder_text="http://127.0.0.1:7897",
-            corner_radius=T.RADIUS_CONTROL,
-            fg_color=T.SURFACE,
-            border_color=T.BORDER,
-            text_color=T.TEXT,
+            height=38,
+            corner_radius=0,
+            border_width=T.BORDER_W,
+            fg_color=T.WHITE,
+            border_color=T.BLACK,
+            text_color=T.BLACK,
+            placeholder_text_color=T.BLACK,
             font=T.Fonts.body,
         )
         self.proxy_entry.grid(row=1, column=1, padx=12, pady=4, sticky="ew")
-        self.proxy_test_button = ctk.CTkButton(
+        self.proxy_test_button = FlatButton(
             proxy_frame, text="测试连接", width=94, height=34,
             command=self._test_proxy,
             **T.secondary_button_kwargs(),
@@ -553,14 +578,14 @@ class SettingsPage(ctk.CTkFrame):
             text="",
             anchor="w",
             justify="left",
-            text_color=T.TEXT_MUTED,
+            text_color=T.BLACK,
             font=T.Fonts.small,
         )
         self.proxy_status.grid(row=2, column=0, columnspan=3, padx=12, pady=(0, 10), sticky="ew")
 
         advanced = ctk.CTkFrame(
-            parent, corner_radius=T.RADIUS_CARD, fg_color=T.SURFACE_2,
-            border_width=1, border_color=T.BORDER,
+            parent, corner_radius=0, fg_color=T.WHITE,
+            border_width=T.BORDER_W, border_color=T.BLACK,
         )
         advanced.grid(row=1, column=0, sticky="ew", padx=14, pady=8)
         advanced.grid_columnconfigure(1, weight=1)
@@ -568,24 +593,21 @@ class SettingsPage(ctk.CTkFrame):
             advanced, text="调试日志", anchor="w", width=96,
             font=T.Fonts.body, text_color=T.TEXT,
         ).grid(row=0, column=0, padx=12, pady=(12, 4), sticky="w")
-        ctk.CTkSwitch(
-            advanced,
-            text="写入更多启动器日志",
-            variable=self.debug_var,
-            font=T.Fonts.body,
-            text_color=T.TEXT,
-            progress_color=T.ACCENT,
-            button_color=T.SURFACE,
-            button_hover_color=T.BORDER,
-        ).grid(row=0, column=1, padx=12, pady=(12, 4), sticky="w")
+        debug_row = ctk.CTkFrame(advanced, fg_color="transparent")
+        debug_row.grid(row=0, column=1, padx=12, pady=(12, 4), sticky="w")
+        FlatSwitch(debug_row, variable=self.debug_var).grid(row=0, column=0, padx=(0, 10))
+        ctk.CTkLabel(
+            debug_row, text="写入更多启动器日志",
+            font=T.Fonts.body, text_color=T.BLACK,
+        ).grid(row=0, column=1, sticky="w")
         ctk.CTkLabel(
             advanced, text="备份保留", anchor="w", width=96,
             font=T.Fonts.body, text_color=T.TEXT,
         ).grid(row=1, column=0, padx=12, pady=4, sticky="w")
         ctk.CTkEntry(
             advanced, textvariable=self.backup_keep_var, width=80,
-            corner_radius=T.RADIUS_CONTROL, fg_color=T.SURFACE,
-            border_color=T.BORDER, text_color=T.TEXT, font=T.Fonts.body,
+            corner_radius=0, border_width=T.BORDER_W, fg_color=T.WHITE,
+            border_color=T.BLACK, text_color=T.BLACK, font=T.Fonts.body,
         ).grid(row=1, column=1, padx=12, pady=4, sticky="w")
         ctk.CTkLabel(
             advanced, text="附加参数", anchor="w", width=96,
@@ -595,8 +617,8 @@ class SettingsPage(ctk.CTkFrame):
             advanced,
             textvariable=self.extra_args_var,
             placeholder_text="例如 -SkipSplash",
-            corner_radius=T.RADIUS_CONTROL, fg_color=T.SURFACE,
-            border_color=T.BORDER, text_color=T.TEXT, font=T.Fonts.body,
+            corner_radius=0, border_width=T.BORDER_W, fg_color=T.WHITE,
+            border_color=T.BLACK, text_color=T.BLACK, font=T.Fonts.body,
         ).grid(row=2, column=1, padx=12, pady=(4, 12), sticky="ew")
         self._help_label(
             advanced,
@@ -624,12 +646,12 @@ class SettingsPage(ctk.CTkFrame):
             ("从本地 zip 部署", self._deploy_local_zip),
         ]
         for index, (text, command) in enumerate(buttons):
-            ctk.CTkButton(
+            FlatButton(
                 grid,
                 text=text,
-                height=36,
+                height=46,
+                variant="secondary",
                 command=self._guard(command),
-                **T.secondary_button_kwargs(),
             ).grid(row=index // 2, column=index % 2, padx=4, pady=4, sticky="ew")
 
         extra_row = (len(buttons) + 1) // 2
@@ -647,12 +669,12 @@ class SettingsPage(ctk.CTkFrame):
             ("打开 ReShade 下载页", self._open_reshade_page),
         ]
         for index, (text, command) in enumerate(extra_buttons):
-            ctk.CTkButton(
+            FlatButton(
                 extra,
                 text=text,
-                height=36,
+                height=46,
+                variant="secondary",
                 command=self._guard(command),
-                **T.secondary_button_kwargs(),
             ).grid(row=index // 2, column=index % 2, padx=4, pady=4, sticky="ew")
 
         coexist_row = ctk.CTkFrame(grid, fg_color="transparent")
@@ -681,8 +703,8 @@ class SettingsPage(ctk.CTkFrame):
         ).grid(row=0, column=1, sticky="e", padx=(8, 4))
         ctk.CTkEntry(
             coexist_row, textvariable=self.coexist_delay_var, width=70,
-            corner_radius=T.RADIUS_CONTROL, fg_color=T.SURFACE_2,
-            border_color=T.BORDER, text_color=T.TEXT, font=T.Fonts.body,
+            corner_radius=0, border_width=T.BORDER_W, fg_color=T.WHITE,
+            border_color=T.BLACK, text_color=T.BLACK, font=T.Fonts.body,
         ).grid(row=0, column=2, sticky="e")
 
     def _guard(self, command):

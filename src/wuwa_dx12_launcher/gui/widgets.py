@@ -9,21 +9,284 @@ import customtkinter as ctk
 from ..core.errors import AppError
 from . import theme as T
 
-COLOR_OK = "#4ade80"
-COLOR_WARN = "#fbbf24"
-COLOR_ERROR = "#f87171"
-COLOR_IDLE = "#6b7280"
+COLOR_OK = T.MINT
+COLOR_WARN = T.OCHRE
+COLOR_ERROR = T.PINK
+COLOR_IDLE = T.BLACK
 
 _TONES = {
-    "info": T.ACCENT,
-    "success": T.SUCCESS,
-    "warning": T.WARNING,
-    "error": T.DANGER,
+    "info": T.BLACK,
+    "success": T.MINT,
+    "warning": T.OCHRE,
+    "error": T.PINK,
 }
 
 
+class FlatButton(ctk.CTkButton):
+    """Flat button with invert-on-hover and pink-on-press states.
+
+    variant:
+      primary   black fill / white text, hover inverts to white / black
+      secondary white fill / black text, hover inverts to black / white
+      segment   borderless white cell; selected = black fill / white text
+      nav       sidebar item on black; selected / hover = white fill / black text
+    """
+
+    def __init__(self, master, *args, variant: str | None = None, **kwargs) -> None:
+        if variant is None:
+            variant = "primary" if kwargs.get("fg_color") in {
+                T.BLACK,
+                T.ACCENT,
+                T.PINK,
+            } else "secondary"
+        self._flat_variant = variant
+        self._flat_hover = False
+        self._flat_selected = False
+        kwargs.setdefault("corner_radius", 0)
+        if variant == "segment":
+            kwargs.setdefault("border_width", 0)
+            kwargs.setdefault("fg_color", T.WHITE)
+            kwargs.setdefault("hover_color", T.BLACK)
+            kwargs.setdefault("text_color", T.BLACK)
+            kwargs.setdefault("border_color", T.BLACK)
+        else:
+            kwargs.setdefault("border_width", T.BORDER_W)
+            kwargs.setdefault("border_color", T.BLACK)
+            kwargs.setdefault("fg_color", T.WHITE)
+            kwargs.setdefault("hover_color", T.BLACK)
+            kwargs.setdefault("text_color", T.BLACK)
+        kwargs.setdefault("font", getattr(T.Fonts, "button", None))
+        if kwargs.get("font") is None:
+            kwargs.pop("font", None)
+        kwargs.setdefault(
+            "text_color_disabled",
+            T.WHITE if variant in {"primary", "nav"} else T.BLACK,
+        )
+        super().__init__(master, *args, **kwargs)
+        self._apply_flat("normal")
+
+    def _flat_colors(self, mode: str) -> tuple[str, str, str]:
+        variant = self._flat_variant
+        if variant == "primary":
+            if mode == "hover":
+                return T.WHITE, T.BLACK, T.BLACK
+            if mode == "active":
+                return T.PINK, T.WHITE, T.PINK
+            return T.BLACK, T.WHITE, T.BLACK
+        if variant == "nav":
+            if mode == "active":
+                return T.PINK, T.WHITE, T.PINK
+            if self._flat_selected or mode == "hover":
+                return T.WHITE, T.BLACK, T.WHITE
+            return T.BLACK, T.WHITE, T.BLACK
+        if variant == "segment":
+            if mode == "active":
+                return T.PINK, T.WHITE, T.PINK
+            if self._flat_selected or mode == "hover":
+                return T.BLACK, T.WHITE, T.BLACK
+            return T.WHITE, T.BLACK, T.WHITE
+        if mode == "hover":
+            return T.BLACK, T.WHITE, T.BLACK
+        if mode == "active":
+            return T.PINK, T.WHITE, T.PINK
+        return T.WHITE, T.BLACK, T.BLACK
+
+    def _apply_flat(self, mode: str) -> None:
+        try:
+            bg, fg, border = self._flat_colors(mode)
+            self.configure(
+                fg_color=bg,
+                hover_color=bg,
+                text_color=fg,
+                border_color=border,
+            )
+        except Exception:
+            pass
+
+    # Override CTkButton internal hover / click handlers.
+    def _on_enter(self, event=None) -> None:
+        if self._state != "disabled":
+            self._flat_hover = True
+            self._apply_flat("hover")
+
+    def _on_leave(self, event=None) -> None:
+        self._flat_hover = False
+        self._apply_flat("normal")
+
+    def _clicked(self, event=None) -> None:
+        if self._state != "disabled":
+            self._apply_flat("active")
+            try:
+                self.after(140, self._flat_after_click)
+            except Exception:
+                pass
+            if self._command is not None:
+                self._command()
+
+    def _flat_after_click(self) -> None:
+        try:
+            if not self.winfo_exists():
+                return
+        except Exception:
+            return
+        self._apply_flat("hover" if self._flat_hover else "normal")
+
+    def set_selected(self, selected: bool) -> None:
+        self._flat_selected = bool(selected)
+        self._apply_flat("hover" if self._flat_hover else "normal")
+
+
+class FlatSwitch(ctk.CTkFrame):
+    """Square flat toggle switch (white track / black knob, on = black track)."""
+
+    def __init__(
+        self,
+        master,
+        variable: tk.BooleanVar | None = None,
+        command: Callable[[], None] | None = None,
+        **kwargs,
+    ) -> None:
+        kwargs.setdefault("width", 44)
+        kwargs.setdefault("height", 24)
+        kwargs.setdefault("fg_color", T.WHITE)
+        kwargs.setdefault("border_width", T.BORDER_W)
+        kwargs.setdefault("border_color", T.BLACK)
+        kwargs.setdefault("corner_radius", 0)
+        super().__init__(master, **kwargs)
+        self.grid_propagate(False)
+        self._var = variable if variable is not None else ctk.BooleanVar(value=False)
+        self._command = command
+        self._knob = ctk.CTkFrame(
+            self, width=12, height=12, fg_color=T.BLACK,
+            corner_radius=0, border_width=0,
+        )
+        self._knob.place(relx=0.18, rely=0.5, anchor="center", relwidth=0.30, relheight=0.56)
+        for widget in (self, self._knob):
+            widget.configure(cursor="hand2")
+            widget.bind("<Button-1>", self._toggle)
+            widget.bind("<Enter>", self._on_enter)
+            widget.bind("<Leave>", self._on_leave)
+        try:
+            self._var.trace_add("write", lambda *_: self._refresh())
+        except Exception:
+            pass
+        self._refresh()
+
+    def _on_enter(self, _event=None) -> None:
+        try:
+            self.configure(border_color=T.PINK)
+        except Exception:
+            pass
+
+    def _on_leave(self, _event=None) -> None:
+        try:
+            self.configure(border_color=T.BLACK)
+        except Exception:
+            pass
+
+    def _toggle(self, _event=None) -> None:
+        self._var.set(not bool(self._var.get()))
+        self._refresh()
+        if self._command is not None:
+            self._command()
+
+    def _refresh(self) -> None:
+        try:
+            on = bool(self._var.get())
+            self.configure(fg_color=T.BLACK if on else T.WHITE)
+            self._knob.configure(fg_color=T.WHITE if on else T.BLACK)
+            self._knob.place_configure(relx=0.82 if on else 0.18)
+        except Exception:
+            pass
+
+    def set(self, value: bool) -> None:
+        self._var.set(bool(value))
+        self._refresh()
+
+
+class FlatSegmented(ctk.CTkFrame):
+    """Segmented control built from flat cells (replaces CTkSegmentedButton)."""
+
+    def __init__(
+        self,
+        master,
+        values: Sequence[str],
+        variable: tk.StringVar | None = None,
+        command: Callable[[str], None] | None = None,
+        **kwargs,
+    ) -> None:
+        kwargs.setdefault("fg_color", T.WHITE)
+        kwargs.setdefault("border_width", T.BORDER_W)
+        kwargs.setdefault("border_color", T.BLACK)
+        kwargs.setdefault("corner_radius", 0)
+        super().__init__(master, **kwargs)
+        self._values = list(values)
+        self._var = variable if variable is not None else ctk.StringVar(
+            value=self._values[0] if self._values else ""
+        )
+        self._command = command
+        self._buttons: dict[str, FlatButton] = {}
+        self._state = "normal"
+        self._rebuild()
+        try:
+            self._var.trace_add("write", lambda *_: self._sync())
+        except Exception:
+            pass
+        self._sync()
+
+    def _rebuild(self) -> None:
+        for child in self.winfo_children():
+            child.destroy()
+        self._buttons.clear()
+        for index, value in enumerate(self._values):
+            button = FlatButton(
+                self,
+                text=value,
+                variant="segment",
+                height=34,
+                width=72,
+                font=getattr(T.Fonts, "button", None),
+                command=lambda v=value: self._select(v),
+            )
+            if getattr(T.Fonts, "button", None) is None:
+                button.configure(font=None)
+            button.grid(row=0, column=index, sticky="ew")
+            self.grid_columnconfigure(index, weight=1)
+            self._buttons[value] = button
+            if self._state == "disabled":
+                button.configure(state="disabled")
+
+    def _select(self, value: str) -> None:
+        if self._state == "disabled":
+            return
+        self._var.set(value)
+        if self._command is not None:
+            self._command(value)
+
+    def _sync(self) -> None:
+        current = self._var.get()
+        for value, button in self._buttons.items():
+            button.set_selected(value == current)
+
+    def set(self, value: str) -> None:
+        self._var.set(value)
+        self._sync()
+
+    def configure(self, values=None, state=None, **kwargs) -> None:
+        if values is not None:
+            self._values = list(values)
+            self._rebuild()
+        if state is not None:
+            self._state = state
+            for button in self._buttons.values():
+                button.configure(state=state)
+        if kwargs:
+            super().configure(**kwargs)
+        self._sync()
+
+
 class StatusCard(ctk.CTkFrame):
-    """Compact environment status row with an optional fix action."""
+    """Environment status card: white block, 2px black border."""
 
     def __init__(
         self,
@@ -32,31 +295,31 @@ class StatusCard(ctk.CTkFrame):
         fix_command: Callable[[], None] | None = None,
         **kwargs,
     ) -> None:
-        kwargs.setdefault("corner_radius", T.RADIUS_CARD)
-        kwargs.setdefault("fg_color", T.SURFACE)
-        kwargs.setdefault("border_width", 1)
-        kwargs.setdefault("border_color", T.BORDER)
+        kwargs.setdefault("corner_radius", 0)
+        kwargs.setdefault("fg_color", T.WHITE)
+        kwargs.setdefault("border_width", T.BORDER_W)
+        kwargs.setdefault("border_color", T.BLACK)
         super().__init__(master, **kwargs)
         self.grid_columnconfigure(1, weight=1)
         self._fix_command = fix_command
 
         self.dot = ctk.CTkLabel(
             self,
-            text="●",
-            width=18,
-            font=ctk.CTkFont(size=14, weight="bold"),
-            text_color=T.IDLE,
+            text="■",
+            width=14,
+            font=ctk.CTkFont(size=10, weight="bold"),
+            text_color=T.BLACK,
         )
-        self.dot.grid(row=0, column=0, rowspan=2, padx=(14, 6), pady=10, sticky="n")
+        self.dot.grid(row=0, column=0, rowspan=2, padx=(16, 8), pady=12, sticky="n")
 
         self.title_label = ctk.CTkLabel(
             self,
             text=title,
             anchor="w",
-            font=T.Fonts.body,
-            text_color=T.TEXT,
+            font=T.Fonts.label,
+            text_color=T.BLACK,
         )
-        self.title_label.grid(row=0, column=1, sticky="ew", pady=(10, 0))
+        self.title_label.grid(row=0, column=1, sticky="ew", pady=(12, 0))
 
         self.detail_label = ctk.CTkLabel(
             self,
@@ -65,19 +328,20 @@ class StatusCard(ctk.CTkFrame):
             justify="left",
             wraplength=320,
             font=T.Fonts.small,
-            text_color=T.TEXT_MUTED,
+            text_color=T.BLACK,
         )
-        self.detail_label.grid(row=1, column=1, sticky="ew", pady=(0, 10))
+        self.detail_label.grid(row=1, column=1, sticky="ew", pady=(2, 12))
 
-        self.fix_button = ctk.CTkButton(
+        self.fix_button = FlatButton(
             self,
             text="修复",
             width=64,
-            height=28,
+            height=30,
+            variant="secondary",
+            font=T.Fonts.small,
             command=self._on_fix,
-            **T.secondary_button_kwargs(),
         )
-        self.fix_button.grid(row=0, column=2, rowspan=2, padx=(8, 12))
+        self.fix_button.grid(row=0, column=2, rowspan=2, padx=(8, 14))
         self.fix_button.grid_remove()
 
     def _on_fix(self) -> None:
@@ -92,7 +356,7 @@ class StatusCard(ctk.CTkFrame):
         fix_command: Callable[[], None] | None = None,
         warn: bool = False,
     ) -> None:
-        color = T.SUCCESS if ok else (T.WARNING if warn else T.DANGER)
+        color = T.MINT if ok else (T.OCHRE if warn else T.PINK)
         self.dot.configure(text_color=color)
         self.detail_label.configure(text=detail)
         command = fix_command or self._fix_command
@@ -103,19 +367,19 @@ class StatusCard(ctk.CTkFrame):
             self.fix_button.grid_remove()
 
     def set_idle(self, detail: str = "—") -> None:
-        self.dot.configure(text_color=T.IDLE)
+        self.dot.configure(text_color=T.BLACK)
         self.detail_label.configure(text=detail)
         self.fix_button.grid_remove()
 
 
 class InlineBanner(ctk.CTkFrame):
-    """Single-line (wrapping) notification inside the window, no dialog."""
+    """Flat notification banner inside the window (no dialog)."""
 
     def __init__(self, master, **kwargs) -> None:
-        kwargs.setdefault("corner_radius", T.RADIUS_CONTROL)
-        kwargs.setdefault("fg_color", T.SURFACE)
-        kwargs.setdefault("border_width", 1)
-        kwargs.setdefault("border_color", T.BORDER)
+        kwargs.setdefault("corner_radius", 0)
+        kwargs.setdefault("fg_color", T.WHITE)
+        kwargs.setdefault("border_width", T.BORDER_W)
+        kwargs.setdefault("border_color", T.BLACK)
         super().__init__(master, **kwargs)
         self.grid_columnconfigure(1, weight=1)
         self._hide_job: str | None = None
@@ -123,12 +387,12 @@ class InlineBanner(ctk.CTkFrame):
 
         self.dot = ctk.CTkLabel(
             self,
-            text="●",
+            text="■",
             width=16,
             font=T.Fonts.small,
-            text_color=T.ACCENT,
+            text_color=T.BLACK,
         )
-        self.dot.grid(row=0, column=0, padx=(12, 6), pady=8)
+        self.dot.grid(row=0, column=0, padx=(14, 8), pady=10)
 
         self.label = ctk.CTkLabel(
             self,
@@ -136,19 +400,20 @@ class InlineBanner(ctk.CTkFrame):
             anchor="w",
             justify="left",
             font=T.Fonts.body,
-            text_color=T.TEXT,
+            text_color=T.BLACK,
         )
-        self.label.grid(row=0, column=1, sticky="ew", pady=8)
+        self.label.grid(row=0, column=1, sticky="ew", pady=10)
 
-        self.close_button = ctk.CTkButton(
+        self.close_button = FlatButton(
             self,
             text="×",
-            width=28,
-            height=28,
+            width=30,
+            height=30,
+            variant="secondary",
+            font=T.Fonts.small,
             command=self.hide,
-            **T.ghost_button_kwargs(),
         )
-        self.close_button.grid(row=0, column=2, padx=(4, 8), pady=4)
+        self.close_button.grid(row=0, column=2, padx=(6, 10), pady=6)
         self.bind("<Configure>", self._on_resize)
         self.grid_remove()
 
@@ -163,7 +428,7 @@ class InlineBanner(ctk.CTkFrame):
             physical_width = self.winfo_width()
             if physical_width <= 100:
                 physical_width = int(self.master.winfo_width() * scale) if self.master else 800
-            logical_width = max(200.0, physical_width / scale - 80)
+            logical_width = max(200.0, physical_width / scale - 100)
             font = self.label._font
             lines = 0
             for paragraph in self._text.split("\n") or [""]:
@@ -197,7 +462,7 @@ class InlineBanner(ctk.CTkFrame):
                 pass
             self._hide_job = None
         self._text = text
-        self.dot.configure(text_color=_TONES.get(tone, T.ACCENT))
+        self.dot.configure(text_color=_TONES.get(tone, T.BLACK))
         self.label.configure(text=text)
         self.grid()
         self.after_idle(self._layout)
@@ -250,7 +515,7 @@ def _notify(
 
 
 def notify(parent, text: str, tone: str = "info", title: str = "") -> None:
-    """Show an in-window notification; falls back to a banner-less no-op."""
+    """Show an in-window notification."""
     _notify(parent, text, tone, title=title, auto_hide_ms=None if tone == "error" else 5000)
 
 
@@ -318,7 +583,7 @@ def choose_from_list(
         return choices[0]
 
     host = parent.winfo_toplevel()
-    overlay = ctk.CTkFrame(host, fg_color=("#c8ccd4", "#070a0e"), corner_radius=0)
+    overlay = ctk.CTkFrame(host, fg_color=T.BLACK, corner_radius=0)
     overlay.place(relx=0, rely=0, relwidth=1, relheight=1)
     overlay.lift()
     overlay.grid_rowconfigure(1, weight=1)
@@ -326,10 +591,10 @@ def choose_from_list(
 
     card = ctk.CTkFrame(
         overlay,
-        fg_color=T.SURFACE,
-        border_width=1,
-        border_color=T.BORDER,
-        corner_radius=T.RADIUS_CARD,
+        fg_color=T.WHITE,
+        border_width=T.BORDER_W,
+        border_color=T.WHITE,
+        corner_radius=0,
     )
     card.grid(row=1, column=1, padx=40, pady=40, sticky="nsew")
     card.grid_rowconfigure(1, weight=1)
@@ -340,11 +605,11 @@ def choose_from_list(
         text=title,
         anchor="w",
         font=T.Fonts.section,
-        text_color=T.TEXT,
-    ).grid(row=0, column=0, padx=18, pady=(16, 8), sticky="ew")
+        text_color=T.BLACK,
+    ).grid(row=0, column=0, padx=20, pady=(18, 8), sticky="ew")
 
-    list_frame = ctk.CTkScrollableFrame(card, fg_color="transparent")
-    list_frame.grid(row=1, column=0, padx=12, pady=4, sticky="nsew")
+    list_frame = ctk.CTkScrollableFrame(card, fg_color=T.WHITE)
+    list_frame.grid(row=1, column=0, padx=14, pady=4, sticky="nsew")
     list_frame.grid_columnconfigure(0, weight=1)
 
     selected = tk.IntVar(master=host, value=1)
@@ -357,13 +622,19 @@ def choose_from_list(
             value=index,
             anchor="w",
             font=T.Fonts.body,
-            text_color=T.TEXT,
-            fg_color=T.ACCENT,
-            hover_color=T.ACCENT_HOVER,
-        ).grid(row=index - 1, column=0, padx=8, pady=5, sticky="ew")
+            text_color=T.BLACK,
+            fg_color=T.PINK,
+            hover_color=T.PINK,
+            border_color=T.BLACK,
+            corner_radius=0,
+            radiobutton_width=18,
+            radiobutton_height=18,
+            border_width_unchecked=2,
+            border_width_checked=2,
+        ).grid(row=index - 1, column=0, padx=8, pady=6, sticky="ew")
 
     footer = ctk.CTkFrame(card, fg_color="transparent")
-    footer.grid(row=2, column=0, padx=18, pady=(8, 16), sticky="ew")
+    footer.grid(row=2, column=0, padx=20, pady=(8, 18), sticky="ew")
     footer.grid_columnconfigure(0, weight=1)
 
     def cancel() -> None:
@@ -372,13 +643,11 @@ def choose_from_list(
     def accept() -> None:
         done.set(int(selected.get()))
 
-    ctk.CTkButton(
-        footer, text="取消", width=90, height=34, command=cancel,
-        **T.secondary_button_kwargs(),
+    FlatButton(
+        footer, text="取消", width=96, height=38, variant="secondary", command=cancel,
     ).grid(row=0, column=1, padx=(8, 0))
-    ctk.CTkButton(
-        footer, text="选择", width=90, height=34, command=accept,
-        **T.primary_button_kwargs(),
+    FlatButton(
+        footer, text="选择", width=96, height=38, variant="primary", command=accept,
     ).grid(row=0, column=2, padx=(8, 0))
 
     result: object | None = None

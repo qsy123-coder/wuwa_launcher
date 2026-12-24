@@ -1,4 +1,4 @@
-"""Backup & restore page."""
+"""Backup & restore page (flat Swiss style)."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 import customtkinter as ctk
 
 from . import theme as T
-from .widgets import ask_confirm, show_error
+from .widgets import FlatButton, ask_confirm, show_error
 
 if TYPE_CHECKING:
     from ..app import Application
@@ -25,32 +25,38 @@ class BackupPage(ctk.CTkFrame):
         self.grid_columnconfigure(0, weight=1)
         self.grid_rowconfigure(1, weight=1)
 
-        header = ctk.CTkFrame(self, fg_color="transparent")
-        header.grid(row=0, column=0, sticky="ew", pady=(0, 10))
-        header.grid_columnconfigure(0, weight=1)
+        head = ctk.CTkFrame(self, fg_color="transparent")
+        head.grid(row=0, column=0, sticky="ew", pady=(0, 20))
+        head.grid_columnconfigure(0, weight=1)
         ctk.CTkLabel(
-            header,
+            head,
+            text="备份与回退",
+            anchor="w",
+            font=T.Fonts.display,
+            text_color=T.BLACK,
+        ).grid(row=0, column=0, sticky="w")
+        FlatButton(
+            head,
+            text="▣  打开备份目录",
+            width=150,
+            height=44,
+            variant="secondary",
+            command=lambda: self.app.launcher.open_path(self.app.paths.backups),
+        ).grid(row=0, column=1, padx=(16, 0), sticky="e")
+        ctk.CTkLabel(
+            head,
             text="每次写入 ini 或部署 add-on 前都会生成备份；恢复前会自动再备份一次当前状态。",
             anchor="w",
             justify="left",
-            font=T.Fonts.small,
-            text_color=T.TEXT_MUTED,
-        ).grid(row=0, column=0, sticky="w")
-        ctk.CTkButton(
-            header,
-            text="打开备份目录",
-            width=120,
-            height=34,
-            command=lambda: self.app.launcher.open_path(self.app.paths.backups),
-            **T.secondary_button_kwargs(),
-        ).grid(row=0, column=1, padx=(8, 0))
+            font=T.Fonts.body,
+            text_color=T.BLACK,
+        ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(8, 0))
 
         self.scroll = ctk.CTkScrollableFrame(
             self,
-            fg_color=T.SURFACE,
-            corner_radius=T.RADIUS_CARD,
-            border_width=1,
-            border_color=T.BORDER,
+            fg_color=T.WHITE,
+            corner_radius=0,
+            border_width=0,
         )
         self.scroll.grid(row=1, column=0, sticky="nsew")
         self.scroll.grid_columnconfigure(0, weight=1)
@@ -68,26 +74,60 @@ class BackupPage(ctk.CTkFrame):
                 self.scroll,
                 text="暂无备份。部署、启动或修改配置后会在这里出现。",
                 font=T.Fonts.body,
-                text_color=T.TEXT_MUTED,
+                text_color=T.BLACK,
             ).grid(row=0, column=0, padx=16, pady=24, sticky="w")
             return
 
         for index, info in enumerate(backups):
             row = ctk.CTkFrame(
                 self.scroll,
-                corner_radius=T.RADIUS_CONTROL,
-                fg_color=T.SURFACE_2,
+                corner_radius=0,
+                fg_color=T.WHITE,
+                border_width=T.BORDER_W,
+                border_color=T.BLACK,
             )
-            row.grid(row=index, column=0, sticky="ew", padx=8, pady=4)
-            row.grid_columnconfigure(0, weight=1)
-            title = f"{info.created}  {('[' + info.tag + ']') if info.tag else ''}"
+            row.grid(row=index, column=0, sticky="ew", pady=(0, 12))
+            row.grid_columnconfigure(1, weight=1)
             ctk.CTkLabel(
                 row,
-                text=title,
+                text="▣",
+                width=44,
+                height=44,
+                font=ctk.CTkFont(size=16, weight="bold"),
+                fg_color=T.BLACK,
+                text_color=T.WHITE,
+                corner_radius=0,
+            ).grid(row=0, column=0, rowspan=2, padx=(16, 14), pady=16)
+
+            title_row = ctk.CTkFrame(row, fg_color="transparent")
+            title_row.grid(row=0, column=1, sticky="w", pady=(16, 0))
+            ctk.CTkLabel(
+                title_row,
+                text=info.created,
                 anchor="w",
-                font=T.Fonts.body,
-                text_color=T.TEXT,
-            ).grid(row=0, column=0, padx=12, pady=(10, 0), sticky="w")
+                font=T.Fonts.button,
+                text_color=T.BLACK,
+            ).grid(row=0, column=0)
+            if info.tag:
+                ctk.CTkLabel(
+                    title_row,
+                    text=info.tag,
+                    height=22,
+                    corner_radius=0,
+                    font=T.Fonts.small,
+                    fg_color=T.BLACK,
+                    text_color=T.WHITE,
+                ).grid(row=0, column=1, padx=(10, 0))
+            ctk.CTkLabel(
+                title_row,
+                text=f"{len(info.entries)} 项",
+                height=22,
+                corner_radius=0,
+                font=T.Fonts.small,
+                fg_color=T.YELLOW,
+                text_color=T.BLACK,
+            ).grid(row=0, column=2, padx=(8, 0))
+
             sources = "\n".join(
                 str(entry.get("source", "")) for entry in info.entries[:4]
             )
@@ -98,17 +138,17 @@ class BackupPage(ctk.CTkFrame):
                 text=sources or "（空）",
                 anchor="w",
                 justify="left",
-                text_color=T.TEXT_MUTED,
+                text_color=T.BLACK,
                 font=T.Fonts.small,
-            ).grid(row=1, column=0, padx=12, pady=(2, 10), sticky="w")
-            ctk.CTkButton(
+            ).grid(row=1, column=1, sticky="w", pady=(4, 16))
+            FlatButton(
                 row,
-                text="恢复",
-                width=74,
-                height=32,
+                text="◷  恢复",
+                width=110,
+                height=42,
+                variant="secondary",
                 command=lambda item=info, widget=row: self._restore(item, widget),
-                **T.secondary_button_kwargs(),
-            ).grid(row=0, column=1, rowspan=2, padx=12)
+            ).grid(row=0, column=2, rowspan=2, padx=16)
 
     def _restore(self, info, row) -> None:
         if not ask_confirm(
