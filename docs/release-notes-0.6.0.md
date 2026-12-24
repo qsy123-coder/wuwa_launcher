@@ -10,7 +10,9 @@ Python 复刻 Timbre 的部署、启动、档位、Mod 导入/开关/库管理�
 ## 一、Overtone 启动与部署改走 Timbre 原生
 
 - 隐藏启动 `payload\timbre\timbre.exe`（WebView2 `--remote-debugging-port`，
-  只监听 `127.0.0.1`，窗口/托盘由现有窗口守卫隐藏）。
+  只监听 `127.0.0.1`，窗口/托盘由现有窗口守卫隐藏）。启动器以管理员权限运行时，
+  通过 explorer 中权限令牌的隐藏宿主（`--timbre-host`）拉起 Timbre，避免 WebView2
+  在提权进程里拒绝创建浏览器进程、DevTools 页面不就绪。
 - 部署：调用原生 `deploy_runtime`（不再由启动器按哈希复制文件）；状态读取
   `runtime_standing` / `runtime_launcher` / `runtime_settings` /
   `runtime_diagnostics` / `runtime_wanted`。
@@ -55,7 +57,7 @@ Python 复刻 Timbre 的部署、启动、档位、Mod 导入/开关/库管理�
 
 ## 五、验证
 
-- 409 个单元测试通过（`py -3.12 run_tests.py`）。
+- 412 个单元测试通过（`py -3.12 run_tests.py`）。
 - 隔离环境实测（假游戏目录、临时 APPDATA）：隐藏 Timbre 启动 → `runtime_standing`
   → `deploy_runtime`（五件套）→ `set_tier` → `remove_runtime` → `check_updates`
   → `rescan` / `describe_library` / `set_mod_states` 全链路通过。

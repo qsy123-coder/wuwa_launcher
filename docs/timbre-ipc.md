@@ -165,3 +165,21 @@ py -3.12 tools\timbre_probe.py --timbre-dir "F:\tmp\timbre-ext-1223" --library "
    `set_runtime` 的 key/value、`mod_pane`/`mod_switches` 的 `names` 语义、
    `mod_press_switches.set`、`release_list.since`（`ReleaseOf` 结构）、
    `install_update` 在存在更新版本时的实际安装落点。
+
+
+## 8. 补充：提权场景与启动器宿主（2026-12-24 真机验收发现）
+
+- WebView2 不能在管理员（高完整性）进程里创建浏览器进程：提权启动器直接
+  `Popen(timbre.exe)` 时 Timbre 继承提权令牌，DevTools 页面 90s 不就绪，
+  `deploy_runtime`/`look_at_releases` 全部失败。
+- 解决：提权启动器用 `medium_process.spawn_medium`（explorer 中权限令牌）启动
+  隐藏的 `WuWaLauncher-Standard.exe --timbre-host <request.json>`；helper 在
+  中权限下启动 `timbre.exe` 并运行 `hide_timbre_windows`，把
+  `{ok, timbre_pid, helper_pid}` 写入 ready 文件后保持存活；提权启动器再通过
+  回环 DevTools 端口连接该 Timbre。helper 退出/清理时由启动器一并结束。
+- `set_runtime_launcher` 的 `said` 实测需完整结构：`{start_client_directly: bool,
+  launch_arguments: str, keys_held: int}`，返回更新后的 `runtime_launcher`。
+- `mod_pane` / `mod_switches` 需要 `{id: int, names: [str]}`；`mod_tiles {id: int}`
+  返回字符串（空库/无内容时为空串）；`set_mod_states {ids:[int], enabled: bool}`
+  返回 `{plan:{steps,unchanged,blocked}, changed:{rows}}` 并由原生写
+  `overtone.profile.toml`。
