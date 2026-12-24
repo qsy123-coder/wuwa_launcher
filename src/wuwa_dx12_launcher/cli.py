@@ -160,6 +160,7 @@ def build_parser() -> argparse.ArgumentParser:
     # Hidden worker entry: the elevated bridge starts this with explorer's
     # medium token so Timbre's WebView2 can create its browser process.
     parser.add_argument("--timbre-worker", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("--timbre-host", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--tier", choices=["uhd", "hd", "sd"], help="画质档位")
     parser.add_argument(
         "--follow-game-tier",
@@ -687,6 +688,13 @@ def main(argv: list[str] | None = None) -> int:
         from .core.timbre_worker import run_worker
 
         return run_worker(Path(args.timbre_worker))
+
+    # Medium-integrity Timbre host: started by an elevated launcher so
+    # Timbre's WebView2 can create its browser process / DevTools port.
+    if getattr(args, "timbre_host", None):
+        from .core.timbre_host import run_host
+
+        return run_host(Path(args.timbre_host))
 
     # The background bridge must not construct Application (that would take
     # the single-instance mutex and try to relaunch elevated).  It is spawned

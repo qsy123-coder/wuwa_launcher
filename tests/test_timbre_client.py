@@ -38,6 +38,7 @@ def make_baseline(base: Path, seq: int = 66) -> tuple[Path, Path, Path]:
 
 def make_client(base: Path, **kwargs) -> TimbreClient:
     timbre, payload, kept = make_baseline(base, kwargs.pop("seq", 66))
+    kwargs.setdefault("medium_host", False)
     return TimbreClient(
         timbre,
         payload_dir=payload,
@@ -181,6 +182,55 @@ class EnsureTests(unittest.TestCase):
             )
             self.assertIs(cfg["auto_update"], False)
             self.assertIn("wuwa", cfg["games"])
+
+
+class MediumHostTests(unittest.TestCase):
+    def test_use_medium_host_follows_elevation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            client = make_client(Path(tmp), medium_host=None)
+            with mock.patch.object(TimbreClient, "_is_elevated", return_value=True):
+                self.assertTrue(client._use_medium_host())
+            with mock.patch.object(TimbreClient, "_is_elevated", return_value=False):
+                self.assertFalse(client._use_medium_host())
+
+    def test_start_medium_timbre_reads_ready_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            client = make_client(base, medium_host=True)
+            seen = {}
+
+            def fake_spawn(command_line, cwd, env=None, timeout=0):
+                request = command_line.rsplit("--timbre-host ", 1)[1].strip().strip('"')
+                data = json.loads(Path(request).read_text(encoding="utf-8"))
+                seen["data"] = data
+                Path(data["result"]).write_text(
+                    json.dumps({"ok": True, "timbre_pid": 1234, "helper_pid": 5678}),
+                    encoding="utf-8",
+                )
+                return True, 0, ""
+
+            with mock.patch(
+                "wuwa_dx12_launcher.core.medium_process.spawn_medium",
+                side_effect=fake_spawn,
+            ):
+                proc = client._start_medium_timbre({"APPDATA": str(base)})
+            self.assertEqual(proc.pid, 1234)
+            self.assertEqual(proc.helper_pid, 5678)
+            self.assertEqual(seen["data"]["exe"], str(client.timbre_exe))
+            self.assertTrue(seen["data"]["hide_windows"])
+
+    def test_start_medium_timbre_reports_helper_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            client = make_client(base, medium_host=True)
+            client.start_timeout = 1.0
+            with mock.patch(
+                "wuwa_dx12_launcher.core.medium_process.spawn_medium",
+                return_value=(False, None, "no token"),
+            ):
+                with self.assertRaises(TimbreUnavailable):
+                    client._start_medium_timbre({})
+            client._cleanup_transport()
 
 
 class SeedBaselineTests(unittest.TestCase):

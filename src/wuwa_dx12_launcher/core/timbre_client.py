@@ -87,6 +87,52 @@ class TimbreUnavailable(TimbreError):
     """Timbre could not be started or the DevTools connection was lost."""
 
 
+class _RemoteProcess:
+    """Minimal Popen-like handle for a Timbre started by the medium host."""
+
+    def __init__(self, pid: int, helper_pid: int = 0) -> None:
+        self.pid = int(pid)
+        self.helper_pid = int(helper_pid or 0)
+
+    def poll(self) -> int | None:
+        if self.pid <= 0:
+            return 1
+        try:
+            import psutil
+
+            proc = psutil.Process(self.pid)
+            if proc.is_running() and proc.status() != psutil.STATUS_ZOMBIE:
+                return None
+            return 1
+        except Exception:
+            return 1
+
+    def terminate(self) -> None:
+        try:
+            import psutil
+        except Exception:
+            return
+        for pid in (self.pid, self.helper_pid):
+            if pid and pid > 0:
+                try:
+                    psutil.Process(pid).terminate()
+                except Exception:
+                    pass
+
+    def kill(self) -> None:
+        self.terminate()
+
+    def wait(self, timeout: float | None = None) -> int:
+        import time
+
+        deadline = time.monotonic() + float(timeout if timeout is not None else 5.0)
+        while self.poll() is None:
+            if time.monotonic() >= deadline:
+                raise subprocess.TimeoutExpired("timbre", timeout)
+            time.sleep(0.1)
+        return 0
+
+
 def _atomic_write_text(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
@@ -182,6 +228,7 @@ class TimbreClient:
         game: str = GAME_ID,
         seed_baseline: bool = True,
         hide_windows: bool = True,
+        medium_host: bool | None = None,
         start_timeout: float = 90.0,
         call_timeout: float = 45.0,
         warmup_s: float = 1.5,
@@ -195,6 +242,8 @@ class TimbreClient:
         self.game = game
         self._seed_enabled = bool(seed_baseline)
         self.hide_windows = bool(hide_windows)
+        self._medium_host = medium_host
+        self._host_dir: Path | None = None
         self.start_timeout = float(start_timeout)
         self.call_timeout = float(call_timeout)
         self.warmup_s = float(warmup_s)
@@ -388,6 +437,135 @@ class TimbreClient:
 
     # ---------------------------------------------------------------- process
     @staticmethod
+    def _is_elevated() -> bool:
+        if os.name != "nt":
+            return False
+        try:
+            import ctypes
+
+            return bool(ctypes.windll.shell32.IsUserAnAdmin())
+        except Exception:
+            return False
+
+    def _use_medium_host(self) -> bool:
+        if self._medium_host is not None:
+            return bool(self._medium_host)
+        return os.name == "nt" and self._is_elevated()
+
+    @staticmethod
+    def _host_command_prefix() -> list[str]:
+        argv0 = Path(sys.argv[0])
+        try:
+            is_exe = (
+                argv0.is_file()
+                and argv0.suffix.lower() == ".exe"
+                and "python" not in argv0.name.lower()
+            )
+        except OSError:
+            is_exe = False
+        if is_exe:
+            standard = argv0.parent / "WuWaLauncher-Standard.exe"
+            if standard.is_file():
+                return [str(standard)]
+            return [str(argv0)]
+        root = Path(__file__).resolve().parents[3]
+        run_py = root / "run.py"
+        if run_py.is_file():
+            return [sys.executable, str(run_py)]
+        return [sys.executable, "-m", "wuwa_dx12_launcher"]
+
+    def _start_medium_timbre(self, env: dict[str, str]) -> _RemoteProcess:
+        """Start Timbre at medium integrity when this process is elevated.
+
+        WebView2 cannot create its browser process inside an elevated
+        process, so the hidden ``--timbre-host`` helper (spawned with
+        explorer's medium token) starts Timbre and reports its PID; the
+        elevated launcher then connects to the loopback DevTools port.
+        """
+        import json
+        import tempfile
+        import uuid
+
+        from . import medium_process
+
+        base = (
+            Path(tempfile.gettempdir())
+            / f"wuwa-timbre-host-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+        )
+        base.mkdir(parents=True, exist_ok=True)
+        self._host_dir = base
+        request = base / "request.json"
+        result = base / "ready.json"
+        payload = {
+            "exe": str(self.timbre_exe),
+            "cwd": str(self.timbre_dir),
+            "env": env,
+            "result": str(result),
+            "hide_windows": self.hide_windows,
+        }
+        request.write_text(
+            json.dumps(payload, ensure_ascii=False), encoding="utf-8"
+        )
+        command = subprocess.list2cmdline(
+            [*self._host_command_prefix(), "--timbre-host", str(request)]
+        )
+        try:
+            cwd = Path(sys.argv[0]).resolve().parent
+        except OSError:
+            cwd = self.timbre_dir
+        if not cwd.is_dir():
+            cwd = self.timbre_dir
+        error_box: dict[str, str] = {}
+
+        def _spawn() -> None:
+            try:
+                started, _code, error = medium_process.spawn_medium(
+                    command,
+                    cwd=cwd,
+                    env=dict(os.environ),
+                    timeout=12 * 3600.0,
+                )
+                if not started:
+                    error_box["error"] = error or "spawn_medium 失败"
+            except Exception as exc:
+                error_box["error"] = f"{type(exc).__name__}: {exc}"
+
+        thread = threading.Thread(
+            target=_spawn, name="timbre-medium-host", daemon=True
+        )
+        thread.start()
+        deadline = time.time() + self.start_timeout
+        data: dict | None = None
+        while time.time() < deadline:
+            if result.is_file():
+                try:
+                    parsed = json.loads(result.read_text(encoding="utf-8"))
+                    if isinstance(parsed, dict):
+                        data = parsed
+                        break
+                except (OSError, ValueError):
+                    pass
+            if error_box.get("error"):
+                raise TimbreUnavailable(
+                    f"启动中等权限 Timbre 失败：{error_box['error']}"
+                )
+            time.sleep(0.1)
+        if data is None:
+            raise TimbreUnavailable("Timbre 中等权限宿主未就绪")
+        if not data.get("ok"):
+            raise TimbreUnavailable(
+                f"Timbre 中等权限宿主失败：{data.get('error') or '未知原因'}"
+            )
+        startup_log.log(
+            "timbre-client: 已通过中权限宿主启动 Timbre "
+            f"pid={data.get('timbre_pid')} helper={data.get('helper_pid')}"
+        )
+        return _RemoteProcess(
+            int(data.get("timbre_pid") or 0),
+            int(data.get("helper_pid") or 0),
+        )
+
+    @staticmethod
     def _popen_kwargs(env: dict[str, str]) -> dict[str, object]:
         kwargs: dict[str, object] = {
             "cwd": None,
@@ -458,19 +636,24 @@ class TimbreClient:
                     pass
             port = timbre_cdp.free_port()
             env = self._build_env(port)
-            kwargs = self._popen_kwargs(env)
-            kwargs["cwd"] = str(self.timbre_dir)
-            try:
-                proc = subprocess.Popen(
-                    [str(self.timbre_exe)],
-                    **kwargs,  # type: ignore[arg-type]
-                )
-            except OSError as exc:
-                raise TimbreUnavailable(f"启动 Timbre 失败：{exc}") from exc
+            medium = self._use_medium_host()
+            if medium:
+                proc = self._start_medium_timbre(env)
+            else:
+                kwargs = self._popen_kwargs(env)
+                kwargs["cwd"] = str(self.timbre_dir)
+                try:
+                    proc = subprocess.Popen(
+                        [str(self.timbre_exe)],
+                        **kwargs,  # type: ignore[arg-type]
+                    )
+                except OSError as exc:
+                    raise TimbreUnavailable(f"启动 Timbre 失败：{exc}") from exc
             self._proc = proc
             self._port = port
             self._started_at = time.monotonic()
-            self._hide_windows(proc.pid)
+            if not medium:
+                self._hide_windows(proc.pid)
             try:
                 # wait_for_page compares against wall-clock time.time().
                 target = timbre_cdp.wait_for_page(
@@ -517,6 +700,13 @@ class TimbreClient:
             except Exception:
                 pass
         self._port = 0
+        host_dir = self._host_dir
+        self._host_dir = None
+        if host_dir is not None:
+            try:
+                shutil.rmtree(host_dir, ignore_errors=True)
+            except Exception:
+                pass
 
     def close(self) -> None:
         with self._lock:
