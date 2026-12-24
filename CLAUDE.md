@@ -1,14 +1,21 @@
-# 项目规则（wuwa_launcher）
+# CLAUDE.md — 项目上下文与工程规范
 
-以下规则优先于默认行为，适用于本仓库的所有会话。
+> 本文件是 wuwa_launcher 仓库的入口与长期规则，适用于本仓库的所有会话。
+> 细节、历史设计与版本说明已拆分到 `README.md`、`docs/`（见文末索引）；
+> 本文件与旧笔记冲突时以本文件和最新实测为准。
 
-## 1. 未经明确命令，不得推送
+---
+
+## 1. 固定规则（用户定的，必须遵守）
+
+### 1.1 未经明确命令，不得推送
 
 - 禁止主动执行任何写远端的操作：`git push`、`git push --tags`、创建/更新 PR、上传 Release 资产、调用写 GitHub API。
 - 本地 `git add` / `git commit` 可以做；做完停下，等用户明确说「推送 / push / 发上去」再推。
 - 之前推送过某次提交，不代表后续提交获得推送授权；每次推送都要单独得到当次指令。
+- 需要用户确认的远端动作，把命令列出来等确认，不要代替执行。
 
-## 2. 开发新功能必须先建分支
+### 1.2 开发新功能必须先建分支
 
 - 动手改代码前先建分支，再写第一行：
   - 新功能：`git switch -c feat/<简述>`
@@ -16,7 +23,214 @@
 - 不在 `main` 上直接开发新功能或做实验性改动。
 - 分支内完成后提交到该分支；是否合并、是否推送，由用户决定。
 
-## 3. 收尾动作
+### 1.3 收尾动作
 
 - 任务结束时报告：当前分支、提交号、是否已推送（默认「未推送」）。
-- 需要用户确认的远端动作，把命令列出来等确认，不要代替执行。
+- 每次完成改动 / 打包后必须做**真实启动验收测试**：实际运行构建产物（打包后的 exe / 桌面 GUI / CLI 链路），不接受只凭单元测试或口头说“通过”。如实报告已测与未测项。
+
+---
+
+## 2. 项目概述
+
+- **项目**：鸣潮 DX11 / DX12 三模式启动器（`wuwa-dx12-launcher`，当前版本 **0.6.0**），
+  GPL-3.0-only，Windows 10/11 x64，Python 3.12。
+- **职责**：检测游戏 / XXMI / WWMI / ReShade / add-on，冻结 DX11 基线，准备各模式资产，
+  一键结束进程、切换 `Win64` 文件、启动游戏并校验模块/日志；失败自动回滚。
+- **三条启动链路**：
+
+| 模式 | 入口 | 关键参数 | Mod 层 |
+|---|---|---|---|
+| DX11 | `XXMI Launcher.exe -x WWMI -n`（无窗口） | XXMI 配置 + `d3d11_mode_cmd_args=-dx11` | 3DMigoto + WWMI + ReShade/RenoDX |
+| DX12 | `Wuthering Waves.exe`（UAC 提升） | `-krqlv=<uhd\|hd\|sd> -dx12` | ReShade `dxgi.dll` + `wwmi_dx12.addon64` |
+| DX12 Overtone | `Wuthering Waves.exe`（UAC 提升，可改直启） | `-dx12 -d3d12 -krqlv=<uhd\|hd\|sd>` | Overtone `dxgi.dll` + `d3d12.dll` + `version.dll` + `dxcompiler.dll` |
+
+- **0.6.0 起的 Overtone 模式是 Timbre 26.1223.0 原生后端的壳子**：隐藏启动内置
+  `payload\timbre\timbre.exe`，通过本机 WebView2 DevTools 端口调用 Timbre 自己的 Rust 命令
+  （`deploy_runtime` / `play_game` / `play_tiers` / `keep_play_tier` / `describe_library` /
+  `rescan` / `set_mod_states` / `look_at_releases` / `install_update` 等）。Mod 管理全部都在
+  本启动器 UI 内完成，用户不安装、不打开、看不到官方 Timbre 界面或托盘。
+- **联网范围**：只做上游 Timbre 更新检查/手动安装 + 原生运行时按需拉取 payload；
+  不接在线模组库（`site::*` 浏览/下载界面不做）。
+
+## 3. 技术栈
+
+- **语言/运行时**：Python 3.12（`requires-python >= 3.12`）。
+- **GUI**：`customtkinter==5.2.2` + Tkinter；界面有简洁版 `SimpleWindow` 与高级版 `MainWindow`。
+- **依赖**：`psutil`、`frida`、`cryptography`、`requests`、`pillow`、`darkdetect`（见 `pyproject.toml`）。
+- **打包**：Nuitka standalone（管理员清单 `WuWaLauncher.exe` + 标准用户 `WuWaLauncher-Standard.exe`），
+  便携包由 `build_release.ps1` / `build_portable.ps1` 生成。
+- **Win32 交互**：`ctypes` 直接调用 user32/shell32/advapi32（窗口守卫、提权令牌、拖放、进程/窗口隐藏）。
+- **Timbre 桥接**：loopback WebView2 CDP（`timbre_cdp.py` 自带最小 RFC 6455 WebSocket 客户端）；
+  提权启动器通过 explorer 中权限令牌的 `--timbre-host` 隐藏宿主拉起 Timbre。
+- **本地数据**：便携版在 `WuWaLauncher\data\`；开发模式在 `%APPDATA%\WuWaDX12Launcher\`。
+
+## 4. 架构原则（必须严格遵守）
+
+1. **Overtone 不再复刻 Timbre**：默认 `overtone_native_backend=true`，部署/启动/档位/Mod 导入/
+   开关/预设/诊断/更新全部调用 Timbre 原生命令；旧 Python 实现仅保留在
+   `overtone_native_backend=false` 回退开关后面，不要给旧实现继续加功能。
+2. **隐藏后端生命周期**：
+   - 启动前清理同路径残留的内置 `timbre.exe`（WebView2 用户数据目录被占用会 `0x8007139F` 崩溃）；
+     不杀不同路径的官方 Timbre，只在错误提示里报告 PID。
+   - 中权限宿主必须携带 `owner_pid` 监视启动器，启动器异常退出时结束隐藏 Timbre。
+   - Timbre 启动后立即退出要快速报错并给出 `timbre.log` 原因，不空等 90 秒；`close()` 不能被
+     后台网络检查持锁阻塞。
+3. **更新策略**：自动 `look_at_releases` 检查（失败静默），界面有新版本时显示「更新」按钮，
+   用户点击后走原生 `install_update`；`auto_update=false`，绝不自动安装。
+4. **Timbre 前端不可见**：隐藏 `timbre.exe` 的窗口/托盘/任务栏；窗口守卫由
+   `timbre_window.py` 负责；不要引导用户去安装或打开官方 Timbre。
+5. **Tk / 线程安全**：
+   - 后台线程不直接操作 Tk 控件；窗口销毁后回调必须通过 `winfo_exists()` 守卫跳过控件更新。
+   - **禁止在 ctypes 窗口过程（`drop_target.py` 的 `WM_DROPFILES`）里调用 `widget.after` 或任何
+     Tk/Tcl API**：Tk mainloop 的 C 事件循环可能已释放 GIL，重入会触发
+     `PyEval_RestoreThread` 致命错误并 `abort()`。拖放路径只入队，由 Tk 主循环定时 `_poll` 消费。
+6. **Mod 安装与热更新**：
+   - 拖入 zip / exe / 文件夹走 `core/mod_installer.py`（安全解压、识别 Mod 根、备份覆盖、7-Zip 解 exe），
+     完成后调用原生 `rescan` + `describe_library` 热导入；不建影子库、不再用 `timbre_guard` 内存补丁。
+   - 拖入测试必须用隔离的 `%APPDATA%` + 临时 `mods_root`，不要污染用户真实 Mod 库。
+7. **DX11 / DX12 规则**：
+   - DX11 只调用 XXMI 自带 `-x WWMI -n`，不自行注入 `3dmloader`（重复注入会 1114）；
+     不改 `extra_libraries` / 签名 / `d3dx.ini`。
+   - 3DMigoto 在非 ASCII 路径下会在游戏首帧退出；选到含中文路径的 XXMI 时自动改用内置 XXMI。
+   - DX11 启动前强制 `[RenoDX.DLSS5] NRPasses<=1`、`NRResolutionScale<=0.6`、`NRLookStabilize=0`。
+   - Overtone 模式不加载 ReShade；切回 DX11 要清理游戏目录残留的 DX12 ReShade `dxgi.dll`。
+8. **可回滚**：模式切换 / 部署 / 写 ini 前先备份（`core/backup.py`）；切换失败自动恢复旧文件并
+   清理新写文件；一键回退快照在 `data/rollback/first-run`；备份与回退不动 Mod 内容与存档。
+9. **随包 baseline**：`payload\overtone` + `kept.toml` + `payload\timbre` 只在 `%APPDATA%` 缺失或
+   更旧时 seed，绝不覆盖原生更新后的版本；升级时只在缺失或更旧时拷贝。
+10. **隐私/安全**：诊断包不得包含 `private_key.der`、凭证、`.env`；密钥与证书文件不入库。
+
+## 5. 目录结构
+
+```text
+wuwa_launcher/
+├── CLAUDE.md                 # 本文件（长期规则 + 文档索引）
+├── README.md                 # 用户/开发者说明（功能、CLI、构建、FAQ）
+├── pyproject.toml            # 版本号（当前 0.6.0）、依赖、entry point
+├── run.py / run_tests.py     # 本地入口 / 单元测试入口（py -3.12）
+├── build_release.ps1         # 发布包：管理员版 + 标准版 + zip + SHA256SUMS
+├── build_portable.ps1        # 仅构建管理员版 WuWaLauncher.exe + payload
+├── build_overtone_only.ps1   # Overtone 专用便携包
+├── build_cloud_kit.ps1       # 云电脑测试包
+├── src/wuwa_dx12_launcher/
+│   ├── app.py / cli.py       # Application 装配、CLI 参数分发
+│   ├── core/
+│   │   ├── config.py / paths.py / portable_paths.py / payload.py
+│   │   ├── bootstrap.py / mode_assets.py / mode_service.py / mode_switcher.py
+│   │   ├── launcher.py / process_guard.py / dx11_injector.py / dx12_mode.py
+│   │   ├── overtone_mode.py / overtone_mods.py / overtone_import.py / ...
+│   │   ├── timbre_client.py / timbre_service.py / timbre_cdp.py
+│   │   ├── timbre_host.py / timbre_window.py / medium_process.py
+│   │   ├── drop_target.py / mod_installer.py
+│   │   ├── backup.py / rollback.py / diag_bundle.py / startup_log.py / ...
+│   ├── gui/
+│   │   ├── simple_window.py  # 简洁界面（默认）
+│   │   ├── main_window.py    # 高级界面
+│   │   ├── mods_window.py    # Mod 管理窗口（原生命令驱动）
+│   │   ├── settings_window.py / backup_window.py / key_menu.py / widgets.py
+├── tests/                    # 单元测试（当前 439 个，py -3.12 run_tests.py）
+├── tools/                    # build_payload.py、timbre_probe.py、e2e_dual_mode.py 等
+├── docs/                     # 计划/PRD/契约/发布说明
+├── assets/                   # DLSS5 运行时等大文件（部分被 .gitignore 排除）
+├── dist/                     # 构建产物（gitignore）
+├── data/                     # 本地运行态（gitignore）
+└── overtone_汉化/            # 第三方汉化补丁（gitignore）
+```
+
+## 6. 运行、测试与构建
+
+在这台机器上裸 `python` 可能是 3.10 且没有 `psutil`；统一用 `py -3.12`（或 `WUWA_PYTHON`
+指向带 Nuitka/依赖的 Python 3.12）。
+
+```powershell
+# 本地运行（开发模式）
+py -3.12 run.py
+py -3.12 run.py --check
+py -3.12 run.py --status
+py -3.12 run.py --switch overtone --no-launch
+py -3.12 run.py --diagnose
+
+# 单元测试（当前 439 个）
+py -3.12 run_tests.py
+
+# 发布打包（同一天重打包用 -Stamp 区分，别覆盖已发出的 zip）
+powershell -ExecutionPolicy Bypass -File .\build_release.ps1 -Stamp 20261224i
+# 仅管理员版 / Overtone 专用包 / 云电脑包
+powershell -ExecutionPolicy Bypass -File .\build_portable.ps1
+powershell -ExecutionPolicy Bypass -File .\build_overtone_only.ps1
+```
+
+- 在 Git Bash 里调用 PowerShell 时用完整路径或 `MSYS_NO_PATHCONV=1`，避免
+  `.\build_release.ps1` 被路径转换吃掉。
+- 打包产物：`dist\WuWaLauncher-portable-<版本>-<日期><Stamp>.zip` +
+  `dist\SHA256SUMS-<版本>.txt`；`dist\`、`.build\`、`data\` 不入库。
+- 发布说明在 `docs/release-notes-<版本>.md`；改测试数量/行为差异时同步更新该文件里
+  的测试数与说明。
+
+## 7. 测试与真实启动验收
+
+### 7.1 单元测试
+
+- 每个修复/功能补对应测试；测试尽量 mock 进程/窗口/文件系统，避免依赖真实游戏或改用户机器状态。
+- 与 Overtone/Timbre 相关的回归点：残留 Timbre 清理、启动即退快速失败、`timbre_host` 跟随
+  启动器退出、`close()` 非阻塞、Mod 窗口销毁安全、`drop_target` 的队列/轮询语义。
+
+### 7.2 真实启动验收（必做）
+
+改动/打包完成后必须实际运行构建产物，建议隔离环境（临时 `%APPDATA%` / `%LOCALAPPDATA%`、
+临时 `mods_root`，不要动用户真实 Mod 库）：
+
+1. **GUI 启动**：解压新包，运行 `WuWaLauncher-Standard.exe`；确认自动 bootstrap、隐藏 Timbre
+   经中权限宿主在数秒内就绪、无 Timbre 窗口/托盘。
+2. **Mod 管理**：打开「Mod 管理」能看到 Mod 列表、计数与原生库信息；加载中关闭窗口无 `TclError`。
+3. **拖入安装 / 热更新**：真实拖放（不是只发合成消息）zip/exe/文件夹到窗口，确认不崩溃、
+   `startup.log` 出现 `mod-installer:` 完成与 `app: 拖入安装 installed=... errors=0`、
+   文件写入 `mods_root` 且原生 `rescan`/`describe_library` 被调用。
+4. **原生切换**：打包 CLI `--switch overtone --no-launch --no-admin` 走 `deploy_runtime`；
+   `--switch dx11 --no-launch --no-admin` 走 `remove_runtime` 并恢复 DX11 文件。
+5. **退出清理**：优雅关闭主窗口后确认 GUI、隐藏宿主、`timbre.exe` 全部退出（通常 1 秒内），
+   `last-run.json` 为 `phase=exit, code=0`。
+6. 已知检查点：`startup.log` 里的 `timbre-client: Timbre 已启动`、`data\logs\last-run.json`、
+   `%LOCALAPPDATA%\Overtone\timbre.log`（隔离环境时在对应 `localappdata\Overtone\timbre.log`）。
+
+注意：Nuitka 打包程序的崩溃可能不会留下 Python traceback —— 无控制台日志时查 Windows 事件日志
+（`Application Error` / `Windows Error Reporting`）与 `startup.log` / `last-run.json`；
+必要时用 `WUWA_NO_ELEVATE=1 ... --gui --no-admin` 重定向 stderr 复现。
+
+## 8. 编码规范
+
+- 遵循现有代码风格：`from __future__ import annotations`、类型标注、4 空格缩进、行宽约 88；
+  注释语言与所在文件保持一致（中文/英文混排即可），不要重排无关代码。
+- 业务错误用 `AppError`（错误码 + 中文提示 + hint）；日志走 `startup_log` / `log_error`，
+  不要裸 `print`；不要在日志或界面暴露密钥与敏感路径细节。
+- 原生 IPC 返回差异集中在 `timbre_client.py` / `timbre_service.py`，界面层不直接拼 JS/CDP。
+- 删除/移动文件、改 payload、改模式切换顺序属于破坏性操作：先备份、失败能回滚，不随意覆盖
+  用户已有配置或原生更新后的版本。
+- 不要提交 `data/`、`dist/`、`.build/`、`.diag/`、日志、截图、本地密钥或 `Overtone 衣柜简中*.zip`
+  等大文件（见 `.gitignore`）。
+- 依赖变更需同步 `requirements.txt` / `pyproject.toml`；版本号变更同步 `__init__.py`、`pyproject.toml`、
+  `docs/release-notes-*.md` 与测试 `test_version`。
+
+## 9. Git 提交规范
+
+- 一个任务/一类改动尽量一个 commit，先 `git add` 本次相关文件，不要把无关未提交改动一起提交；
+  不要提交被忽略的运行态文件。
+- 提交前缀用 Conventional Commits：`feat:` / `fix:` / `docs:` / `test:` / `refactor:` / `chore:`，
+  提交信息末尾带：
+  `Co-Authored-By: Claude Code <noreply@anthropic.com>`
+- **不要推送**（见 1.1）；推送命令写好等用户确认。
+
+## 10. 文档与代码索引
+
+- `README.md`：功能、便携包用法、CLI、构建、本地数据、FAQ、许可证。
+- `docs/overtone-native-shell-plan.md`：Overtone 原生壳子重构计划（Phase 0–5、决策、风险、验收清单）。
+- `docs/timbre-ipc.md` + `tools/timbre_probe.py`：Timbre 26.1223.0 IPC 契约与探测记录。
+- `docs/overtone-strict-hot-reload-prd.md`：Overtone 严格热重载 PRD。
+- `docs/release-notes-<版本>.md`：各版本发布说明（当前 0.6.0）。
+- `docs/wuwa-*.md`：双模式/三模式共存/一键便携等历史 PRD。
+- 关键实现入口：
+  - Overtone 壳子：`core/overtone_mode.py` → `core/timbre_service.py` → `core/timbre_client.py`
+  - 隐藏宿主/窗口：`core/timbre_host.py`、`core/timbre_window.py`、`core/medium_process.py`
+  - Mod 与拖放：`core/mod_installer.py`、`core/drop_target.py`、`gui/mods_window.py`
+  - 模式切换/回滚：`core/mode_switcher.py`、`core/mode_assets.py`、`core/backup.py`、`core/rollback.py`
+  - CLI 入口：`cli.py`（`--gui/--check/--status/--switch/--launch/--diagnose/...`）
