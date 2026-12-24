@@ -161,5 +161,62 @@ class InstallDroppedTests(unittest.TestCase):
             self.assertEqual(len(report.errors), 1)
 
 
+class AppInstallTests(unittest.TestCase):
+    def test_install_dropped_mods_uses_native_library_and_imports(self) -> None:
+        from types import SimpleNamespace
+
+        from wuwa_dx12_launcher.app import Application
+        from wuwa_dx12_launcher.core.config import AppPaths
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            library = base / "library"
+            library.mkdir()
+            archive = make_zip(
+                base / "Drop.zip",
+                {"DropMod/mod.ini": b"[TextureOverride]\n"},
+            )
+            calls = []
+            service = SimpleNamespace(
+                game_config=lambda: {"mods_root": str(library)},
+                rescan=lambda: calls.append("rescan") or {},
+                describe_library=lambda: calls.append("describe") or {"written": 1},
+            )
+            app = Application.__new__(Application)
+            app.config = SimpleNamespace(wwmi_dir=str(base / "wwmi"))
+            app.paths = AppPaths(base=base / "data")
+            app.dual_mode = SimpleNamespace(native_mod_service=lambda: service)
+            report = app.install_dropped_mods([archive])
+            self.assertEqual(report.installed, ["DropMod"])
+            self.assertTrue((library / "DropMod" / "mod.ini").is_file())
+            self.assertEqual(calls, ["rescan", "describe", "rescan"])
+            self.assertEqual(report.described, {"written": 1})
+
+    def test_native_service_failure_falls_back_to_wwmi_mods(self) -> None:
+        from types import SimpleNamespace
+
+        from wuwa_dx12_launcher.app import Application
+        from wuwa_dx12_launcher.core.config import AppPaths
+
+        def boom():
+            raise RuntimeError("no timbre")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            wwmi_mods = base / "wwmi" / "Mods"
+            wwmi_mods.mkdir(parents=True)
+            archive = make_zip(
+                base / "Drop.zip",
+                {"FallbackMod/mod.ini": b"[TextureOverride]\n"},
+            )
+            app = Application.__new__(Application)
+            app.config = SimpleNamespace(wwmi_dir=str(base / "wwmi"))
+            app.paths = AppPaths(base=base / "data")
+            app.dual_mode = SimpleNamespace(native_mod_service=boom)
+            report = app.install_dropped_mods([archive])
+            self.assertEqual(report.installed, ["FallbackMod"])
+            self.assertTrue((wwmi_mods / "FallbackMod" / "mod.ini").is_file())
+
+
 if __name__ == "__main__":
     unittest.main()
