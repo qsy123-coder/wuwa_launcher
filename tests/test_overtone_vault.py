@@ -91,7 +91,7 @@ class VaultTests(unittest.TestCase):
             mod = make_mod(base / "Mods")
             relative = "character/lily/NewMod"
             (mod / "overtone.mod.toml").write_text(
-                'format = 90\nid = "abc"\n', encoding="utf-8"
+                'format = 120\nid = "abc"\n', encoding="utf-8"
             )
             self.assertFalse(save_description(cache, mod, relative))
             self.assertFalse(has_description(cache, relative))
@@ -100,7 +100,7 @@ class VaultTests(unittest.TestCase):
             target = vault_path(cache, relative)
             target.mkdir(parents=True)
             (target / "overtone.mod.toml").write_text(
-                'format = 90\nid = "abc"\n', encoding="utf-8"
+                'format = 120\nid = "abc"\n', encoding="utf-8"
             )
             (mod / "overtone.mod.toml").unlink()
             self.assertFalse(restore_description(cache, mod, relative))

@@ -88,7 +88,7 @@ $notes = Join-Path $out "使用说明-Overtone.txt"
 $lines = @(
     "鸣潮 DX12 Overtone 专用版 v$Version",
     "",
-    "这个包只包含 DX12 Overtone 模式（汉化衣柜 + Overtone 描述服务），",
+    "这个包只包含 DX12 Overtone 模式（Overtone 运行时 + 描述服务），",
     "不带 XXMI / DX11 / ReShade / DLSS 运行时。",
     "",
     "1. 解压到任意目录（路径建议全英文）。",

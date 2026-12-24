@@ -63,7 +63,7 @@ powershell -ExecutionPolicy Bypass -File .\build_release.ps1
 |---|---|---|---|
 | DX11 | `XXMI Launcher.exe -x WWMI -n`（无窗口） | XXMI 配置 + `d3d11_mode_cmd_args=-dx11` | `3dmloader` + `d3d11.dll` + ReShade/RenoDX `d3d12.dll` |
 | DX12 | `Wuthering Waves.exe`（UAC 提升） | `-krqlv=<uhd\|hd\|sd> -dx12` | ReShade `dxgi.dll` + `wwmi_dx12.addon64` |
-| DX12 Overtone | `Wuthering Waves.exe`（UAC 提升；可改为直启客户端） | `-dx12 -d3d12 -krqlv=<uhd\|hd\|sd>` | Overtone `dxgi.dll` + `d3d12.dll` + `dxcompiler.dll` |
+| DX12 Overtone | `Wuthering Waves.exe`（UAC 提升；可改为直启客户端） | `-dx12 -d3d12 -krqlv=<uhd\|hd\|sd>` | Overtone `dxgi.dll` + `d3d12.dll` + `version.dll` + `dxcompiler.dll` |
 
 DX11 不自行调用 `3dmloader.Inject`：XXMI 已经处理注入时机和 `extra_libraries`，重复注入会触发 1114。启动器只调用 XXMI 自带的 `-n/--nogui` 与 `-x WWMI`。
 
@@ -76,23 +76,25 @@ XXMI 检测与 DX11/DX12 资产准备。
 
 ### 第三种启动方式：DX12 Overtone（对照 Timbre）
 
-`--switch overtone` 复刻 Timbre 26.1114 的 `overtone-launch`：
+`--switch overtone` 复刻 Timbre 26.1223.0 的 `overtone-launch`：
 
-1. 把 payload 拷进 `Client\Binaries\Win64`，四个文件与 Overtone 自己部署的字节一致
-   （宿主与设置表是 **Overtone 26.1212.1 衣柜简中** 汉化版，托盘/设置页显示中文）：
+1. 把 payload 拷进 `Client\Binaries\Win64`，五个文件与 **Overtone 26.1223.0**
+   官方 `deploy_runtime` 在 WuWa 配置下部署的字节完全一致（自带中文，不需要汉化补丁）：
 
    | payload | 落盘名 | 作用 |
    |---|---|---|
-   | `overtone-dxgi.dll` | `dxgi.dll` | DXGI/D3D12 Present 宿主（26.1212.1 zh-CN） |
+   | `overtone-dxgi.dll` | `dxgi.dll` | DXGI/D3D12 Present 宿主（26.1223.0） |
    | `overtone-d3d12.dll` | `d3d12.dll` | `D3D12CreateDevice` 桩，转给宿主 |
+   | `overtone-start.dll` | `version.dll` | 启动桩：客户端最早加载的 DLL 之一，提前拉起宿主 |
    | `dxcompiler.dll` | `dxcompiler.dll` | DXC v1.9.2607（固定版本） |
-   | `overtone.settings.json` | `overtone.settings.json` | 版本 2 设置表（含 `translations.zh-CN`） |
+   | `overtone.settings.json` | `overtone.settings.json` | 版本 3 设置表（含 `translations.zh-CN` 125 条） |
 
-   汉化只能在宿主里：26.1114.0 的 `dxgi.dll` 把英文标签编译进去、没有翻译查表，
-   单改 JSON 不会变中文；26.1212.1 的宿主内置 zh-CN 文案，由
+   26.1223.0 官方包自带 zh-CN 翻译表和宿主语言查表（`overtone-dxgi.dll`），由
    `%APPDATA%\Overtone\settings.ini` 的 `[Overtone] Language=` 选择
    （`en`/`zh-CN`/`ko`/`ja`/`de`/`fr`/`es`，缺省英文）。启动器按 Windows
    界面语言写入该键（中文系统 `zh-CN`），已有文件只补空值、不覆盖用户选择。
+   官方 payload 里还有 `overtone-d3d12-runtime.dll` 和 `overtone-elevated.exe`，
+   WuWa 部署不使用它们（前者是别的游戏的 d3d12 宿主变体，后者是 Timbre 的提权助手）。
 
 2. 启动 Kuro 薄封装 `Wuthering Waves.exe`，参数 `-dx12 -d3d12 -krqlv=<档位>`。
    档位按 `Client\Content\HD` → `UHD` → `sd` 的顺序自动判断。
@@ -100,20 +102,21 @@ XXMI 检测与 DX11/DX12 资产准备。
    （`Client.log` 0 字节、0 DXGI factories、60 秒后进程被关）；界面上的
    「实验：跟随游戏档位」默认关闭。
    启动后 2 分钟内若日志出现「图集缺失 + EXCEPTION_ACCESS_VIOLATION」，
-   且这台机器确实装了 SD 包，才自动换到 SD 重试一次（SD 没有 HD 覆盖包）；
-   没装 SD 就不动。可用 `--no-tier-fallback` 关闭。
+   自动换到 SD 重试一次（SD 没有 HD 覆盖包，不会重挂载可选资源）。官方
+   profile 说明 SD 是基础包、所有安装都有，即使没有 `Client\Content\SD`
+   目录也总是可用。可用 `--no-tier-fallback` 关闭。
 3. 以 `%LOCALAPPDATA%\Overtone\wuwa\overtone.log` 的
    `=== run started ... by overtone <版本> in Wuthering Waves, process <PID> ===`
    作为注入成功判据。
 
 payload 来源按顺序：设置里的 `overtone_payload` → 便携包 `payload\overtone` →
-`%APPDATA%\Overtone\payload`（Timbre 自己缓存的目录）。四个文件按 SHA-256 固定，
+`%APPDATA%\Overtone\payload`（Timbre 自己缓存的目录）。五个文件按 SHA-256 固定，
 版本更新时在 `core/overtone_mode.py` 里改 pin，或打开 `overtone_allow_drift`。
 
-构建 payload 时 `tools/build_payload.py` 会自动从 `overtone_汉化\` 里取与固定版本
-一致的汉化 zip（也可 `--overtone-zh <zip>` 指定）：把 zip 内的 `dxgi.dll` 落成
-`overtone-dxgi.dll`、`overtone.settings.json` 原样落盘，并在结束时按 pin 校验，
-版本对不上直接失败，避免打出仍然是英文的包。
+构建 payload 时 `tools/build_payload.py` 会从 `%APPDATA%\Overtone\payload`（或
+`--overtone-payload`）取这五个文件并在结束时按 pin 校验，版本/哈希对不上直接失败。
+只有 `overtone_汉化\` 里存在与锁定版本同名的 `*简中*<版本>*.zip` 时才会套用旧式
+汉化补丁（26.1223.0 官方已自带中文，没有也不需要汉化 zip）。
 
 干净机器第一次切到 Overtone 时，启动器会自动写 `%APPDATA%\Overtone\settings.ini`
 （`[Game.wuwa] Library=<库>`、`Install=<游戏目录>`、`Organize=1`）并在库里建空
@@ -142,32 +145,34 @@ intake（首次 10–60 秒），不需要另装 Timbre 或设置路径；状态
 Frida 守卫）都已接入。
 
 Timbre 与 Overtone 必须同一代：`overtone.mod.toml` 的 `format` 就是描述契约，
-26.1212.1 运行时读 `format 82 / export 30`，旧版 Timbre 写的是 `format 43 / 63 / 66`，
-混用会报“描述比本版本旧/新，打开 Timbre 更新”。便携包已自带 **Timbre 26.1212.1**；
-启动器把 `format` 不是 82 的描述（旧版 43/63/66，或更新版本写的 > 82）也算作
-“未描述”，下次启动会把更新版本写的文件改名成 `*.newer-*.bak`、降回库标记，再让
-自带 Timbre 重写成 82，不需要手动删 `overtone.mod.toml`。
+26.1223.0 运行时读 `format 97 / export 35`（库标记 `derive 496`），旧版 Timbre 写的
+是 `format 43 / 63 / 66 / 82`，混用会报“描述比本版本旧/新，打开 Timbre 更新”。
+便携包已自带 **Timbre 26.1223.0**；启动器把 `format` 不是 97 的描述（旧版
+43/63/66/82，或更新版本写的 > 97）也算作“未描述”，下次启动会把更新版本写的文件
+改名成 `*.newer-*.bak`、降回库标记，再让自带 Timbre 重写成 97——实测
+Timbre 26.1223.0 会把旧库里的 82 描述直接 carry 成 97、`import.toml` derive 496，
+不需要手动删 `overtone.mod.toml`。
 
 ### 跟随官方 Overtone/Timbre（可选）
 
-默认仍是钉死的 26.1212.1 汉化版（中文界面、Frida 游戏内热导入可用）。如果你想
+默认仍是钉死的 26.1223.0 版（自带中文界面、Frida 游戏内热导入可用）。如果你想
 跟着官方版本走，在「高级设置 → 路径」勾选 **跟随官方 Overtone/Timbre**（或命令行
 加 `--overtone-official`）：
 
-- 四件套不再从便携包取，而是每次启动从 `%APPDATA%\Overtone\payload` 重新暂存，
+- 五个文件不再从便携包取，而是每次启动从 `%APPDATA%\Overtone\payload` 重新暂存，
   Timbre 自更新到哪一代，启动器就部署哪一代；不校验固定 SHA-256；
-- 描述格式不再判断 82，任何已存在的 `overtone.mod.toml` 都视为已描述；不移动
+- 描述格式不再判断 97，任何已存在的 `overtone.mod.toml` 都视为已描述；不移动
   新版文件、不修改 `.overtone\library.toml`；
 - 启动器不再自动运行 Timbre（官方 Timbre 自己负责 intake/升级），游戏运行中的
   影子导入和 Frida 护栏也停用，只保留 profile 热同步；手动「Timbre 导入」需要把
   `data\config.json` 的 `timbre_exe` 指向官方 `timbre.exe`（带自更新），指向
-  便携包自带的 26.1212.1 会被拒绝；
-- 官方较新版本的 `overtone.settings.json` 已带 `translations.zh-CN`，宿主也带
+  便携包自带的 26.1223.0 会被拒绝；
+- 官方 26.1223.0 的 `overtone.settings.json` 已带 `translations.zh-CN`，宿主也带
   `Language`/`Names` 查表，中文系统仍会自动写 `Language=zh-CN`（实测以进游戏为准）。
 
 代价：游戏运行中安装的新 Mod 要等重启后由官方 Timbre 导入；如果官方某版改了
 描述格式而启动器仍是旧内核，自动导入/统计会以官方 Timbre 为准。切回默认模式时
-取消勾选即可，下一次启动会重新部署 26.1212.1 并自动修复更新版本的描述。
+取消勾选即可，下一次启动会重新部署 26.1223.0 并自动修复更新版本的描述。
 
 ```powershell
 # 只切换文件（不启动）
@@ -180,7 +185,7 @@ wuwa-dx12-launcher --switch overtone --overtone-direct
 wuwa-dx12-launcher --switch overtone --overtone-payload "D:\Overtone\payload"
 ```
 
-切回 DX11/DX12 时会自动移除 Overtone 的四个文件；切走前的文件都在
+切回 DX11/DX12 时会自动移除 Overtone 的五个文件（含 `version.dll` 启动桩）；切走前的文件都在
 `%APPDATA%\WuWaDX12Launcher\backups` 里，`--restore-baseline` 可回到 DX11 基线。
 
 ### Overtone 的 Mod 开关（与 WWMI / JASM 同步）
@@ -410,12 +415,12 @@ Overtone 始终传 `-krqlv`。`--follow-game-tier`（对应
 
 **E044：未找到 Overtone payload**
 先运行一次 Timbre，Overtone 会把运行时落在 `%APPDATA%\Overtone\payload`；或用
-`--overtone-payload` / 设置页指定目录。四个文件必须与 `core/overtone_mode.py` 的
+`--overtone-payload` / 设置页指定目录。五个文件必须与 `core/overtone_mode.py` 的
 SHA-256 一致；换新版 Overtone 时改 pin，或打开 `overtone_allow_drift`。
 
 **overtone.log 没有 run 记录**
-游戏进程已起但 Overtone 没注入：确认 `Win64\dxgi.dll` 与 `d3d12.dll` 都是 Overtone
-（大小 36,439,040 / 39,424 字节），并确认启动参数带 `-dx12`。日志在
+游戏进程已起但 Overtone 没注入：确认 `Win64\dxgi.dll`、`d3d12.dll`、`version.dll`
+都是 Overtone 26.1223.0（大小 69,810,176 / 40,448 / 15,872 字节），并确认启动参数带 `-dx12`。日志在
 `%LOCALAPPDATA%\Overtone\wuwa\overtone.log`。
 
 ## 常见问题

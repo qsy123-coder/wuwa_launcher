@@ -25,7 +25,7 @@ def add_mod(root: Path, relative: str, converted: bool) -> Path:
     (path / ".JASM_ModConfig.json").write_text("{}", encoding="utf-8")
     if converted:
         (path / "overtone.mod.toml").write_text(
-            'format = 82\nid = "x"\nname = "x"\nobject = "lily"\n',
+            'format = 97\nid = "x"\nname = "x"\nobject = "lily"\n',
             encoding="utf-8",
         )
     return path
@@ -90,12 +90,12 @@ class CustomIniTests(unittest.TestCase):
             mod.mkdir()
             (mod / "Alpha.ini").write_text("[TextureOverrideA]\n", encoding="utf-8")
             (mod / "overtone.mod.toml").write_text(
-                'format = 82\nid = "x"\n', encoding="utf-8"
+                'format = 97\nid = "x"\n', encoding="utf-8"
             )
             self.assertEqual(undescribed_mods(root), [])
 
     def test_old_format_description_is_pending_again(self) -> None:
-        """A 26.1114 description (format 43) is refused by the 26.1212.1 runtime."""
+        """A 26.1114 description (format 43) is refused by the 26.1223.0 runtime."""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "Mods"
             root.mkdir()
@@ -118,7 +118,7 @@ class NewerBuildMetadataTests(unittest.TestCase):
             root.mkdir()
             newer = add_mod(root, "character/lily/Newer", converted=False)
             (newer / "overtone.mod.toml").write_text(
-                'format = 90\nid = "x"\n', encoding="utf-8"
+                'format = 120\nid = "x"\n', encoding="utf-8"
             )
             self.assertIn(newer, undescribed_mods(root))
             self.assertEqual(pending_undescribed(root, None), [newer])
@@ -126,21 +126,21 @@ class NewerBuildMetadataTests(unittest.TestCase):
     def _newer_library(self, root: Path) -> None:
         mod = add_mod(root, "character/lily/Newer", converted=False)
         (mod / "overtone.mod.toml").write_text(
-            'format = 90\nid = "x"\n', encoding="utf-8"
+            'format = 120\nid = "x"\n', encoding="utf-8"
         )
         base = mod / ".overtone" / "base"
         base.mkdir(parents=True)
         (base / "overtone.mod.toml").write_text(
-            'format = 90\nid = "x"\n', encoding="utf-8"
+            'format = 120\nid = "x"\n', encoding="utf-8"
         )
         (mod / ".overtone" / "import.toml").write_text(
-            "version = 10\nderive  = 500\n", encoding="utf-8"
+            "version = 10\nderive  = 600\n", encoding="utf-8"
         )
         add_mod(root, "character/lily/Good", converted=True)
         marker = root / ".overtone" / "library.toml"
         marker.parent.mkdir(parents=True, exist_ok=True)
         marker.write_text(
-            "description = 90\nderive = 500\n", encoding="utf-8"
+            "description = 120\nderive = 600\n", encoding="utf-8"
         )
 
     def test_quarantine_moves_newer_metadata_and_unblocks_marker(self) -> None:
@@ -155,13 +155,13 @@ class NewerBuildMetadataTests(unittest.TestCase):
             root.mkdir()
             self._newer_library(root)
             moved = quarantine_newer_metadata(root)
-            # Root description, .overtone/base copy and the derive-500 state.
+            # Root description, .overtone/base copy and the derive-600 state.
             self.assertEqual(len(moved), 3)
             for origin, backup in moved:
                 self.assertFalse(origin.exists())
                 self.assertTrue(backup.is_file())
                 self.assertIn(".newer-", backup.name)
-            # Current-format (82) descriptions are untouched.
+            # Current-format (97) descriptions are untouched.
             self.assertTrue(
                 (root / "character/lily/Good/overtone.mod.toml").is_file()
             )
@@ -173,8 +173,8 @@ class NewerBuildMetadataTests(unittest.TestCase):
             marker = (root / ".overtone" / "library.toml").read_text(
                 encoding="utf-8"
             )
-            self.assertIn("description = 82", marker)
-            self.assertIn("derive = 443", marker)
+            self.assertIn("description = 97", marker)
+            self.assertIn("derive = 496", marker)
             # A failed Timbre start puts everything back.
             self.assertEqual(restore_quarantined(moved), 3)
             for origin, backup in moved:

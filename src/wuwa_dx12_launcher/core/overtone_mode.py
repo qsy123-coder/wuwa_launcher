@@ -1,26 +1,32 @@
-"""Overtone DX12 launch mode, replicated from Timbre 26.1114.
+"""Overtone DX12 launch mode, replicated from Timbre 26.1223.0.
 
-The runtime this launcher ships is the localized Overtone 26.1212.1 build
-(``Overtone 衣柜简中 26.1212.1.zip``): its ``dxgi.dll`` carries the zh-CN
-overlay strings and its ``overtone.settings.json`` carries the matching
-``translations`` table.  Overtone 26.1114.0 could not be localized that way —
-its labels are compiled in English, with no translation lookup — so the
-overlay stayed English whatever the JSON said.  The zh-CN patch only replaces
-those two files; ``overtone-d3d12.dll`` and ``dxcompiler.dll`` keep the
-official payload's hashes.
+The runtime this launcher ships is the official Overtone 26.1223.0 build.
+Since 26.1212 the host carries its own zh-CN locale table and the settings
+table carries a matching ``translations`` block, so the overlay is localized
+by ``[Overtone] Language=zh-CN`` in ``%APPDATA%\\Overtone\\settings.ini``
+with no fan patch; there is no zh-CN patch for 26.1223.0.  Every pinned file
+below is the official 26.1223.0 payload's own bytes.
 
-Timbre's ``overtone-launch`` starts Wuthering Waves on DirectX 12 like this:
-
-1. Deploy the Overtone payload into ``Client/Binaries/Win64``:
+Timbre's ``overtone-launch`` starts Wuthering Waves on DirectX 12 like this
+(deployment verified against official Timbre 26.1223.0's ``deploy_runtime``
+on a WuWa profile):
 
    ==========================  ===========================  ==============================
    payload file                deployed name                role
    ==========================  ===========================  ==============================
    ``overtone-dxgi.dll``       ``dxgi.dll``                 host: DXGI/D3D12 present hook
    ``overtone-d3d12.dll``      ``d3d12.dll``                stub: D3D12CreateDevice -> host
+   ``overtone-start.dll``      ``version.dll``              start stub: loads the host at
+                                                            the client's earliest DLL load
    ``dxcompiler.dll``          ``dxcompiler.dll``           DXC v1.9.2607 (pinned)
-   ``overtone.settings.json``  ``overtone.settings.json``   settings table, version 2
+   ``overtone.settings.json``  ``overtone.settings.json``   settings table, version 3,
+                                                            with zh-CN translations
    ==========================  ===========================  ==============================
+
+Official Timbre also stages ``overtone-d3d12-runtime.dll`` and
+``overtone-elevated.exe`` in its payload, but WuWa's deploy uses neither:
+``version.dll`` is the profile's ``loads_at_start`` entry ("where Overtone's
+start stub stands"), and ``dxgi.dll``/``d3d12.dll`` carry the runtime.
 
 2. Start Kuro's thin wrapper ``Wuthering Waves.exe`` (not the shipping exe: a
    direct start crashed NVIDIA Optimus and some Steam installs) with
@@ -39,18 +45,17 @@ Timbre's ``overtone-launch`` starts Wuthering Waves on DirectX 12 like this:
    mounted (``SP_FrmBgA``), the prefab loads null and the client dies with
    ``EXCEPTION_ACCESS_VIOLATION`` in ``__LoadPrefabWithAsset_Internal``.
    ``overtone_tier_fallback`` watches the first two minutes and retries once
-   on SD (no HD override paks) when that exact crash shows up in
-   ``Client.log``.
+   on SD when that exact crash shows up in ``Client.log``.  WuWa's profile
+   notes SD is the base paks alone, which every install holds, so SD is
+   always an available fallback even though no ``Client/Content/SD`` folder
+   exists.
 
 3. Confirm the run from ``%LOCALAPPDATA%\\Overtone\\wuwa\\overtone.log``:
 
-   ``=== run started 2026-11-21 00:29:29 by overtone 26.1114.0 in Wuthering
+   ``=== run started 2026-11-21 00:29:29 by overtone 26.1223.0 in Wuthering
    Waves, process 35872 ===``
 
-The payload is byte-identical to the files Overtone deploys itself.  The pins
-below are the zh-CN 26.1212.1 build (``overtone_汉化`` patches); the other two
-files still match the official payload's ``overtone-d3d12.dll`` and
-``dxcompiler.dll``.
+The payload is byte-identical to the files Overtone 26.1223.0 deploys itself.
 """
 
 from __future__ import annotations
@@ -71,17 +76,21 @@ from .errors import AppError, ErrorCode
 from .game_log import client_log_path, detect_tier_asset_crash, read_kuro_log
 
 # payload name -> (deployed name, SHA-256)
-# dxgi/settings: Overtone 26.1212.1 zh-CN (衣柜简中) build, which renders the
-# overlay in Chinese on a zh-CN Windows.  d3d12: the official stub (unchanged
-# since 26.1130.2).  dxcompiler: unchanged.
+# All five files are the official Overtone 26.1223.0 payload, byte for byte;
+# the official host has its own zh-CN translation table (the launcher writes
+# [Overtone] Language=zh-CN).  dxcompiler.dll is Microsoft's pinned DXC.
 OVERTONE_FILES: dict[str, tuple[str, str]] = {
     "overtone-dxgi.dll": (
         "dxgi.dll",
-        "ac988c3c222664080659469d839b087a2f97ada048ec10eadb8bbdccb9e65f6c",
+        "bff04947e71806bcf4bc4692419eae89229a92cf338d6895b48c0bfc6d6fa7ad",
     ),
     "overtone-d3d12.dll": (
         "d3d12.dll",
-        "22b600f924e67613d1ea1bef25189a17c71abe157a5fa260baee0363be3d65e0",
+        "12b698cc5abd255a1704f55a16ed00cf68b30ad9ec801838b4c537845212663e",
+    ),
+    "overtone-start.dll": (
+        "version.dll",
+        "47929ecd624c5f7fce757880e42cbcb94b8a9ba10a8d7da91fdb4cbf50be0f47",
     ),
     "dxcompiler.dll": (
         "dxcompiler.dll",
@@ -89,13 +98,13 @@ OVERTONE_FILES: dict[str, tuple[str, str]] = {
     ),
     "overtone.settings.json": (
         "overtone.settings.json",
-        "3afce7e0ab45f29508f914d3958df335a1c1377eeabbe8741990fe716bfd39af",
+        "0af6bf9164aa57b06d1c4b3d73ad2ef6e3c6175e69d10bfd6e6bf270f4be3245",
     ),
 }
 
 OVERTONE_DEPLOYED = {src: dst for src, (dst, _) in OVERTONE_FILES.items()}
 OVERTONE_PINS = {src: digest for src, (_, digest) in OVERTONE_FILES.items()}
-OVERTONE_VERSION = "26.1212.1"
+OVERTONE_VERSION = "26.1223.0"
 
 # Overtone persists the Settings page in %APPDATA%\Overtone\settings.ini under
 # [Runtime.<game>] (NoProximityFade lands there when its hotkey is used).  The
@@ -663,6 +672,30 @@ def _overtone_host_bytes(path: Path) -> bool:
     return value
 
 
+_START_STUB_MARKER = b"OvertoneStartStub"
+
+
+def _overtone_start_bytes(path: Path) -> bool:
+    """True when *path* is Overtone's start stub (deployed as ``version.dll``).
+
+    The stub carries no log strings, so the host marker check does not fit;
+    its export ``OvertoneStartStub`` is the version-independent marker.
+    """
+    tail = b""
+    try:
+        with path.open("rb") as handle:
+            while True:
+                chunk = handle.read(1024 * 1024)
+                if not chunk:
+                    return False
+                data = tail + chunk
+                if _START_STUB_MARKER in data:
+                    return True
+                tail = data[-32:]
+    except OSError:
+        return False
+
+
 def is_overtone_file(name: str, path: Path | str | None) -> bool:
     """True when *path* is an Overtone file this launcher recognizes.
 
@@ -681,6 +714,8 @@ def is_overtone_file(name: str, path: Path | str | None) -> bool:
             return True
     except OSError:
         return False
+    if name == "overtone-start.dll":
+        return _overtone_start_bytes(target)
     if name.startswith("overtone-"):
         return _overtone_host_bytes(target)
     return False
@@ -736,13 +771,13 @@ def tier_fallback_plan(
 ) -> list[tuple[str, bool]]:
     """崩溃后只回退到 SD：它没有 HD 覆盖包，不会在 UI 初始化时重挂载。
 
-    当前已经是 SD，或者这台机器根本没装 SD 包时，没有可回退的档位——
-    强行传 ``-krqlv=sd`` 只会让下次启动更糟。
+    WuWa 的 profile 写明 SD 就是所有安装都有的基础包（``SD is the base
+    paks alone, which every install holds``），不存在 ``Client/Content/SD``
+    目录，所以 SD 永远可用：只有当前已经是 SD 时才没有可回退的档位。
+    ``installed`` 保留给调用方传目录探测结果，但不再用来否决 SD。
     """
     current = (current or "").lower().strip()
     if current == "sd":
-        return []
-    if installed is not None and "sd" not in {name.lower() for name in installed}:
         return []
     return [("sd", False)]
 
@@ -1144,7 +1179,7 @@ class OvertoneLauncher:
             raise AppError(
                 ErrorCode.MODE_ASSET_MISSING,
                 "Overtone 文件未部署完整",
-                hint="先切换到 Overtone 模式（部署 4 个文件）再启动",
+                hint="先切换到 Overtone 模式（部署 5 个文件）再启动",
                 context={"problems": problems[:8]},
             )
 

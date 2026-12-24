@@ -208,6 +208,11 @@ def clean_conflicts(
                 and _same_file(path, managed / name)
             ):
                 continue
+            if name == "version.dll":
+                from .overtone_mode import is_overtone_file
+
+                if is_overtone_file("overtone-start.dll", path):
+                    continue
             move(path, f"Win64__{name}")
         for name in CONFLICT_DIRS:
             move(win64 / name, f"Win64__{name}")

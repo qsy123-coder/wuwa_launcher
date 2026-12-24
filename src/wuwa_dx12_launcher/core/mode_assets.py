@@ -55,6 +55,7 @@ DX12_REMOVE_FILES = [
 BASELINE_FILES = [
     "dxgi.dll",
     "d3d12.dll",
+    "version.dll",
     "dxcompiler.dll",
     "overtone.settings.json",
 ]
@@ -534,6 +535,7 @@ class ModeAssetStore:
     _PROXY_PIN_NAMES = {
         "dxgi.dll": "overtone-dxgi.dll",
         "d3d12.dll": "overtone-d3d12.dll",
+        "version.dll": "overtone-start.dll",
         "dxcompiler.dll": "dxcompiler.dll",
         "overtone.settings.json": "overtone.settings.json",
     }
@@ -716,6 +718,8 @@ class ModeAssetStore:
         )
         if is_overtone_file("dxcompiler.dll", self.game.win64 / "dxcompiler.dll"):
             files.append(ModeFile(action="remove", target=self.game.win64 / "dxcompiler.dll"))
+        if is_overtone_file("overtone-start.dll", self.game.win64 / "version.dll"):
+            files.append(ModeFile(action="remove", target=self.game.win64 / "version.dll"))
         files.append(
             ModeFile(action="remove", target=self.game.win64 / CHAIN_PROXY_NAME)
         )

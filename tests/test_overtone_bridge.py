@@ -53,7 +53,7 @@ class SnapshotTests(unittest.TestCase):
             self.assertIsNotNone(current)
             # The vault pass runs after the snapshot and restores a toml.
             (mod / "overtone.mod.toml").write_text(
-                'format = 82\nid = "aaa"\n', encoding="utf-8"
+                'format = 97\nid = "aaa"\n', encoding="utf-8"
             )
             pending = _pending_from_snapshot(library, current, None, None)
             self.assertNotIn(mod, pending)
@@ -68,12 +68,12 @@ class SnapshotTests(unittest.TestCase):
             self.assertIn(disabled, pending)
 
     def test_newer_format_description_is_pending(self) -> None:
-        """A newer build's description (format 90) is unreadable for the runtime."""
+        """A newer build's description (format 120) is unreadable for the runtime."""
         with tempfile.TemporaryDirectory() as tmp:
             library = make_library(Path(tmp))
             mod = make_mod(library.root, "character/lily/Gamma")
             (mod / "overtone.mod.toml").write_text(
-                'format = 90\nid = "aaa"\n', encoding="utf-8"
+                'format = 120\nid = "aaa"\n', encoding="utf-8"
             )
             current = snapshot(library)
             first = _pending_from_snapshot(library, current, None, None)
@@ -81,7 +81,7 @@ class SnapshotTests(unittest.TestCase):
             # A rewritten 82 description makes it described and the snapshot
             # difference visible (identity change triggers the profile sync).
             (mod / "overtone.mod.toml").write_text(
-                'format = 82\nid = "aaa"\n', encoding="utf-8"
+                'format = 97\nid = "aaa"\n', encoding="utf-8"
             )
             second = snapshot(library)
             added, removed, changed = diff(current, second)
@@ -92,7 +92,7 @@ class SnapshotTests(unittest.TestCase):
             )
 
     def test_older_format_description_is_pending(self) -> None:
-        """A 26.1114 description (format 43) is refused by the 26.1212.1 runtime."""
+        """A 26.1114 description (format 43) is refused by the 26.1223.0 runtime."""
         with tempfile.TemporaryDirectory() as tmp:
             library = make_library(Path(tmp))
             mod = make_mod(library.root, "character/lily/Gamma")
@@ -108,7 +108,7 @@ class SnapshotTests(unittest.TestCase):
             library = make_library(Path(tmp))
             disabled = make_mod(library.root, "character/lily/DISABLED_Beta")
             (disabled / "overtone.mod.toml").write_text(
-                'format = 82\nid = "aaa"\n', encoding="utf-8"
+                'format = 97\nid = "aaa"\n', encoding="utf-8"
             )
             current = snapshot(library)
             pending = _pending_from_snapshot(library, current, None, None)
@@ -224,7 +224,7 @@ class ProcessTests(unittest.TestCase):
             library = make_library(base)
             mod = make_mod(library.root, "character/lily/DISABLED_Beta")
             (mod / "overtone.mod.toml").write_text(
-                'format = 82\nid = "aaa"\n', encoding="utf-8"
+                'format = 97\nid = "aaa"\n', encoding="utf-8"
             )
             profile = library.root / "overtone.profile.toml"
             selection = (

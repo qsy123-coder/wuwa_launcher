@@ -94,13 +94,17 @@ class TierFallbackPlanTests(unittest.TestCase):
     def test_unknown_tier_still_falls_back_to_sd(self) -> None:
         self.assertEqual(tier_fallback_plan(""), [("sd", False)])
 
-    def test_missing_sd_packs_mean_no_fallback(self) -> None:
-        # 只有 HD 的机器上回退到 SD 会又踩空，必须什么都不做。
-        self.assertEqual(tier_fallback_plan("hd", {"hd"}), [])
-        self.assertEqual(tier_fallback_plan("hd", {"uhd", "hd"}), [])
+    def test_sd_is_always_a_fallback(self) -> None:
+        # WuWa 的 SD 就是所有安装都有的基础包，不存在 Client/Content/SD 目录，
+        # 所以目录探测里没有 sd 也必须允许回退。
+        self.assertEqual(tier_fallback_plan("hd", {"hd"}), [("sd", False)])
+        self.assertEqual(
+            tier_fallback_plan("hd", {"uhd", "hd"}), [("sd", False)]
+        )
         self.assertEqual(
             tier_fallback_plan("hd", {"hd", "sd"}), [("sd", False)]
         )
+        self.assertEqual(tier_fallback_plan("hd", set()), [("sd", False)])
 
     def test_installed_tiers_reads_content_dirs(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -179,7 +183,13 @@ class OvertonePayloadTests(unittest.TestCase):
             }
             self.assertEqual(
                 installs,
-                {"dxgi.dll", "d3d12.dll", "dxcompiler.dll", "overtone.settings.json"},
+                {
+                    "dxgi.dll",
+                    "d3d12.dll",
+                    "version.dll",
+                    "dxcompiler.dll",
+                    "overtone.settings.json",
+                },
             )
             removes = {item.target.name for item in plan.files if item.action == "remove"}
             self.assertIn("wwmi_dx12.addon64", removes)
@@ -190,7 +200,7 @@ class OvertonePayloadTests(unittest.TestCase):
             game = build_game_paths(root)
             launcher = OvertoneLauncher(AppConfig(), game)
             problems = launcher.verify()
-            self.assertEqual(len(problems), 4)
+            self.assertEqual(len(problems), 5)
 
 
 NL = chr(13) + chr(10)
@@ -414,7 +424,7 @@ class AutoIntakeTests(unittest.TestCase):
                 # Timbre describes the folder but the prefix stays, so the
                 # profile keeps it disabled and Overtone never draws it.
                 (mod / "overtone.mod.toml").write_text(
-                    'format = 82\nid = "x"\n', encoding="utf-8"
+                    'format = 97\nid = "x"\n', encoding="utf-8"
                 )
                 return IntakeReport(before_converted=0, after_converted=1)
 
@@ -440,7 +450,7 @@ class EnsureOvertoneLibraryTests(unittest.TestCase):
         (path / ".JASM_ModConfig.json").write_text("{}", encoding="utf-8")
         if described:
             (path / "overtone.mod.toml").write_text(
-                chr(10).join(['format = 82', 'id = "x"', 'name = "x"', ""]),
+                chr(10).join(['format = 97', 'id = "x"', 'name = "x"', ""]),
                 encoding="utf-8",
             )
 
@@ -615,7 +625,7 @@ class EnsureOvertoneLibraryTests(unittest.TestCase):
             mods = Path(tmp) / "Mods"
             self._mod(mods, "Newer", described=True)
             (mods / "Newer" / "overtone.mod.toml").write_text(
-                'format = 90\nid = "x"\n', encoding="utf-8"
+                'format = 120\nid = "x"\n', encoding="utf-8"
             )
             with mock.patch.dict(os.environ, {"APPDATA": str(appdata)}):
                 info = ensure_overtone_library(mods, Path(tmp) / "Game")
@@ -640,6 +650,15 @@ class OfficialHostTests(unittest.TestCase):
             other = Path(tmp) / "other.dll"
             other.write_bytes(b"MZ" + b"\x00" * 512 + b"ReShade")
             self.assertFalse(is_overtone_file("overtone-dxgi.dll", other))
+
+    def test_signature_identifies_the_start_stub(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            stub = Path(tmp) / "version.dll"
+            stub.write_bytes(b"MZ" + b"\x00" * 1024 + b"OvertoneStartStub")
+            self.assertTrue(is_overtone_file("overtone-start.dll", stub))
+            other = Path(tmp) / "version.dll"
+            other.write_bytes(b"MZ" + b"\x00" * 512 + b"ReShade")
+            self.assertFalse(is_overtone_file("overtone-start.dll", other))
 
     def test_runtime_version_is_read_from_the_host(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

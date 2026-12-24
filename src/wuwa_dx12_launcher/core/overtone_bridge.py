@@ -182,7 +182,7 @@ def snapshot(library: OvertoneModLibrary) -> dict[str, SnapshotItem] | None:
             str(path),
             path.name,
             # "has a description the deployed runtime can read", not merely a
-            # file: an old format (43/63/66) is refused by the
+            # file: an old format (43/63/66/82) is refused by the
             # pinned host and must go through Timbre again.
             description_is_current(path),
             mtime,
@@ -274,7 +274,7 @@ def _pending_from_snapshot(
         path = Path(item[1])
         # The vault pass above may have just restored the description; the
         # snapshot was taken before it ran, so trust the filesystem.  A
-        # description from another Timbre generation (e.g. 43, 63, 66) is unreadable
+        # description from another Timbre generation (e.g. 43, 63, 66, 82) is unreadable
         # for this runtime and counts as missing: Timbre must rewrite it.
         if description_is_current(path):
             continue

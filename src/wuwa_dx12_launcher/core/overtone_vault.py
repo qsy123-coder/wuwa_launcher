@@ -258,7 +258,7 @@ def restore_description(
         return False
     if description_file_is_too_new(toml):
         # Restoring a newer-format copy would put back exactly the
-        # description the pinned runtime refuses; only Timbre's fresh 82 may
+        # description the pinned runtime refuses; only Timbre's fresh 97 may
         # land.
         return False
     meta = _read_meta(source / META_NAME)

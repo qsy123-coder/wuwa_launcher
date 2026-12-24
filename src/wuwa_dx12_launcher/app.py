@@ -106,7 +106,7 @@ class Application:
     def timbre_bundle(self) -> Path | None:
         """The Timbre copy shipped in the portable payload, if present."""
         if bool(getattr(self.config, "overtone_official", False)):
-            # The bundled Timbre is the pinned 26.1212.1 (updater disabled);
+            # The bundled Timbre is the pinned 26.1223.0 (updater disabled);
             # official mode must use the official build the user installed.
             return None
         portable = getattr(self, "portable", None)
@@ -584,7 +584,7 @@ class Application:
                 # A description a newer build wrote is unreadable
                 # for this runtime; do not vault it or it can be restored
                 # later and block Timbre again.  Leave the folder to the
-                # intake, which rewrites it at format 82.
+                # intake, which rewrites it at format 97.
                 if (path / MOD_TOML).is_file():
                     if not description_is_too_new(path) and save_description(
                         self.paths.cache, path, relative

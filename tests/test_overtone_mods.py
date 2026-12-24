@@ -72,7 +72,7 @@ def add_mod(
     if converted:
         display = name or split_disabled(folder)[0]
         (path / "overtone.mod.toml").write_text(
-            "format = 82\n"
+            "format = 97\n"
             f'id     = "{mod_id}"\n'
             f'name   = "{display}"\n'
             'object = "lily"\n',
@@ -126,12 +126,12 @@ class DisplayNameTests(unittest.TestCase):
             root = Path(tmp)
             mod = add_mod(root, "character/lily/DISABLED_Beta", "bbb")
             (mod / "overtone.mod.toml").write_text(
-                'format = 82\nid = "bbb"\nobject = "lily"\n', encoding="utf-8"
+                'format = 97\nid = "bbb"\nobject = "lily"\n', encoding="utf-8"
             )
             self.assertTrue(ensure_disabled_description_name(mod))
             text = (mod / "overtone.mod.toml").read_text(encoding="utf-8")
             self.assertIn('name   = "Beta"', text)
-            self.assertTrue(text.startswith("format = 82\nid"))
+            self.assertTrue(text.startswith("format = 97\nid"))
 
     def test_prefixed_name_is_stripped(self) -> None:
         for prefixed in ("DISABLED_Beta", "DISABLED-Beta", "DISABLEDBeta"):
@@ -140,7 +140,7 @@ class DisplayNameTests(unittest.TestCase):
                     root = Path(tmp)
                     mod = add_mod(root, "character/lily/DISABLED_Beta", "bbb")
                     (mod / "overtone.mod.toml").write_text(
-                        f'format = 82\nid = "bbb"\nname = "{prefixed}"\n',
+                        f'format = 97\nid = "bbb"\nname = "{prefixed}"\n',
                         encoding="utf-8",
                     )
                     self.assertTrue(ensure_disabled_description_name(mod))
@@ -153,12 +153,12 @@ class DisplayNameTests(unittest.TestCase):
             root = Path(tmp)
             enabled = add_mod(root, "character/lily/Alpha", "aaa")
             (enabled / "overtone.mod.toml").write_text(
-                'format = 82\nid = "aaa"\n', encoding="utf-8"
+                'format = 97\nid = "aaa"\n', encoding="utf-8"
             )
             self.assertFalse(ensure_disabled_description_name(enabled))
             custom = add_mod(root, "character/lily/DISABLED_Gamma", "ccc")
             (custom / "overtone.mod.toml").write_text(
-                'format = 82\nid = "ccc"\nname = "My Skin"\n', encoding="utf-8"
+                'format = 97\nid = "ccc"\nname = "My Skin"\n', encoding="utf-8"
             )
             self.assertFalse(ensure_disabled_description_name(custom))
             self.assertIn(
@@ -172,7 +172,7 @@ class DisplayNameTests(unittest.TestCase):
             write_profile(root)
             mod = add_mod(root, "character/lily/DISABLED_Beta", "bbb")
             (mod / "overtone.mod.toml").write_text(
-                'format = 82\nid = "bbb"\n', encoding="utf-8"
+                'format = 97\nid = "bbb"\n', encoding="utf-8"
             )
             report = OvertoneModLibrary(root).sync_from_prefix()
             self.assertTrue(report.written)
@@ -288,7 +288,7 @@ class SyncTests(unittest.TestCase):
             profile = write_profile(root)
             mod = add_mod(root, "character/lily/Newer", "nnn")
             (mod / "overtone.mod.toml").write_text(
-                'format = 90\nid = "nnn"\n', encoding="utf-8"
+                'format = 120\nid = "nnn"\n', encoding="utf-8"
             )
 
             report = OvertoneModLibrary(root).sync_from_prefix()
@@ -493,7 +493,7 @@ selected = [
                 calls.append(lib.root)
                 for path in described:
                     (path / "overtone.mod.toml").write_text(
-                        'format = 82\nid = "bbb"\nname = "Beta"\nobject = "lily"\n',
+                        'format = 97\nid = "bbb"\nname = "Beta"\nobject = "lily"\n',
                         encoding="utf-8",
                     )
 
@@ -610,15 +610,22 @@ class DiscoveryTests(unittest.TestCase):
 MARKER = """# The numbers of the newest build that wrote this library. Written by Overtone and Timbre; not for editing.
 # A build whose number for any of them is lower leaves the library alone until it is updated.
 description = {description}
-export = 26
-import = 20
+export = 35
+import = 24
 state = 1
 profile = 2
+observed = 4
+facts = 35
+hashes = 17
+paint = 2
+tune = 4
 derive = {derive}
+model = 11
+grouping = 1
 """
 
 
-def marker_mod(root: Path, relative: str, fmt: int, derive: int = 443) -> Path:
+def marker_mod(root: Path, relative: str, fmt: int, derive: int = 496) -> Path:
     path = root / relative
     path.mkdir(parents=True)
     (path / ".JASM_ModConfig.json").write_text("{}", encoding="utf-8")
@@ -633,7 +640,7 @@ def marker_mod(root: Path, relative: str, fmt: int, derive: int = 443) -> Path:
     return path
 
 
-def write_marker(root: Path, description: int, derive: int = 443) -> Path:
+def write_marker(root: Path, description: int, derive: int = 496) -> Path:
     state = root / ".overtone"
     state.mkdir(parents=True, exist_ok=True)
     path = state / "library.toml"
@@ -657,7 +664,7 @@ class InstallerWrapperTests(unittest.TestCase):
                 "[TextureOverrideF]\n", encoding="utf-8"
             )
             (nested / "overtone.mod.toml").write_text(
-                'format = 82\nid = "x"\n', encoding="utf-8"
+                'format = 97\nid = "x"\n', encoding="utf-8"
             )
             self.assertEqual(iter_mod_roots(root), [nested])
 
@@ -728,7 +735,7 @@ class OfficialModeTests(unittest.TestCase):
             mod.mkdir(parents=True)
             (mod / "mod.ini").write_text("[TextureOverride]\n", encoding="utf-8")
             (mod / "overtone.mod.toml").write_text(
-                'format = 90\nid = "x"\n', encoding="utf-8"
+                'format = 120\nid = "x"\n', encoding="utf-8"
             )
             # Pinned mode: 90 (a newer build's format) is unreadable and must go through
             # Timbre again.
@@ -753,13 +760,13 @@ class OfficialModeTests(unittest.TestCase):
             marker = root / ".overtone" / "library.toml"
             marker.parent.mkdir(parents=True)
             marker.write_text(
-                "description = 90\nderive = 500\n", encoding="utf-8"
+                "description = 120\nderive = 600\n", encoding="utf-8"
             )
             set_official_mode(True)
             self.assertEqual(normalize_library_marker(root), "")
             self.assertEqual(
                 marker.read_text(encoding="utf-8"),
-                "description = 90\nderive = 500\n",
+                "description = 120\nderive = 600\n",
             )
 
 
@@ -775,14 +782,14 @@ class LibraryMarkerTests(unittest.TestCase):
             root = Path(tmp)
             write_profile(root)
             marker_mod(root, "character/lily/Alpha", MIN_DESCRIPTION_FORMAT)
-            marker = write_marker(root, 90)
+            marker = write_marker(root, 120)
             lowered = normalize_library_marker(root)
             self.assertIn("description", lowered)
             self.assertIn(f"description = {MIN_DESCRIPTION_FORMAT}",
                           marker.read_text(encoding="utf-8"))
             backups = list(marker.parent.glob("library.toml.before-*.bak"))
             self.assertEqual(len(backups), 1)
-            self.assertIn("description = 90", backups[0].read_text(encoding="utf-8"))
+            self.assertIn("description = 120", backups[0].read_text(encoding="utf-8"))
             # Idempotent: a second pass has nothing to do.
             self.assertEqual(normalize_library_marker(root), "")
 
@@ -790,10 +797,10 @@ class LibraryMarkerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             write_profile(root)
-            marker_mod(root, "character/lily/Alpha", 90)
-            marker = write_marker(root, 90)
+            marker_mod(root, "character/lily/Alpha", 120)
+            marker = write_marker(root, 120)
             self.assertEqual(normalize_library_marker(root), "")
-            self.assertIn("description = 90", marker.read_text(encoding="utf-8"))
+            self.assertIn("description = 120", marker.read_text(encoding="utf-8"))
 
     def test_newer_derive_is_lowered_when_imports_are_readable(self) -> None:
         """A newer build also leaves a newer derive; the runtime then names it next."""
@@ -801,12 +808,12 @@ class LibraryMarkerTests(unittest.TestCase):
             root = Path(tmp)
             write_profile(root)
             marker_mod(root, "character/lily/Alpha", MIN_DESCRIPTION_FORMAT)
-            marker = write_marker(root, MIN_DESCRIPTION_FORMAT, derive=500)
+            marker = write_marker(root, MIN_DESCRIPTION_FORMAT, derive=600)
             lowered = normalize_library_marker(root)
             self.assertIn("derive", lowered)
             text = marker.read_text(encoding="utf-8")
-            self.assertIn("derive = 443", text)
-            self.assertNotIn("derive = 500", text)
+            self.assertIn("derive = 496", text)
+            self.assertNotIn("derive = 600", text)
 
     def test_nested_stale_import_keeps_the_marker(self) -> None:
         """A nested installer Mod's import.toml is read by the runtime too."""
@@ -825,11 +832,11 @@ class LibraryMarkerTests(unittest.TestCase):
             nested.mkdir(parents=True)
             (nested / ".overtone").mkdir()
             (nested / ".overtone" / "import.toml").write_text(
-                "version = 13\nderive  = 500\n", encoding="utf-8"
+                "version = 13\nderive  = 600\n", encoding="utf-8"
             )
-            marker = write_marker(root, MIN_DESCRIPTION_FORMAT, derive=500)
+            marker = write_marker(root, MIN_DESCRIPTION_FORMAT, derive=600)
             self.assertEqual(normalize_library_marker(root), "")
-            self.assertIn("derive = 500", marker.read_text(encoding="utf-8"))
+            self.assertIn("derive = 600", marker.read_text(encoding="utf-8"))
 
     def test_current_or_older_marker_is_left_alone(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

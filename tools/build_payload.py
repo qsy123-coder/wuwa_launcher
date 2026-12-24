@@ -68,13 +68,13 @@ def find_overtone_zh_zip(version: str = OVERTONE_VERSION) -> Path | None:
 def stage_overtone_zh(
     target: Path, zip_path: Path, version: str = OVERTONE_VERSION
 ) -> dict[str, object]:
-    """Swap the staged Overtone host and settings for the zh-CN build.
+    """Swap the staged Overtone host and settings for a zh-CN patch build.
 
-    The patch zip holds the patched ``dxgi.dll`` (Chinese strings compiled
-    in; Overtone 26.1114.0 has no translation lookup at all) and the matching
-    ``overtone.settings.json`` with its ``translations`` table.  Only those
-    two files change: ``overtone-d3d12.dll`` and ``dxcompiler.dll`` are the
-    same across both builds.
+    Older fan patch zips hold the patched ``dxgi.dll`` (Chinese strings
+    compiled in) and the matching ``overtone.settings.json`` with its
+    ``translations`` table.  Only those two files change.  The pinned
+    26.1223.0 official payload needs no patch: its host and settings table
+    already carry zh-CN, selected by ``[Overtone] Language=zh-CN``.
     """
     with zipfile.ZipFile(zip_path) as archive:
         members: dict[str, str] = {}
@@ -369,6 +369,7 @@ def build_payload(
     overtone_names = (
         "overtone-dxgi.dll",
         "overtone-d3d12.dll",
+        "overtone-start.dll",
         "dxcompiler.dll",
         "overtone.settings.json",
     )
@@ -392,9 +393,10 @@ def build_payload(
             file=sys.stderr,
         )
 
-    # The launcher pins the zh-CN Overtone build, so the bundled payload must
-    # be that build: the fan patch's dxgi.dll carries the Chinese overlay
-    # strings and its settings table carries the translations block.
+    # Older Overtone builds only showed Chinese through a fan patch zip; the
+    # pinned 26.1223.0 official payload already carries its own zh-CN
+    # translation table (Language=zh-CN).  A patch zip is applied only when one
+    # matching OVERTONE_VERSION exists in overtone_汉化\.
     zh_zip = Path(overtone_zh) if overtone_zh else find_overtone_zh_zip(OVERTONE_VERSION)
     if overtone_out.is_dir() and zh_zip is not None:
         info = stage_overtone_zh(overtone_out, zh_zip, OVERTONE_VERSION)
@@ -408,9 +410,11 @@ def build_payload(
             verify_payload(overtone_out)
         except AppError as exc:
             raise SystemExit(
-                f"overtone: 已暂存的 payload 不是 Overtone {OVERTONE_VERSION} zh-CN 汉化版"
+                f"overtone: 已暂存的 payload 不是锁定的 Overtone {OVERTONE_VERSION}"
                 f"（{exc.detail or exc.message}）。\n"
-                "把汉化 zip 放进 overtone_汉化\\，或用 --overtone-zh 指定它。"
+                "用 --overtone-payload 指向对应版本的官方 payload 目录"
+                "（含 overtone-dxgi.dll / overtone-d3d12.dll / overtone-start.dll / "
+                "dxcompiler.dll / overtone.settings.json）。"
             ) from exc
 
     # Timbre is the only thing that writes overtone.mod.toml for JASM/XXMI

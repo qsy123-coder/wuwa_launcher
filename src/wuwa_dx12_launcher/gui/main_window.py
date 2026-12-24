@@ -470,7 +470,7 @@ class MainWindow(ctk.CTk):
         if overtone_mode:
             ready = overtone_prepared or self._overtone_only
             if self._overtone_only:
-                detail = "DX12 Overtone：点开始游戏时部署汉化运行时"
+                detail = "DX12 Overtone：点开始游戏时部署 Overtone 运行时"
             elif overtone_prepared:
                 detail = "DX12 Overtone：dxgi.dll + d3d12.dll 已准备"
             else:
@@ -483,7 +483,7 @@ class MainWindow(ctk.CTk):
                 warn=not ready,
             )
             self.card_addon.set(
-                True, "Overtone 模式不使用 ReShade / wwmi_dx12；启动时部署 4 个文件"
+                True, "Overtone 模式不使用 ReShade / wwmi_dx12；启动时部署 5 个文件"
             )
         elif dx11_mode:
             reshade_dll = (
@@ -598,7 +598,7 @@ class MainWindow(ctk.CTk):
         dx11_ready = bool(report.game is not None and report.wwmi.ok)
         if self._overtone_only and report.game is not None:
             self._set_banner(
-                "Overtone 专用版就绪：点下方开始游戏，部署汉化运行时并启动。",
+                "Overtone 专用版就绪：点下方开始游戏，部署 Overtone 运行时并启动。",
                 "#4ade80",
             )
         elif overtone_mode and overtone_prepared and report.game is not None:
