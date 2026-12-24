@@ -76,7 +76,7 @@ Python 复刻 Timbre 的部署、启动、档位、Mod 导入/开关/库管理�
 
 ## 五、验证
 
-- 423 个单元测试通过（`py -3.12 run_tests.py`）。
+- 425 个单元测试通过（`py -3.12 run_tests.py`）。
 - 隔离环境实测（假游戏目录、临时 APPDATA）：隐藏 Timbre 启动 → `runtime_standing`
   → `deploy_runtime`（五件套）→ `set_tier` → `remove_runtime` → `check_updates`
   → `rescan` / `describe_library` / `set_mod_states` 全链路通过。
