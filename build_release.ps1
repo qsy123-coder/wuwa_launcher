@@ -54,6 +54,8 @@ if (-not $SkipStandardBuild) {
         --output-dir=$StandardDir `
         --output-filename=WuWaLauncher-Standard.exe `
         --assume-yes-for-downloads `
+        --jobs=2 `
+        --low-memory `
         run.py
     if ($LASTEXITCODE -ne 0) { throw "standard build failed" }
     $standardExe = Join-Path $StandardDir "run.dist\WuWaLauncher-Standard.exe"

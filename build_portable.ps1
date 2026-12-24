@@ -65,6 +65,8 @@ if (Test-Path $buildDir) { Remove-Item -Recurse -Force $buildDir }
     --output-dir=$buildDir `
     --output-filename=WuWaLauncher.exe `
     --assume-yes-for-downloads `
+    --jobs=2 `
+    --low-memory `
     run.py
 if ($LASTEXITCODE -ne 0) { throw "Nuitka build failed" }
 
