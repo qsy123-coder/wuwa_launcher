@@ -145,6 +145,21 @@ class SnapshotTests(unittest.TestCase):
             added, removed, changed = diff(second, third)
             self.assertEqual(removed, ["Alpha"])
 
+    def test_pending_restores_a_quarantined_readable_description(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            library = make_library(Path(tmp))
+            mod = library.root / "character" / "anna" / "Native"
+            mod.mkdir(parents=True)
+            (mod / "model.glb").write_bytes(b"glTF")
+            (mod / ".JASM_ModConfig.json").write_text("{}", encoding="utf-8")
+            backup = mod / "overtone.mod.toml.newer-20261224-143907.bak"
+            backup.write_text('format = 92\nid = "aaa"\n', encoding="utf-8")
+            current = snapshot(library)
+            pending = _pending_from_snapshot(library, current, None, None)
+            self.assertIn(mod, pending)
+            self.assertTrue((mod / "overtone.mod.toml").is_file())
+            self.assertFalse(backup.exists())
+
     def test_missing_library_returns_none(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             library = OvertoneModLibrary(Path(tmp) / "gone")

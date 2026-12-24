@@ -41,6 +41,7 @@ from .overtone_mods import (
     normalize_library_marker,
     official_mode,
     quarantine_newer_metadata,
+    recover_quarantined_descriptions,
     restore_quarantined,
 )
 
@@ -342,6 +343,16 @@ def pending_undescribed(root: Path | str, state_path: Path | None) -> list[Path]
     """Undescribed Mods Timbre has not already been tried on, unchanged."""
     tried = load_intake_state(state_path)
     root_path = Path(root)
+    # A description an older build quarantined as ``*.newer-*.bak`` may be
+    # readable now (e.g. format 92 under 26.1223.0).  Put it back first: an
+    # ini-less native Mod without its description is invisible to Timbre.
+    recovered = recover_quarantined_descriptions(root_path)
+    if recovered:
+        startup_log.log(
+            "overtone: 已恢复 "
+            f"{len(recovered)} 个旧版移开的描述（当前运行时可读）: "
+            + ", ".join(str(path) for path in recovered[:6])
+        )
     pending: list[Path] = []
     for path in undescribed_mods(root_path):
         if tried.get(_state_key(root_path, path)) != mod_fingerprint(path):
@@ -671,6 +682,14 @@ def _run_intake_locked(
             "指向官方 timbre.exe，或直接运行官方 Timbre 完成导入"
         )
         return report
+    if not official:
+        recovered = recover_quarantined_descriptions(library.root)
+        if recovered:
+            startup_log.log(
+                "overtone: 已恢复 "
+                f"{len(recovered)} 个旧版移开的描述（当前运行时可读）: "
+                + ", ".join(str(path) for path in recovered[:6])
+            )
     quarantined = [] if official else quarantine_newer_metadata(library.root)
     if quarantined:
         report.quarantined = [str(path) for path, _ in quarantined]

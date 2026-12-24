@@ -46,6 +46,7 @@ from .overtone_mods import (
     OvertoneModLibrary,
     description_is_current,
     iter_mod_roots,
+    recover_quarantined_descriptions,
     set_official_mode,
 )
 from .timbre_guard import TimbreGuardRunner
@@ -274,7 +275,12 @@ def _pending_from_snapshot(
         path = Path(item[1])
         # The vault pass above may have just restored the description; the
         # snapshot was taken before it ran, so trust the filesystem.  A
-        # description from another Timbre generation (e.g. 43, 63, 66, 82) is unreadable
+        # description an older release quarantined as ``*.newer-*.bak`` may be
+        # readable under this build again (e.g. 92 -> 97): put it back first so
+        # Timbre treats an ini-less native Mod as a drop.
+        if not description_is_current(path) and recover_quarantined_descriptions(path):
+            _log(f"已恢复旧版移开的描述 {item[2]}")
+        # A description from another Timbre generation (e.g. 43, 63, 66, 82) is unreadable
         # for this runtime and counts as missing: Timbre must rewrite it.
         if description_is_current(path):
             continue

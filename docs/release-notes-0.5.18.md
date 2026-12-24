@@ -69,10 +69,16 @@
   手选档位会写入 `resource_tier_user_set`，不再被自动检测覆盖。
 - Overtone 26.1212.1 衣柜简中版的导入兼容修复（描述格式 82 / 443 一代），
   现已升级为上述 26.1223.0。
+- **恢复被旧版移开的描述**：0.5.17（26.1212.1）会把较新格式的描述改名成
+  `overtone.mod.toml.newer-*.bak`。没有 `.ini`、只靠 `overtone.mod.toml`
+  识别的原生模型 Mod（如 `安娜-诗韵，黑白切换`，format 92）因此对 Timbre
+  完全“不可见”（describe 返回 0，intake 不计入 drop）。0.5.18 在自动导入、
+  影子导入和后台桥接前会先把**当前运行时可读**的 `.bak`（format ≤ 97）恢复成
+  `overtone.mod.toml`，再由 Timbre 26.1223.0 carry 成 97 / export 35。
 
 ## 三、验证
 
-- 377 个单元测试通过（`py -3.12 run_tests.py`）。
+- 383 个单元测试通过（`py -3.12 run_tests.py`）。
 - 隔离实测 Timbre 26.1223.0：真实 Mod（原 `format = 82` + 旧 `.overtone`）在
   影子库中被 carry 成 `format = 97`、`import.toml` 写 `version = 20 / derive = 496`，
   写回成功 `1 described`，无错误；生成的 `library.toml` 与官方索引契约一致。

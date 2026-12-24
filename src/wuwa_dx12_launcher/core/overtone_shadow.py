@@ -38,6 +38,7 @@ from .overtone_mods import (
     description_file_is_current,
     official_mode,
     quarantine_newer_metadata,
+    recover_quarantined_descriptions,
     split_disabled,
     strip_newer_metadata,
 )
@@ -416,6 +417,15 @@ def shadow_intake(
     localappdata = work / "localappdata"
     try:
         localappdata.mkdir(parents=True, exist_ok=True)
+        # A description an older build quarantined as ``*.newer-*.bak`` may be
+        # readable again under the current runtime.  Restore it in the live
+        # Mod before staging so Timbre sees a native (``model.glb``, no ini)
+        # Mod as a drop instead of skipping it silently.
+        for live in mods:
+            for recovered in recover_quarantined_descriptions(live):
+                startup_log.log(
+                    f"overtone-shadow: 已恢复旧版移开的描述 {recovered}"
+                )
         stage_started = time.monotonic()
         mapping, linked, copied = _stage_mods(mods, stage_mods)
         # A newer build left newer ``format`` descriptions and ``derive``

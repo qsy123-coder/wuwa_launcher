@@ -44,6 +44,21 @@ class UndescribedTests(unittest.TestCase):
             self.assertIn(beta, undescribed_mods(root))
             self.assertIn(gamma, undescribed_mods(root))
 
+    def test_quarantined_readable_description_is_restored_and_pending(self) -> None:
+        """A native Mod with only ``*.newer-*.bak`` is restored before pending."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "Mods"
+            root.mkdir()
+            mod = root / "character" / "anna" / "Native"
+            mod.mkdir(parents=True)
+            (mod / "model.glb").write_bytes(b"glTF")
+            backup = mod / "overtone.mod.toml.newer-20261224-143907.bak"
+            backup.write_text('format = 92\nid = "x"\n', encoding="utf-8")
+            pending = pending_undescribed(root, None)
+            self.assertIn(mod, pending)
+            self.assertTrue((mod / "overtone.mod.toml").is_file())
+            self.assertFalse(backup.exists())
+
     def test_converted_copies_inside_overtone_are_ignored(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "Mods"

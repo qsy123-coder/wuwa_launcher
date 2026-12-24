@@ -739,6 +739,54 @@ def restore_quarantined(moved: list[tuple[Path, Path]]) -> int:
     return restored
 
 
+_QUARANTINED_DESC_RE = re.compile(
+    r"^overtone\.mod\.toml\.newer-\d{8}-\d{6}(?:-\d+)?\.bak$"
+)
+
+
+def recover_quarantined_descriptions(root: Path | str) -> list[Path]:
+    """Put back a quarantined description once this build can read it.
+
+    An older release renamed a newer-format description to
+    ``overtone.mod.toml.newer-<stamp>.bak`` before a runtime that could not
+    read it (e.g. 26.1212.1 saw format 92 from a newer Timbre and moved it
+    aside).  After the launcher upgrades, the backup's format may be readable
+    again (92 <= 97).  A native Mod made of ``model.glb`` and no ini has no
+    other handle: Timbre only takes it in when it carries a description, so
+    without this restore the folder stays invisible to Timbre forever.
+
+    Only backups whose ``format`` the current build can read are restored,
+    the newest compatible backup wins when several exist, and an existing
+    ``overtone.mod.toml`` is never overwritten.  Returns the restored paths.
+    """
+    target_root = Path(root)
+    if not target_root.is_dir():
+        return []
+    chosen: dict[Path, Path] = {}
+    for backup in target_root.rglob("overtone.mod.toml.newer-*.bak"):
+        if not _QUARANTINED_DESC_RE.match(backup.name):
+            continue
+        version = _toml_format(backup)
+        if version is None:
+            continue
+        if not _OFFICIAL_MODE and version > MIN_DESCRIPTION_FORMAT:
+            continue
+        original = backup.with_name("overtone.mod.toml")
+        if original.exists():
+            continue
+        current = chosen.get(original)
+        if current is None or backup.name > current.name:
+            chosen[original] = backup
+    restored: list[Path] = []
+    for original, backup in sorted(chosen.items(), key=lambda item: str(item[0]).lower()):
+        try:
+            os.replace(backup, original)
+            restored.append(original)
+        except OSError:
+            continue
+    return restored
+
+
 def strip_newer_metadata(root: Path | str) -> int:
     """Delete newer-build metadata inside a throw-away staging tree."""
     removed = 0

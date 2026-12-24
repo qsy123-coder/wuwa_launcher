@@ -22,6 +22,7 @@ from wuwa_dx12_launcher.core.overtone_mods import (
     iter_mod_roots,
     normalize_library_marker,
     quarantine_newer_metadata,
+    recover_quarantined_descriptions,
     set_official_mode,
     parse_profile_text,
     split_disabled,
@@ -847,6 +848,80 @@ class LibraryMarkerTests(unittest.TestCase):
             self.assertIn(
                 f"description = {MIN_DESCRIPTION_FORMAT}",
                 marker.read_text(encoding="utf-8"),
+            )
+
+
+class QuarantineRecoveryTests(unittest.TestCase):
+    """A description an older runtime quarantined is put back once readable."""
+
+    def _mod_with_backup(self, root: Path, fmt: int, name: str = "overtone.mod.toml.newer-20261224-143907.bak") -> Path:
+        mod = root / "character" / "anna" / "Native"
+        mod.mkdir(parents=True)
+        (mod / "model.glb").write_bytes(b"glTF")
+        backup = mod / name
+        backup.write_text(f'format = {fmt}\nid = "x"\n', encoding="utf-8")
+        return mod
+
+    def test_older_backup_is_restored_when_readable(self) -> None:
+        """Format 92 (from a newer Timbre) <= 97: restore so Timbre sees the Mod."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            mod = self._mod_with_backup(root, 92)
+            restored = recover_quarantined_descriptions(root)
+            self.assertEqual(restored, [mod / "overtone.mod.toml"])
+            self.assertTrue((mod / "overtone.mod.toml").is_file())
+            self.assertFalse(
+                (mod / "overtone.mod.toml.newer-20261224-143907.bak").exists()
+            )
+            # 92 is still older than 97: Timbre must carry it to 97.
+            self.assertFalse(description_is_current(mod))
+
+    def test_newer_backup_is_left_alone(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            mod = self._mod_with_backup(root, MIN_DESCRIPTION_FORMAT + 23)
+            self.assertEqual(recover_quarantined_descriptions(root), [])
+            self.assertFalse((mod / "overtone.mod.toml").exists())
+            self.assertTrue(
+                (mod / "overtone.mod.toml.newer-20261224-143907.bak").exists()
+            )
+
+    def test_existing_description_is_not_overwritten(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            mod = self._mod_with_backup(root, 92)
+            live = mod / "overtone.mod.toml"
+            live.write_text('format = 97\nid = "live"\n', encoding="utf-8")
+            self.assertEqual(recover_quarantined_descriptions(root), [])
+            self.assertIn('id = "live"', live.read_text(encoding="utf-8"))
+            self.assertTrue(
+                (mod / "overtone.mod.toml.newer-20261224-143907.bak").exists()
+            )
+
+    def test_newest_compatible_backup_wins(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            mod = self._mod_with_backup(
+                root, 82, "overtone.mod.toml.newer-20261216-171744.bak"
+            )
+            (mod / "overtone.mod.toml.newer-20261224-143907.bak").write_text(
+                'format = 92\nid = "newer"\n', encoding="utf-8"
+            )
+            (mod / "overtone.mod.toml.newer-20261225-000000.bak").write_text(
+                'format = 120\nid = "future"\n', encoding="utf-8"
+            )
+            self.assertEqual(
+                recover_quarantined_descriptions(root), [mod / "overtone.mod.toml"]
+            )
+            text = (mod / "overtone.mod.toml").read_text(encoding="utf-8")
+            self.assertIn('id = "newer"', text)
+            self.assertIn("format = 92", text)
+            # The 82 backup and the unreadable 120 backup stay where they are.
+            self.assertTrue(
+                (mod / "overtone.mod.toml.newer-20261216-171744.bak").exists()
+            )
+            self.assertTrue(
+                (mod / "overtone.mod.toml.newer-20261225-000000.bak").exists()
             )
 
 
