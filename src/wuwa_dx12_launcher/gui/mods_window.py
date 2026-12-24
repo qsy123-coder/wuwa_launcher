@@ -196,6 +196,8 @@ class ModsWindow(ctk.CTkToplevel):
             self.sync_checkbox.grid_remove()
 
     def _bring_to_front(self) -> None:
+        if not self._alive():
+            return
         try:
             self.deiconify()
             self.lift()
@@ -239,6 +241,8 @@ class ModsWindow(ctk.CTkToplevel):
         )
 
     def _post_banner(self, text: str) -> None:
+        if not self._alive():
+            return
         self._post(lambda: self.banner.configure(text=text))
 
     def _drop_done(self, report) -> None:
@@ -265,19 +269,45 @@ class ModsWindow(ctk.CTkToplevel):
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def _post(self, callback: Callable) -> None:
+    def _alive(self) -> bool:
+        """True while the Toplevel still exists (closing destroys it)."""
         try:
-            self.after(0, callback)
+            return bool(self.winfo_exists())
+        except Exception:
+            return False
+
+    def _post(self, callback: Callable) -> None:
+        def guarded() -> None:
+            if not self._alive():
+                return
+            try:
+                callback()
+            except Exception:
+                if self._alive():
+                    raise
+
+        if not self._alive():
+            return
+        try:
+            self.after(0, guarded)
         except Exception:
             pass
 
     def _set_busy(self, busy: bool, message: str | None = None) -> None:
+        if not self._alive():
+            return
         self._busy = busy
         state = "disabled" if busy else "normal"
         for button in self.buttons:
-            button.configure(state=state)
+            try:
+                button.configure(state=state)
+            except Exception:
+                return
         if message is not None:
-            self.banner.configure(text=message, text_color=("gray35", "gray70"))
+            try:
+                self.banner.configure(text=message, text_color=("gray35", "gray70"))
+            except Exception:
+                pass
 
     # ------------------------------------------------------------------ data
     def _load(self):
@@ -290,7 +320,7 @@ class ModsWindow(ctk.CTkToplevel):
         return library, library.status()
 
     def refresh(self) -> None:
-        if self._busy:
+        if not self._alive() or self._busy:
             return
         if self._native_mode:
             self._refresh_native()
@@ -364,7 +394,7 @@ class ModsWindow(ctk.CTkToplevel):
         self._render_native_list()
 
     def _render_native_list(self) -> None:
-        if not self._native_mode or self._native_data is None:
+        if not self._alive() or not self._native_mode or self._native_data is None:
             return
         for child in self.list_frame.winfo_children():
             child.destroy()
@@ -553,6 +583,8 @@ class ModsWindow(ctk.CTkToplevel):
         )
 
     def _render(self, payload) -> None:
+        if not self._alive():
+            return
         self._set_busy(False)
         for child in self.list_frame.winfo_children():
             child.destroy()
@@ -803,9 +835,15 @@ class ModsWindow(ctk.CTkToplevel):
             show_error(self, exc)
 
     def _failed(self, exc: Exception) -> None:
+        if not self._alive():
+            self._log.error("Mod 操作失败（窗口已关闭）: %s", exc)
+            return
         self._set_busy(False)
         self._log.error("Mod 操作失败: %s", exc)
-        self.banner.configure(text=str(exc), text_color="#f87171")
+        try:
+            self.banner.configure(text=str(exc), text_color="#f87171")
+        except Exception:
+            return
         if isinstance(exc, AppError):
             show_error(self, exc)
         else:

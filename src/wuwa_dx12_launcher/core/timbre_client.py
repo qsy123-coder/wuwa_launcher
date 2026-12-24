@@ -502,6 +502,7 @@ class TimbreClient:
             "env": env,
             "result": str(result),
             "hide_windows": self.hide_windows,
+            "owner_pid": os.getpid(),
         }
         request.write_text(
             json.dumps(payload, ensure_ascii=False), encoding="utf-8"
@@ -610,6 +611,159 @@ class TimbreClient:
         except Exception:
             pass
 
+    def _reap_stale_timbre(self) -> int:
+        """Terminate leftover copies of *our* bundled timbre.exe.
+
+        A surviving Timbre keeps WebView2's user-data directory locked; the
+        next launch then fails to create its webview (HRESULT 0x8007139F)
+        and panics.  Only processes whose image is this client's bundled
+        executable are touched, so an official Timbre installation is left
+        alone (it is reported by :meth:`_startup_failure_hint` instead).
+        """
+        if os.name != "nt":
+            return 0
+        try:
+            import psutil
+        except Exception:
+            return 0
+        try:
+            target = os.path.normcase(str(self.timbre_exe.resolve()))
+        except OSError:
+            target = os.path.normcase(str(self.timbre_exe))
+        stale = []
+        try:
+            candidates = list(psutil.process_iter(["pid", "name"]))
+        except Exception:
+            return 0
+        for proc in candidates:
+            try:
+                if str(proc.info.get("name") or "").lower() != "timbre.exe":
+                    continue
+                image = os.path.normcase(str(Path(proc.exe()).resolve()))
+                if image != target:
+                    continue
+                stale.append(proc)
+            except Exception:
+                continue
+        if not stale:
+            return 0
+        for proc in stale:
+            try:
+                for child in proc.children(recursive=True):
+                    try:
+                        child.terminate()
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+        try:
+            _, alive = psutil.wait_procs(stale, timeout=3.0)
+            for proc in alive:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+            if alive:
+                psutil.wait_procs(alive, timeout=2.0)
+        except Exception:
+            pass
+        startup_log.log(
+            f"timbre-client: 已清理残留内置 Timbre 进程 {len(stale)} 个"
+            "（避免 WebView2 用户数据目录被占用）"
+        )
+        return len(stale)
+
+    def _foreign_timbre_pids(self) -> list[int]:
+        """Running timbre.exe processes other than our bundled executable."""
+        if os.name != "nt":
+            return []
+        try:
+            import psutil
+        except Exception:
+            return []
+        try:
+            target = os.path.normcase(str(self.timbre_exe.resolve()))
+        except OSError:
+            target = os.path.normcase(str(self.timbre_exe))
+        foreign: list[int] = []
+        try:
+            candidates = list(psutil.process_iter(["pid", "name"]))
+        except Exception:
+            return []
+        for proc in candidates:
+            try:
+                if str(proc.info.get("name") or "").lower() != "timbre.exe":
+                    continue
+                image = os.path.normcase(str(Path(proc.exe()).resolve()))
+                if image != target:
+                    foreign.append(int(proc.info.get("pid") or proc.pid))
+            except Exception:
+                continue
+        return foreign
+
+    def _startup_failure_hint(self) -> str:
+        """Explain why a freshly spawned Timbre died before DevTools came up."""
+        hints: list[str] = []
+        foreign = self._foreign_timbre_pids()
+        if foreign:
+            hints.append(
+                "检测到另一个 Timbre 正在运行（pid="
+                + ",".join(str(pid) for pid in foreign[:4])
+                + "），请先关闭它再重试"
+            )
+        log_path = (
+            (self._localappdata / "Overtone" / "timbre.log")
+            if self._localappdata
+            else None
+        )
+        if log_path is not None and log_path.is_file():
+            try:
+                with log_path.open("rb") as handle:
+                    handle.seek(0, os.SEEK_END)
+                    size = handle.tell()
+                    handle.seek(max(0, size - 8192))
+                    tail = handle.read().decode("utf-8", "replace")
+                for line in reversed(tail.splitlines()):
+                    if "failed to create webview" in line:
+                        message = line.split("failed to create webview", 1)[-1]
+                        hints.append("WebView2 创建失败" + message[:160])
+                        break
+                    if "panicked at" in line:
+                        hints.append("Timbre 崩溃：" + line.strip()[-160:])
+                        break
+            except OSError:
+                pass
+        if not hints:
+            hints.append(
+                f"查看 {log_path} 了解原因" if log_path else "查看 Timbre 日志了解原因"
+            )
+        return "；".join(hints)
+
+    def _wait_for_page_ready(self, port: int, proc: Any) -> dict | None:
+        """Wait for the DevTools page, failing fast if Timbre already exited."""
+        deadline = time.time() + self.start_timeout
+        while time.time() < deadline:
+            slice_deadline = min(deadline, time.time() + 0.5)
+            target = timbre_cdp.wait_for_page(port, slice_deadline)
+            if target is not None:
+                return target
+            if proc is not None:
+                try:
+                    code = proc.poll()
+                except Exception:
+                    code = None
+                if code is not None:
+                    raise TimbreUnavailable(
+                        f"隐藏 Timbre 启动后立即退出（exit={code}）："
+                        + self._startup_failure_hint()
+                    )
+            time.sleep(0.05)
+        return None
+
     def ensure(self) -> None:
         """Start hidden Timbre if needed and make the CDP connection ready."""
         with self._lock:
@@ -634,6 +788,7 @@ class TimbreClient:
                     )
                 except OSError:
                     pass
+            self._reap_stale_timbre()
             port = timbre_cdp.free_port()
             env = self._build_env(port)
             medium = self._use_medium_host()
@@ -655,13 +810,11 @@ class TimbreClient:
             if not medium:
                 self._hide_windows(proc.pid)
             try:
-                # wait_for_page compares against wall-clock time.time().
-                target = timbre_cdp.wait_for_page(
-                    port, time.time() + self.start_timeout
-                )
+                target = self._wait_for_page_ready(port, proc)
                 if target is None:
                     raise TimbreUnavailable(
-                        f"Timbre DevTools 页面未就绪（port={port}）"
+                        f"Timbre DevTools 页面未就绪（port={port}）："
+                        + self._startup_failure_hint()
                     )
                 ws = timbre_cdp._WebSocket(
                     target["webSocketDebuggerUrl"], timeout=60.0
@@ -709,9 +862,21 @@ class TimbreClient:
                 pass
 
     def close(self) -> None:
-        with self._lock:
-            self._closed = True
+        self._closed = True
+        # Unblock an in-flight invoke (e.g. a slow look_at_releases network
+        # check holding the lock) so exiting does not wait for its timeout.
+        ws = self._ws
+        if ws is not None:
+            try:
+                ws.close()
+            except Exception:
+                pass
+        acquired = self._lock.acquire(timeout=1.0)
+        try:
             self._cleanup_transport()
+        finally:
+            if acquired:
+                self._lock.release()
 
     def restart(self) -> None:
         with self._lock:

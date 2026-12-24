@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 import time
 import unittest
@@ -358,6 +359,110 @@ class ServiceTests(unittest.TestCase):
         self.assertTrue(report["runtime_standing"]["ok"])
         self.assertFalse(report["runtime_launcher"]["ok"])
         self.assertIn("boom", report["runtime_launcher"]["error"])
+
+
+class StaleTimbreTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == "nt", "Windows-only process cleanup")
+    def test_reap_terminates_only_bundled_timbre_processes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            client = make_client(Path(tmp))
+            exe = str(client.timbre_exe.resolve())
+
+            ours = mock.Mock()
+            ours.info = {"pid": 111, "name": "timbre.exe"}
+            ours.exe.return_value = exe
+            ours.children.return_value = []
+
+            foreign = mock.Mock()
+            foreign.info = {"pid": 222, "name": "timbre.exe"}
+            foreign.exe.return_value = r"C:\Program Files\Timbre\timbre.exe"
+            foreign.children.return_value = []
+
+            other = mock.Mock()
+            other.info = {"pid": 333, "name": "notepad.exe"}
+            other.exe.return_value = r"C:\Windows\notepad.exe"
+
+            with (
+                mock.patch("psutil.process_iter", return_value=[ours, foreign, other]),
+                mock.patch("psutil.wait_procs", return_value=([], [])),
+            ):
+                count = client._reap_stale_timbre()
+            self.assertEqual(count, 1)
+            ours.terminate.assert_called_once()
+            foreign.terminate.assert_not_called()
+            other.terminate.assert_not_called()
+
+    def test_close_does_not_block_on_inflight_invoke(self) -> None:
+        import threading
+
+        with tempfile.TemporaryDirectory() as tmp:
+            client = make_client(Path(tmp))
+            ws = mock.Mock()
+            proc = SimpleNamespace(
+                pid=4321,
+                poll=lambda: None,
+                terminate=mock.Mock(),
+                wait=lambda timeout=None: 0,
+            )
+            client._ws = ws
+            client._proc = proc
+            release = threading.Event()
+            holding = threading.Event()
+
+            def holder() -> None:
+                with client._lock:
+                    holding.set()
+                    release.wait(10)
+
+            thread = threading.Thread(target=holder, daemon=True)
+            thread.start()
+            holding.wait(2)
+            started = time.monotonic()
+            client.close()
+            elapsed = time.monotonic() - started
+            release.set()
+            thread.join(2)
+            self.assertLess(elapsed, 2.5)
+            self.assertTrue(client._closed)
+            self.assertGreaterEqual(ws.close.call_count, 1)
+            proc.terminate.assert_called()
+
+    def test_ensure_fails_fast_when_timbre_exits(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            client = make_client(Path(tmp), start_timeout=30.0)
+            dead = SimpleNamespace(
+                pid=4321,
+                poll=lambda: 1,
+                terminate=lambda: None,
+                wait=lambda timeout=None: 0,
+            )
+            with (
+                mock.patch.object(client, "_reap_stale_timbre"),
+                mock.patch.object(
+                    client, "_startup_failure_hint", return_value="WebView2 创建失败"
+                ),
+                mock.patch.object(
+                    client, "_use_medium_host", return_value=False
+                ),
+                mock.patch.object(
+                    timbre_cdp, "wait_for_page", return_value=None
+                ) as wait_page,
+                mock.patch(
+                    "wuwa_dx12_launcher.core.timbre_client.subprocess.Popen",
+                    return_value=dead,
+                ),
+                mock.patch.object(client, "_hide_windows"),
+            ):
+                started = time.monotonic()
+                with self.assertRaises(TimbreUnavailable) as ctx:
+                    client.ensure()
+                elapsed = time.monotonic() - started
+            self.assertLess(elapsed, 2.0)
+            self.assertLessEqual(wait_page.call_count, 2)
+            self.assertIn("启动后立即退出", str(ctx.exception))
+            self.assertIn("WebView2 创建失败", str(ctx.exception))
+            self.assertIsNone(client._ws)
+            self.assertIsNone(client._proc)
 
 
 if __name__ == "__main__":

@@ -74,9 +74,20 @@ Python 复刻 Timbre 的部署、启动、档位、Mod 导入/开关/库管理�
   `dxcompiler.dll` + `payload.ini` + `kept.toml`；`payload\timbre` 为未锁 updater 的
   官方 26.1223.0。只在 `%APPDATA%` 缺失或更旧时 seed，绝不覆盖原生更新后的版本。
 
+## 四、稳定性修复（实机验收）
+
+- 启动隐藏 Timbre 前清理残留的内置 `timbre.exe`（避免 WebView2 用户数据目录
+  被占用导致 `0x8007139F` 崩溃）；若 Timbre 启动后立即退出则快速报错并给出
+  原因提示，不再空等 90 秒超时。
+- 中权限宿主会监视启动器进程：启动器异常退出时自动结束隐藏 Timbre，避免
+  `timbre.exe` 孤儿进程锁住后端。
+- 启动器退出时不再被后台更新检查持锁阻塞，立即结束隐藏 Timbre。
+- 修复 Mod 管理窗口加载过程中关闭窗口时，后台回调操作已销毁控件触发的
+  `_tkinter.TclError`。
+
 ## 五、验证
 
-- 425 个单元测试通过（`py -3.12 run_tests.py`）。
+- 435 个单元测试通过（`py -3.12 run_tests.py`）。
 - 隔离环境实测（假游戏目录、临时 APPDATA）：隐藏 Timbre 启动 → `runtime_standing`
   → `deploy_runtime`（五件套）→ `set_tier` → `remove_runtime` → `check_updates`
   → `rescan` / `describe_library` / `set_mod_states` 全链路通过。
