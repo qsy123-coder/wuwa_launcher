@@ -511,6 +511,8 @@ class AppWindow(ctk.CTk):
         self._syncing_satellites = False
         self._sync_pending = False
         self._refresh_pending = False
+        self._click_overlay = None
+        self._atomic_job = None
         self._env_state = ("环境检测中", "info")
         self._update_label = None
         self._update_command = None
@@ -566,6 +568,7 @@ class AppWindow(ctk.CTk):
         if mods_page is not None and hasattr(mods_page, "prefetch"):
             mods_page.prefetch()
         self._install_window_hook()
+        self._install_click_overlay()
         self.navigate("launch")
         self._ui_ready = True
         self.after(1, self._activate_pages)
@@ -801,6 +804,124 @@ class AppWindow(ctk.CTk):
         except Exception:
             return 0
 
+    def _install_click_overlay(self) -> None:
+        if sys.platform != "win32":
+            return
+        try:
+            from .click_overlay import ClickAtomicOverlay
+
+            self._click_overlay = ClickAtomicOverlay()
+            self.bind_class(
+                "WuWaAtomic", "<ButtonPress-1>", self._atomic_press, add="+"
+            )
+            self._apply_atomic_tags()
+        except Exception:
+            self._click_overlay = None
+
+    def _apply_atomic_tags(self, root=None) -> None:
+        try:
+            roots = [root] if root is not None else []
+            if root is None:
+                roots = [
+                    surface.top for surface in self.stack._surfaces.values()
+                ]
+                settings = self.stack.get("settings")
+                if settings is not None:
+                    roots.extend(getattr(settings, "_tab_tops", {}).values())
+
+            def walk_paths(tk, path):
+                yield path
+                try:
+                    children = tk.splitlist(tk.call("winfo", "children", path))
+                except Exception:
+                    children = ()
+                for child in children:
+                    yield from walk_paths(tk, child)
+
+            tk = self.tk
+            for top in roots:
+                try:
+                    base = str(top)
+                except Exception:
+                    continue
+                for path in walk_paths(tk, base):
+                    try:
+                        tags = tuple(tk.splitlist(tk.call("bindtags", path)))
+                        if "WuWaAtomic" not in tags:
+                            tk.call(
+                                "bindtags", path,
+                                ("WuWaAtomic",) + tags,
+                            )
+                    except Exception:
+                        continue
+        except Exception:
+            pass
+
+    def _atomic_press(self, event) -> None:
+        try:
+            overlay = self._click_overlay
+            if overlay is None:
+                return
+            widget = event.widget
+            if widget is None:
+                return
+            top = widget.winfo_toplevel()
+            cls_name = widget.winfo_class()
+            if cls_name in {
+                "Entry", "TEntry", "Spinbox", "TSpinbox", "Text",
+                "Scrollbar", "TScrollbar",
+            }:
+                return
+            settings = self.stack.get("settings")
+            tab_tops = set(
+                getattr(settings, "_tab_tops", {}).values()
+            ) if settings is not None else set()
+            tab_bars = set(
+                getattr(settings, "_tab_bars", {}).values()
+            ) if settings is not None else set()
+            cur = widget
+            while cur is not None:
+                if cur in tab_bars:
+                    return
+                if isinstance(cur, FlatButton) and getattr(
+                    cur, "_flat_variant", None
+                ) == "nav":
+                    return
+                if cur is top:
+                    break
+                cur = getattr(cur, "master", None)
+            surfaces = {s.top for s in self.stack._surfaces.values()}
+            if top not in surfaces and top not in tab_tops:
+                return
+            if overlay.capture_and_show(top):
+                if self._atomic_job:
+                    try:
+                        self.after_cancel(self._atomic_job)
+                    except Exception:
+                        pass
+                self._atomic_job = self.after(15, self._settle_atomic)
+        except Exception:
+            pass
+
+    def _settle_atomic(self) -> None:
+        self._atomic_job = None
+        try:
+            overlay = self._click_overlay
+            if overlay is not None and overlay.visible:
+                self.update_idletasks()
+                self.after(1, self._hide_atomic)
+        except Exception:
+            pass
+
+    def _hide_atomic(self) -> None:
+        try:
+            overlay = self._click_overlay
+            if overlay is not None and overlay.visible:
+                self.update_idletasks()
+                overlay.hide()
+        except Exception:
+            pass
+
     def _activate_pages(self) -> None:
         try:
             if not self.winfo_exists():
@@ -817,7 +938,6 @@ class AppWindow(ctk.CTk):
         self._revealed = True
         try:
             self.update_idletasks()
-            self.update()
         except Exception:
             pass
         targets = [self, self._banner_top]
@@ -972,6 +1092,11 @@ class AppWindow(ctk.CTk):
             self.banner.hide()
         page = self.stack.show(key)
         self._current = key
+        if getattr(self, "_ui_ready", False):
+            try:
+                self.after_idle(self._apply_atomic_tags)
+            except Exception:
+                pass
         on_show = getattr(page, "on_show", None)
         if callable(on_show) and getattr(self, "_ui_ready", False):
             self.after(15, on_show)
@@ -1197,6 +1322,13 @@ class AppWindow(ctk.CTk):
 
     def _close(self) -> None:
         try:
+            if self._atomic_job:
+                try:
+                    self.after_cancel(self._atomic_job)
+                except Exception:
+                    pass
+            if self._click_overlay is not None:
+                self._click_overlay.hide()
             self._uninstall_window_hook()
             # Hide every top-level surface first so tearing them down one by
             # one never flashes an underlying page.

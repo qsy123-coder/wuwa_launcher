@@ -116,17 +116,8 @@ class FlatButton(ctk.CTkButton):
     def _clicked(self, event=None) -> None:
         if self._state == "disabled":
             return
-        if self._flat_variant in {"nav", "segment"}:
-            # Navigation / segmented tabs swap the target surface immediately;
-            # flashing the old surface's button would delay the swap by a frame.
-            if self._command is not None:
-                self._command()
-            return
-        self._apply_flat("active")
-        try:
-            self.after(140, self._flat_after_click)
-        except Exception:
-            pass
+        # No delayed active/revert repaint: presenting one final state avoids
+        # a one-frame button flash before the click's real result appears.
         if self._command is not None:
             self._command()
 

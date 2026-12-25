@@ -137,6 +137,10 @@ class BackupPage(ctk.CTkFrame):
             ).grid(row=0, column=0, padx=16, pady=24, sticky="w")
             self._populated = True
             self._signature = self._backup_signature()
+            try:
+                self.window._apply_atomic_tags(self.scroll)
+            except Exception:
+                pass
             return
 
         for index, info in enumerate(backups):
@@ -212,6 +216,10 @@ class BackupPage(ctk.CTkFrame):
             ).grid(row=0, column=2, rowspan=2, padx=16)
         self._populated = True
         self._signature = self._backup_signature()
+        try:
+            self.window._apply_atomic_tags(self.scroll)
+        except Exception:
+            pass
 
     def _restore(self, info, row) -> None:
         if not ask_confirm(

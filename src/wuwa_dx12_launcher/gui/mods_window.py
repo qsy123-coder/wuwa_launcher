@@ -389,6 +389,12 @@ class ModsPage(ctk.CTkFrame):
             "config": config,
         }
 
+    def _tag_atomic(self) -> None:
+        try:
+            self.window._apply_atomic_tags(self.list_frame)
+        except Exception:
+            pass
+
     def _render_native(self, data) -> None:
         self._set_busy(False)
         for child in self.list_frame.winfo_children():
@@ -457,9 +463,11 @@ class ModsPage(ctk.CTkFrame):
                 text_color=T.TEXT_MUTED,
                 font=T.Fonts.body,
             ).grid(row=0, column=0, pady=24)
+            self._tag_atomic()
             return
         for index, mod in enumerate(mods):
             self._add_native_row(index, mod)
+        self._tag_atomic()
 
     def _add_native_row(self, index: int, mod: dict[str, object]) -> None:
         row = ctk.CTkFrame(
@@ -689,6 +697,7 @@ class ModsPage(ctk.CTkFrame):
             text=status_text(status), text_color=T.TEXT_MUTED
         )
         self._loaded = True
+        self._tag_atomic()
 
     def _add_row(self, index: int, mod: dict[str, object]) -> None:
         row = ctk.CTkFrame(

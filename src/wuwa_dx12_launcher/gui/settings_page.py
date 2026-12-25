@@ -48,6 +48,16 @@ if TYPE_CHECKING:
     from .app_window import AppWindow
 
 
+class _StaticTabBar(FlatSegmented):
+    """Tab bar copy inside a tab surface: pre-selected, never repaints on click."""
+
+    def _select(self, value: str) -> None:
+        if self._state == "disabled":
+            return
+        if self._command is not None:
+            self._command(value)
+
+
 class SettingsPage(ctk.CTkFrame):
     title = "设置"
 
@@ -190,14 +200,12 @@ class SettingsPage(ctk.CTkFrame):
                 pass
         holder = ctk.CTkFrame(top, fg_color=T.WHITE)
         holder.pack(fill="both", expand=True)
-        holder.grid_columnconfigure(0, weight=1)
-        holder.grid_rowconfigure(1, weight=1)
-        bar = FlatSegmented(
+        bar = _StaticTabBar(
             holder,
             values=list(self._tab_names),
             command=self._switch_tab,
         )
-        bar.grid(row=0, column=0, sticky="w", pady=(0, 16))
+        bar.pack(anchor="w", pady=(0, 16))
         bar.set(name)
         body = ctk.CTkFrame(
             holder,
@@ -206,9 +214,7 @@ class SettingsPage(ctk.CTkFrame):
             border_width=T.BORDER_W,
             border_color=T.BLACK,
         )
-        body.grid(row=1, column=0, sticky="nsew")
-        body.grid_columnconfigure(0, weight=1)
-        body.grid_rowconfigure(0, weight=1)
+        body.pack(fill="both", expand=True)
         frame = ctk.CTkScrollableFrame(body, fg_color=T.WHITE)
         frame.pack(fill="both", expand=True)
         self._tab_tops[name] = top
