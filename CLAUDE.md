@@ -87,7 +87,7 @@
    - 启动时主窗口先 `attributes("-alpha", 0.0)` 完整构建/绘制，`LaunchPage` 准备完成后由 `AppWindow.reveal()` 把 alpha 设为 1.0；不要用 `withdraw()` 隐藏 CTk 主窗口。
    - 所有点击（导航、设置子标签、模式卡、画质分段、开关、普通按钮）都通过 `WuWaAtomic` bindtag + `click_overlay.py` 的快照覆盖层实现原子更新：按下时截图覆盖旧画面 → widget 回调在背后更新 → `_settle_atomic` 执行 `update_idletasks` / `update()` / `RedrawWindow(RDW_ALLCHILDREN|RDW_UPDATENOW)` 等待新画面完整绘制 → 撤掉覆盖层。遍历 widget 必须用 Tcl `winfo children`（CTk 覆盖了 `winfo_children` 会漏掉内部 canvas/label）；动态生成的行（Mod / 备份列表）在 populate 后调用 `_apply_atomic_tags`。不要给按钮加延迟按压/回弹重绘。
    - 启动方式切换等热路径不要做全量刷新/尺寸变化：`_select_mode` 不扫磁盘（不调用 `_refresh_values`），hero 名称/描述/标签保持固定尺寸，模式卡状态未变时跳过重绘；`widgets.py` 中已修补 CTkScrollbar `_draw` 的递归 `update_idletasks` 问题。
-   - 后台线程不直接操作 Tk 控件；窗口销毁后回调必须通过 `winfo_exists()` 守卫跳过控件更新。
+   - 后台线程不直接操作 Tk 控件，**也不要从后台线程调用 `after()` / `winfo_exists()` 等任何 Tk API**（会静默丢失回调、卡死准备流程）；页面统一用 `widgets.make_threadsafe_post(widget)` 返回的投递函数把回调放进队列，由主线程定时 drain，窗口销毁后 drain 自动退出。窗口销毁后回调必须通过 `winfo_exists()` 守卫跳过控件更新。
    - **禁止在 ctypes 窗口过程（`drop_target.py` 的 `WM_DROPFILES`）里调用 `widget.after` 或任何
      Tk/Tcl API**：Tk mainloop 的 C 事件循环可能已释放 GIL，重入会触发
      `PyEval_RestoreThread` 致命错误并 `abort()`。拖放路径只入队，由 Tk 主循环定时 `_poll` 消费。

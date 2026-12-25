@@ -12,7 +12,13 @@ from ..core.diagnostics import get_logger, log_error
 from ..core.errors import AppError
 from ..core.overtone_mods import OvertoneModLibrary
 from . import theme as T
-from .widgets import FlatButton, FlatSwitch, ask_confirm, show_error
+from .widgets import (
+    FlatButton,
+    FlatSwitch,
+    ask_confirm,
+    make_threadsafe_post,
+    show_error,
+)
 
 if TYPE_CHECKING:
     from ..app import Application
@@ -50,6 +56,7 @@ class ModsPage(ctk.CTkFrame):
         self._native_mods: list[dict[str, object]] = []
         self._native_data: dict[str, object] | None = None
         self._native_root = ""
+        self._post = make_threadsafe_post(self)
 
         self.grid_columnconfigure(0, weight=1)
         self.grid_rowconfigure(3, weight=1)

@@ -27,6 +27,7 @@ from .widgets import (
     notify,
     show_error,
     show_warning,
+    make_threadsafe_post,
 )
 
 if TYPE_CHECKING:
@@ -110,6 +111,7 @@ class LaunchPage(ctk.CTkFrame):
             else "dx11"
         )
         self.mode_var = ctk.StringVar(value=initial)
+        self._post = make_threadsafe_post(self)
 
         self.grid_columnconfigure(0, weight=1)
         self.grid_rowconfigure(0, weight=1)

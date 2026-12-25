@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 import customtkinter as ctk
 
 from . import theme as T
-from .widgets import FlatButton, ask_confirm, show_error
+from .widgets import FlatButton, ask_confirm, make_threadsafe_post, show_error
 
 if TYPE_CHECKING:
     from ..app import Application
@@ -22,6 +22,7 @@ class BackupPage(ctk.CTkFrame):
         super().__init__(master, fg_color=T.WHITE)
         self.window = window
         self.app: "Application" = window.app
+        self._post = make_threadsafe_post(self)
         self.grid_columnconfigure(0, weight=1)
         self.grid_rowconfigure(1, weight=1)
 

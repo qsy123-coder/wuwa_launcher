@@ -85,6 +85,58 @@ COLOR_WARN = T.OCHRE
 COLOR_ERROR = T.PINK
 COLOR_IDLE = T.BLACK
 
+def make_threadsafe_post(widget, interval_ms: int = 25):
+    """Return a callback poster that never calls Tk from a worker thread.
+
+    Tkinter's after()/winfo_exists() from background threads can silently drop
+    callbacks or deadlock; workers enqueue here and the Tk main thread drains.
+    """
+    import queue
+    import threading
+
+    pending: queue.Queue = queue.Queue()
+
+    def post(callback) -> None:
+        if threading.current_thread() is threading.main_thread():
+            try:
+                widget.after(0, callback)
+            except Exception:
+                pass
+            return
+        pending.put(callback)
+
+    def drain() -> None:
+        try:
+            if not widget.winfo_exists():
+                return
+        except Exception:
+            return
+        while True:
+            try:
+                callback = pending.get_nowait()
+            except queue.Empty:
+                break
+            try:
+                callback()
+            except Exception as exc:
+                try:
+                    from ..core.diagnostics import log_error
+
+                    log_error("GUI 后台回调失败", exc)
+                except Exception:
+                    pass
+        try:
+            widget.after(interval_ms, drain)
+        except Exception:
+            pass
+
+    try:
+        widget.after(interval_ms, drain)
+    except Exception:
+        pass
+    return post
+
+
 _TONES = {
     "info": T.BLACK,
     "success": T.MINT,
