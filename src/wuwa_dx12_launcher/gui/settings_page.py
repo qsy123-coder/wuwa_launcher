@@ -138,6 +138,7 @@ class SettingsPage(ctk.CTkFrame):
         }
         self.tab_frames: dict[str, ctk.CTkScrollableFrame] = {}
         self._tab_tops: dict[str, tk.Toplevel] = {}
+        self._tab_bars: dict[str, FlatSegmented] = {}
         self._tabs_activated = False
         self._current_tab = ""
         self.tab_body.bind("<Configure>", self._on_tab_body_configure)
@@ -174,7 +175,7 @@ class SettingsPage(ctk.CTkFrame):
         self._update_proxy_state()
 
     def warm_tab(self, name: str) -> None:
-        """Build one tab's widgets in its own owned top-level surface."""
+        """Build one tab (its own tab bar + body) in an owned top-level."""
         if name in self.tab_frames:
             return
         top = tk.Toplevel(self.window, bg=T.WHITE)
@@ -187,12 +188,35 @@ class SettingsPage(ctk.CTkFrame):
                 top.attributes("-alpha", 0.0)
             except Exception:
                 pass
-        frame = ctk.CTkScrollableFrame(top, fg_color=T.WHITE)
+        holder = ctk.CTkFrame(top, fg_color=T.WHITE)
+        holder.pack(fill="both", expand=True)
+        holder.grid_columnconfigure(0, weight=1)
+        holder.grid_rowconfigure(1, weight=1)
+        bar = FlatSegmented(
+            holder,
+            values=list(self._tab_names),
+            command=self._switch_tab,
+        )
+        bar.grid(row=0, column=0, sticky="w", pady=(0, 16))
+        bar.set(name)
+        body = ctk.CTkFrame(
+            holder,
+            corner_radius=0,
+            fg_color=T.WHITE,
+            border_width=T.BORDER_W,
+            border_color=T.BLACK,
+        )
+        body.grid(row=1, column=0, sticky="nsew")
+        body.grid_columnconfigure(0, weight=1)
+        body.grid_rowconfigure(0, weight=1)
+        frame = ctk.CTkScrollableFrame(body, fg_color=T.WHITE)
         frame.pack(fill="both", expand=True)
         self._tab_tops[name] = top
+        self._tab_bars[name] = bar
         self.tab_frames[name] = frame
         try:
             self.window._adopt_top(top)
+            self.window._register_satellite(top, 3)
         except Exception:
             pass
         builder = self._tab_builders.get(name)
@@ -201,16 +225,18 @@ class SettingsPage(ctk.CTkFrame):
 
     def _tab_rect(self) -> tuple[int, int, int, int] | None:
         try:
-            w = self.tab_body.winfo_width()
-            h = self.tab_body.winfo_height()
-            if w <= 50 or h <= 50:
+            bw = self.tab_body.winfo_width()
+            bh = self.tab_body.winfo_height()
+            if bw <= 50 or bh <= 50:
                 return None
-            return (
-                self.tab_body.winfo_rootx(),
-                self.tab_body.winfo_rooty(),
-                w,
-                h,
+            x0 = min(self.tab_bar.winfo_rootx(), self.tab_body.winfo_rootx())
+            y0 = min(self.tab_bar.winfo_rooty(), self.tab_body.winfo_rooty())
+            x1 = max(
+                self.tab_bar.winfo_rootx() + self.tab_bar.winfo_width(),
+                self.tab_body.winfo_rootx() + bw,
             )
+            y1 = self.tab_body.winfo_rooty() + bh
+            return (x0, y0, x1 - x0, y1 - y0)
         except Exception:
             return None
 
@@ -256,6 +282,10 @@ class SettingsPage(ctk.CTkFrame):
             except Exception:
                 pass
         self._tabs_activated = True
+        try:
+            self.window._refresh_satellites()
+        except Exception:
+            pass
         self.raise_active_tab()
 
     def raise_active_tab(self) -> None:

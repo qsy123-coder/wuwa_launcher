@@ -116,9 +116,9 @@ class FlatButton(ctk.CTkButton):
     def _clicked(self, event=None) -> None:
         if self._state == "disabled":
             return
-        if self._flat_variant == "nav":
-            # Sidebar navigation swaps the whole surface immediately; flashing
-            # the old surface's button would delay the swap by a frame.
+        if self._flat_variant in {"nav", "segment"}:
+            # Navigation / segmented tabs swap the target surface immediately;
+            # flashing the old surface's button would delay the swap by a frame.
             if self._command is not None:
                 self._command()
             return

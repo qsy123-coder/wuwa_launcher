@@ -19,6 +19,45 @@ from .widgets import FlatButton, InlineBanner, show_error
 if TYPE_CHECKING:
     from ..app import Application
 
+class _WINDOWPOS(ctypes.Structure):
+    _fields_ = [
+        ("hwnd", ctypes.c_void_p),
+        ("hwndInsertAfter", ctypes.c_void_p),
+        ("x", ctypes.c_int),
+        ("y", ctypes.c_int),
+        ("cx", ctypes.c_int),
+        ("cy", ctypes.c_int),
+        ("flags", ctypes.c_uint),
+    ]
+
+
+_WNDPROC = ctypes.WINFUNCTYPE(
+    ctypes.c_ssize_t, ctypes.c_void_p, ctypes.c_uint,
+    ctypes.c_size_t, ctypes.c_ssize_t,
+)
+def _window_insert_after(hwnd: int) -> int:
+    """Keep topmost windows topmost when raising them above siblings."""
+    try:
+        u = ctypes.windll.user32
+        u.GetWindowLongPtrW.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        u.GetWindowLongPtrW.restype = ctypes.c_ssize_t
+        ex = int(u.GetWindowLongPtrW(ctypes.c_void_p(hwnd), -20))
+        return -1 if ex & 8 else 0
+    except Exception:
+        return 0
+
+
+_WM_WINDOWPOSCHANGING = 0x0046
+_WM_WINDOWPOSCHANGED = 0x0047
+_WM_ENTERSIZEMOVE = 0x0231
+_WM_EXITSIZEMOVE = 0x0232
+_SWP_HIDEWINDOW = 0x0080
+_SWP_NOSIZE = 0x0001
+_SWP_NOMOVE = 0x0002
+_SWP_NOZORDER = 0x0004
+_SWP_NOACTIVATE = 0x0010
+
+
 NAV_ITEMS = (
     ("launch", "启动", "▶"),
     ("mods", "Mod 管理", "▦"),
@@ -164,6 +203,7 @@ class PageSurface:
                 pass
         try:
             window._adopt_top(self.top)
+            window._register_satellite(self.top, 3)
         except Exception:
             pass
 
@@ -256,6 +296,15 @@ class PageStack:
         if sys.platform != "win32":
             return 0
         try:
+            u = ctypes.windll.user32
+            u.GetAncestor.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+            u.GetAncestor.restype = ctypes.c_void_p
+            root = int(u.GetAncestor(int(widget.winfo_id()), 2) or 0)
+            if root:
+                return root
+        except Exception:
+            pass
+        try:
             value = widget.tk.call("wm", "frame", widget._w)
             return int(value, 0) if isinstance(value, str) else int(value)
         except Exception:
@@ -288,6 +337,7 @@ class PageStack:
             else:
                 for surface in self._surfaces.values():
                     surface.top.geometry(f"{w}x{h}+{x}+{y}")
+            self._window._refresh_satellites()
         except Exception:
             pass
 
@@ -317,7 +367,7 @@ class PageStack:
                         ctypes.c_uint,
                     ]
                     u.SetWindowPos(
-                        hwnd, 0, 0, 0, 0, 0,
+                        hwnd, _window_insert_after(hwnd), 0, 0, 0, 0,
                         0x0001 | 0x0002 | 0x0010,  # NOSIZE|NOMOVE|NOACTIVATE
                     )
             except Exception:
@@ -387,6 +437,10 @@ class PageStack:
                     continue
                 surface.top.geometry(f"{w}x{h}+{x}+{y}")
                 surface.top.deiconify()
+                try:
+                    self._window._adopt_top(surface.top)
+                except Exception:
+                    pass
             try:
                 self._window.update_idletasks()
             except Exception:
@@ -398,6 +452,11 @@ class PageStack:
                         hook()
                     except Exception:
                         pass
+            try:
+                self._window.update_idletasks()
+                self._window._refresh_satellites()
+            except Exception:
+                pass
             self._activated = True
             self._raise_top(initial_key)
             page = self._pages.get(initial_key)
@@ -443,6 +502,15 @@ class AppWindow(ctk.CTk):
         super().__init__()
         self._revealed = False
         self._ui_ready = False
+        self._sat_hwnds: dict[int, int] = {}
+        self._sat_widgets: list[tuple[object, int]] = []
+        self._main_hwnd = 0
+        self._wndproc_old = 0
+        self._wndproc_cb = None
+        self._in_sizemove = False
+        self._syncing_satellites = False
+        self._sync_pending = False
+        self._refresh_pending = False
         self._env_state = ("环境检测中", "info")
         self._update_label = None
         self._update_command = None
@@ -473,6 +541,7 @@ class AppWindow(ctk.CTk):
         except Exception:
             pass
         self._adopt_top(self._banner_top)
+        self._register_satellite(self._banner_top, 1)
         self.banner = InlineBanner(self._banner_top)
         self.banner.managed_externally = True
         self.banner.on_hide = self._hide_banner_top
@@ -496,10 +565,241 @@ class AppWindow(ctk.CTk):
         mods_page = self.stack.get("mods")
         if mods_page is not None and hasattr(mods_page, "prefetch"):
             mods_page.prefetch()
+        self._install_window_hook()
         self.navigate("launch")
         self._ui_ready = True
         self.after(1, self._activate_pages)
         self.after(4000, self.reveal)
+
+    def _register_satellite(self, widget, resize_flags: int = 3) -> None:
+        """Remember an owned top-level; its HWND is resolved once mapped."""
+        if sys.platform != "win32":
+            return
+        for existing, _flags in self._sat_widgets:
+            if existing is widget:
+                return
+        self._sat_widgets.append((widget, resize_flags))
+
+    def _refresh_satellites(self) -> None:
+        """Resolve mapped owned surfaces and record their layout relative to
+        the main window's client rectangle."""
+        if sys.platform != "win32":
+            return
+        if self._syncing_satellites:
+            self._refresh_pending = True
+            return
+        if self._in_sizemove:
+            # Tk may process layout callbacks re-entrantly while Windows runs
+            # its modal move/resize loop; never sample mid-drag positions.
+            self._refresh_pending = True
+            return
+        try:
+            from ctypes import wintypes
+
+            u = ctypes.windll.user32
+            u.GetAncestor.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+            u.GetAncestor.restype = ctypes.c_void_p
+            u.GetWindowRect.argtypes = [
+                wintypes.HWND, ctypes.POINTER(wintypes.RECT),
+            ]
+            u.GetClientRect.argtypes = [
+                wintypes.HWND, ctypes.POINTER(wintypes.RECT),
+            ]
+            u.ClientToScreen.argtypes = [
+                wintypes.HWND, ctypes.POINTER(wintypes.POINT),
+            ]
+            main = self._main_hwnd or self._frame_hwnd(self)
+            if not main:
+                return
+            self._main_hwnd = main
+            cr = wintypes.RECT()
+            pt = wintypes.POINT(0, 0)
+            if not u.GetClientRect(main, ctypes.byref(cr)):
+                return
+            if not u.ClientToScreen(main, ctypes.byref(pt)):
+                return
+            left, top = pt.x, pt.y
+            width, height = cr.right, cr.bottom
+            resolved: dict[int, tuple[int, int, int, int, int, int, int]] = {}
+            for widget, flags in self._sat_widgets:
+                try:
+                    if not widget.winfo_exists() or not widget.winfo_ismapped():
+                        continue
+                    hwnd = self._frame_hwnd(widget)
+                    if not hwnd or hwnd == main:
+                        continue
+                    if int(u.GetAncestor(hwnd, 2) or 0) != hwnd:
+                        continue
+                    rect = wintypes.RECT()
+                    if not u.GetWindowRect(hwnd, ctypes.byref(rect)):
+                        continue
+                    sw = rect.right - rect.left
+                    sh = rect.bottom - rect.top
+                    ox = rect.left - left
+                    oy = rect.top - top
+                    resolved[hwnd] = (
+                        flags, ox, oy,
+                        width - (ox + sw), height - (oy + sh),
+                        sw, sh,
+                    )
+                except Exception:
+                    continue
+            self._sat_hwnds = resolved
+        except Exception:
+            pass
+
+    def _install_window_hook(self) -> None:
+        if sys.platform != "win32":
+            return
+        try:
+            from ctypes import wintypes
+
+            u = ctypes.windll.user32
+            hwnd = self._frame_hwnd(self)
+            if not hwnd:
+                return
+            u.GetWindowLongPtrW.restype = ctypes.c_ssize_t
+            u.GetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int]
+            u.SetWindowLongPtrW.restype = ctypes.c_ssize_t
+            u.SetWindowLongPtrW.argtypes = [
+                wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t,
+            ]
+            u.CallWindowProcW.restype = ctypes.c_ssize_t
+            u.CallWindowProcW.argtypes = [
+                ctypes.c_ssize_t, wintypes.HWND, wintypes.UINT,
+                wintypes.WPARAM, wintypes.LPARAM,
+            ]
+            u.GetWindowRect.argtypes = [
+                wintypes.HWND, ctypes.POINTER(wintypes.RECT),
+            ]
+            u.SetWindowPos.argtypes = [
+                ctypes.c_void_p, ctypes.c_void_p,
+                ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                ctypes.c_uint,
+            ]
+            prev = int(u.GetWindowLongPtrW(hwnd, -4))
+            if not prev:
+                return
+            self._main_hwnd = hwnd
+            self._wndproc_old = prev
+            self._wndproc_cb = _WNDPROC(self._window_hook_proc)
+            new_proc = int(
+                ctypes.cast(self._wndproc_cb, ctypes.c_void_p).value or 0
+            )
+            u.SetWindowLongPtrW(hwnd, -4, new_proc)
+        except Exception as exc:
+            try:
+                self._log.warning("窗口移动同步钩子安装失败: %s", exc)
+            except Exception:
+                pass
+
+    def _uninstall_window_hook(self) -> None:
+        if sys.platform != "win32":
+            return
+        try:
+            if self._main_hwnd and self._wndproc_old:
+                from ctypes import wintypes
+
+                u = ctypes.windll.user32
+                u.SetWindowLongPtrW.restype = ctypes.c_ssize_t
+                u.SetWindowLongPtrW.argtypes = [
+                    wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t,
+                ]
+                u.SetWindowLongPtrW(self._main_hwnd, -4, self._wndproc_old)
+        except Exception:
+            pass
+        self._wndproc_old = 0
+
+    def _apply_satellites_once(self):
+        """Move every satellite to the main client rect; return that rect."""
+        from ctypes import wintypes
+
+        u = ctypes.windll.user32
+        if not self._main_hwnd or u.IsIconic(self._main_hwnd):
+            return None
+        cr = wintypes.RECT()
+        pt = wintypes.POINT(0, 0)
+        if not u.GetClientRect(self._main_hwnd, ctypes.byref(cr)):
+            return None
+        if not u.ClientToScreen(self._main_hwnd, ctypes.byref(pt)):
+            return None
+        width, height = cr.right, cr.bottom
+        if width <= 0 or height <= 0:
+            return None
+        target = (pt.x, pt.y, width, height)
+        flags = _SWP_NOZORDER | _SWP_NOACTIVATE
+        for hwnd, desc in list(self._sat_hwnds.items()):
+            try:
+                rflags, ox, oy, slack_w, slack_h, own_w, own_h = desc
+                w = width - ox - slack_w if rflags & 1 else own_w
+                h = height - oy - slack_h if rflags & 2 else own_h
+                if w < 1:
+                    w = own_w
+                if h < 1:
+                    h = own_h
+                u.SetWindowPos(
+                    hwnd, 0, pt.x + ox, pt.y + oy,
+                    max(1, w), max(1, h), flags,
+                )
+            except Exception:
+                continue
+        return target
+
+    def _sync_satellites(self) -> None:
+        """Place all owned surfaces at the main client rect, tolerating
+        re-entrant move messages processed while SetWindowPos runs."""
+        if self._syncing_satellites:
+            self._sync_pending = True
+            return
+        self._syncing_satellites = True
+        try:
+            for _ in range(8):
+                self._sync_pending = False
+                target = self._apply_satellites_once()
+                if target is None:
+                    break
+                if self._sync_pending:
+                    continue
+                # If the main window moved again during the loop, redo once.
+                from ctypes import wintypes
+
+                u = ctypes.windll.user32
+                cr = wintypes.RECT()
+                pt = wintypes.POINT(0, 0)
+                if not u.GetClientRect(self._main_hwnd, ctypes.byref(cr)):
+                    break
+                if not u.ClientToScreen(self._main_hwnd, ctypes.byref(pt)):
+                    break
+                if (pt.x, pt.y, cr.right, cr.bottom) != target:
+                    continue
+                break
+        finally:
+            self._syncing_satellites = False
+        if self._refresh_pending and not self._in_sizemove:
+            self._refresh_pending = False
+            self._refresh_satellites()
+
+    def _window_hook_proc(self, hwnd, msg, wparam, lparam):
+        if msg == _WM_ENTERSIZEMOVE:
+            self._in_sizemove = True
+        elif msg == _WM_EXITSIZEMOVE:
+            self._in_sizemove = False
+            self._refresh_pending = True
+            try:
+                self._sync_satellites()
+            except Exception:
+                pass
+        elif msg == _WM_WINDOWPOSCHANGED:
+            try:
+                self._sync_satellites()
+            except Exception:
+                pass
+        try:
+            return ctypes.windll.user32.CallWindowProcW(
+                self._wndproc_old, hwnd, msg, wparam, lparam
+            )
+        except Exception:
+            return 0
 
     def _activate_pages(self) -> None:
         try:
@@ -536,6 +836,10 @@ class AppWindow(ctk.CTk):
                 widget.attributes("-alpha", 1.0)
             except Exception:
                 pass
+        try:
+            self._refresh_satellites()
+        except Exception:
+            pass
         try:
             current = getattr(self.stack, "_shown_key", "launch") or "launch"
             self.stack._raise_top(current)
@@ -603,6 +907,8 @@ class AppWindow(ctk.CTk):
                 wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t,
             ]
             u.SetWindowLongPtrW(hwnd, -8, owner)  # GWLP_HWNDPARENT
+            self._sat_hwnds = {}
+            self._refresh_pending = True
         except Exception:
             pass
 
@@ -622,7 +928,10 @@ class AppWindow(ctk.CTk):
             ]
             hwnd = self._frame_hwnd(top)
             if hwnd:
-                u.SetWindowPos(hwnd, 0, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010)
+                u.SetWindowPos(
+                    hwnd, _window_insert_after(hwnd), 0, 0, 0, 0,
+                    0x0001 | 0x0002 | 0x0010,
+                )
         except Exception:
             pass
 
@@ -735,6 +1044,7 @@ class AppWindow(ctk.CTk):
             self._banner_top.update_idletasks()
             need = max(54, self.banner.winfo_reqheight() + 4)
             self._banner_top.geometry(f"{w}x{need}+{x}+{y}")
+            self._refresh_satellites()
             self._raise_top_level_window(self._banner_top)
         except Exception:
             pass
@@ -887,7 +1197,21 @@ class AppWindow(ctk.CTk):
 
     def _close(self) -> None:
         try:
-            for surface in list(getattr(self.stack, "_surfaces", {}).values()):
+            self._uninstall_window_hook()
+            # Hide every top-level surface first so tearing them down one by
+            # one never flashes an underlying page.
+            targets = [self, self._banner_top]
+            surfaces = list(getattr(self.stack, "_surfaces", {}).values())
+            targets.extend(surface.top for surface in surfaces)
+            settings = self.stack.get("settings")
+            if settings is not None:
+                targets.extend(getattr(settings, "_tab_tops", {}).values())
+            for widget in targets:
+                try:
+                    widget.attributes("-alpha", 0.0)
+                except Exception:
+                    pass
+            for surface in surfaces:
                 try:
                     surface.top.destroy()
                 except Exception:
