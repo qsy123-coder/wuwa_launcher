@@ -9,6 +9,77 @@ import customtkinter as ctk
 from ..core.errors import AppError
 from . import theme as T
 
+
+def _patch_ctk_scrollbar() -> None:
+    """Remove CTkScrollbar._draw's nested update_idletasks().
+
+    CustomTkinter 5.2.2 ends _draw with canvas.update_idletasks(), which
+    recursively re-enters other scrollbar configure callbacks and turns every
+    layout pass into hundreds of milliseconds.
+    """
+    try:
+        from customtkinter.windows.widgets.core_widget_classes.ctk_base_class import (
+            CTkBaseClass,
+        )
+        from customtkinter.windows.widgets.ctk_scrollbar import CTkScrollbar
+    except Exception:
+        return
+    if getattr(CTkScrollbar, "_wuwa_patched_draw", False):
+        return
+
+    def _draw(self, no_color_updates=False):
+        CTkBaseClass._draw(self, no_color_updates)
+        corrected_start_value, corrected_end_value = (
+            self._get_scrollbar_values_for_minimum_pixel_size()
+        )
+        requires_recoloring = self._draw_engine.draw_rounded_scrollbar(
+            self._apply_widget_scaling(self._current_width),
+            self._apply_widget_scaling(self._current_height),
+            self._apply_widget_scaling(self._corner_radius),
+            self._apply_widget_scaling(self._border_spacing),
+            corrected_start_value,
+            corrected_end_value,
+            self._orientation,
+        )
+        if no_color_updates is False or requires_recoloring:
+            if self._hover_state is True:
+                self._canvas.itemconfig(
+                    "scrollbar_parts",
+                    fill=self._apply_appearance_mode(self._button_hover_color),
+                    outline=self._apply_appearance_mode(self._button_hover_color),
+                )
+            else:
+                self._canvas.itemconfig(
+                    "scrollbar_parts",
+                    fill=self._apply_appearance_mode(self._button_color),
+                    outline=self._apply_appearance_mode(self._button_color),
+                )
+            if self._fg_color == "transparent":
+                self._canvas.configure(
+                    bg=self._apply_appearance_mode(self._bg_color)
+                )
+                self._canvas.itemconfig(
+                    "border_parts",
+                    fill=self._apply_appearance_mode(self._bg_color),
+                    outline=self._apply_appearance_mode(self._bg_color),
+                )
+            else:
+                self._canvas.configure(
+                    bg=self._apply_appearance_mode(self._fg_color)
+                )
+                self._canvas.itemconfig(
+                    "border_parts",
+                    fill=self._apply_appearance_mode(self._fg_color),
+                    outline=self._apply_appearance_mode(self._fg_color),
+                )
+
+    _draw.__name__ = "_draw"
+    CTkScrollbar._draw = _draw
+    CTkScrollbar._wuwa_patched_draw = True
+
+
+_patch_ctk_scrollbar()
+
 COLOR_OK = T.MINT
 COLOR_WARN = T.OCHRE
 COLOR_ERROR = T.PINK

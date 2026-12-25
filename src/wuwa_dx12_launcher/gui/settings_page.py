@@ -8,8 +8,6 @@ from pathlib import Path
 from tkinter import filedialog
 from typing import TYPE_CHECKING
 
-import tkinter as tk
-
 import customtkinter as ctk
 
 from ..core.diagnostics import get_logger, setup_logging
@@ -46,16 +44,6 @@ from .widgets import (
 if TYPE_CHECKING:
     from ..app import Application
     from .app_window import AppWindow
-
-
-class _StaticTabBar(FlatSegmented):
-    """Tab bar copy inside a tab surface: pre-selected, never repaints on click."""
-
-    def _select(self, value: str) -> None:
-        if self._state == "disabled":
-            return
-        if self._command is not None:
-            self._command(value)
 
 
 class SettingsPage(ctk.CTkFrame):
@@ -147,11 +135,7 @@ class SettingsPage(ctk.CTkFrame):
             "维护": self._build_maintenance_tab,
         }
         self.tab_frames: dict[str, ctk.CTkScrollableFrame] = {}
-        self._tab_tops: dict[str, tk.Toplevel] = {}
-        self._tab_bars: dict[str, FlatSegmented] = {}
-        self._tabs_activated = False
-        self._current_tab = ""
-        self.tab_body.bind("<Configure>", self._on_tab_body_configure)
+        self._current_tab = self._tab_names[0]
         self._switch_tab(self._tab_names[0])
 
         footer = ctk.CTkFrame(self, fg_color="transparent")
@@ -185,138 +169,33 @@ class SettingsPage(ctk.CTkFrame):
         self._update_proxy_state()
 
     def warm_tab(self, name: str) -> None:
-        """Build one tab (its own tab bar + body) in an owned top-level."""
+        """Build one tab's widgets; it is mapped only when selected."""
         if name in self.tab_frames:
             return
-        top = tk.Toplevel(self.window, bg=T.WHITE)
-        top.withdraw()
-        top.title("")
-        top.overrideredirect(True)
-        top.configure(bg=T.WHITE)
-        if not getattr(self.window, "_revealed", False):
-            try:
-                top.attributes("-alpha", 0.0)
-            except Exception:
-                pass
-        holder = ctk.CTkFrame(top, fg_color=T.WHITE)
-        holder.pack(fill="both", expand=True)
-        bar = _StaticTabBar(
-            holder,
-            values=list(self._tab_names),
-            command=self._switch_tab,
-        )
-        bar.pack(anchor="w", pady=(0, 16))
-        bar.set(name)
-        body = ctk.CTkFrame(
-            holder,
-            corner_radius=0,
-            fg_color=T.WHITE,
-            border_width=T.BORDER_W,
-            border_color=T.BLACK,
-        )
-        body.pack(fill="both", expand=True)
-        frame = ctk.CTkScrollableFrame(body, fg_color=T.WHITE)
-        frame.pack(fill="both", expand=True)
-        self._tab_tops[name] = top
-        self._tab_bars[name] = bar
+        frame = ctk.CTkScrollableFrame(self.tab_body, fg_color=T.WHITE)
         self.tab_frames[name] = frame
-        try:
-            self.window._adopt_top(top)
-            self.window._register_satellite(top, 3)
-        except Exception:
-            pass
         builder = self._tab_builders.get(name)
         if builder is not None:
             builder(frame)
 
-    def _tab_rect(self) -> tuple[int, int, int, int] | None:
-        try:
-            bw = self.tab_body.winfo_width()
-            bh = self.tab_body.winfo_height()
-            if bw <= 50 or bh <= 50:
-                return None
-            x0 = min(self.tab_bar.winfo_rootx(), self.tab_body.winfo_rootx())
-            y0 = min(self.tab_bar.winfo_rooty(), self.tab_body.winfo_rooty())
-            x1 = max(
-                self.tab_bar.winfo_rootx() + self.tab_bar.winfo_width(),
-                self.tab_body.winfo_rootx() + bw,
-            )
-            y1 = self.tab_body.winfo_rooty() + bh
-            return (x0, y0, x1 - x0, y1 - y0)
-        except Exception:
-            return None
-
-    def _sync_tab_geometry(self) -> None:
-        rect = self._tab_rect()
-        if rect is None:
-            return
-        x, y, w, h = rect
-        for top in self._tab_tops.values():
-            try:
-                top.geometry(f"{w}x{h}+{x}+{y}")
-            except Exception:
-                pass
-
-    def _on_tab_body_configure(self, _event=None) -> None:
-        if not self._tabs_activated:
-            return
-        try:
-            job = getattr(self, "_tab_sync_job", None)
-            if job:
-                self.after_cancel(job)
-        except Exception:
-            pass
-        try:
-            self._tab_sync_job = self.after(10, self._sync_tab_geometry)
-        except Exception:
-            self._sync_tab_geometry()
-
-    def activate_surfaces(self) -> None:
-        """Map all tab surfaces below the active page (called at page activation)."""
-        rect = self._tab_rect()
-        if rect is None:
-            try:
-                self.after(20, self.activate_surfaces)
-            except Exception:
-                pass
-            return
-        x, y, w, h = rect
-        for name, top in self._tab_tops.items():
-            try:
-                top.geometry(f"{w}x{h}+{x}+{y}")
-                top.deiconify()
-            except Exception:
-                pass
-        self._tabs_activated = True
-        try:
-            self.window._refresh_satellites()
-        except Exception:
-            pass
-        self.raise_active_tab()
-
-    def raise_active_tab(self) -> None:
-        if not self._tabs_activated:
-            self.activate_surfaces()
-            return
-        name = self._current_tab or self._tab_names[0]
-        top = self._tab_tops.get(name)
-        if top is not None:
-            try:
-                self.window._raise_top_level_window(top)
-            except Exception:
-                pass
-
     def _switch_tab(self, name: str) -> None:
         self.warm_tab(name)
+        for key, frame in self.tab_frames.items():
+            try:
+                if key == name:
+                    frame.grid(row=0, column=0, sticky="nsew")
+                else:
+                    frame.grid_remove()
+            except Exception:
+                continue
         self._current_tab = name
-        if self._tabs_activated:
-            self._sync_tab_geometry()
-            top = self._tab_tops.get(name)
-            if top is not None:
-                try:
-                    self.window._raise_top_level_window(top)
-                except Exception:
-                    pass
+        frame = self.tab_frames.get(name)
+        if frame is not None:
+            parent = getattr(frame, "_parent_frame", frame)
+            try:
+                parent.tkraise()
+            except Exception:
+                pass
 
     def _reload_values(self) -> None:
         config = self.app.config

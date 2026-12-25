@@ -236,16 +236,23 @@ class LaunchPage(ctk.CTkFrame):
         self.hero_mode_icon.grid(row=0, column=0, padx=(0, 10))
         self.hero_mode_name = ctk.CTkLabel(
             mode_line, text="DX11 XXMI", anchor="w",
+            width=150, height=32,
             font=T.Fonts.section, text_color=T.WHITE,
         )
         self.hero_mode_name.grid(row=0, column=1, sticky="w")
         self.hero_mode_desc = ctk.CTkLabel(
-            side_top, text="", anchor="w", justify="left", wraplength=190,
+            side_top, text="", anchor="nw", justify="left", wraplength=190,
+            width=200, height=48,
             font=T.Fonts.small, text_color=T.WHITE,
         )
         self.hero_mode_desc.grid(row=2, column=0, sticky="ew", pady=(8, 0))
-        self.hero_tags = ctk.CTkFrame(side, fg_color="transparent")
+        self.hero_tags = ctk.CTkFrame(
+            side, fg_color="transparent", width=200, height=26
+        )
         self.hero_tags.grid(row=1, column=0, sticky="sw", padx=20, pady=(8, 18))
+        self.hero_tags.grid_propagate(False)
+        for col in range(3):
+            self.hero_tags.grid_columnconfigure(col, weight=1, uniform="hero_tags")
 
         # ---- 启动方式
         row = self._section_header(body, 1, "启动方式", "点击卡片切换 · 3 种模式")
@@ -525,6 +532,10 @@ class LaunchPage(ctk.CTkFrame):
         self._paint_mode_card(card, self.mode_var.get() == key, self.mode_var.get() == key)
 
     def _paint_mode_card(self, card, active: bool, dark: bool) -> None:
+        visual = (bool(active), bool(dark))
+        if card.get("_painted") == visual:
+            return
+        card["_painted"] = visual
         try:
             card["frame"].configure(fg_color=T.BLACK if dark else T.WHITE)
             card["title"].configure(text_color=T.WHITE if dark else T.BLACK)
@@ -582,21 +593,39 @@ class LaunchPage(ctk.CTkFrame):
         self.hero_mode_icon.configure(text=glyphs.get(key, "◆"))
         self.hero_mode_name.configure(text=MODE_LABELS.get(key, "DX11 XXMI"))
         self.hero_mode_desc.configure(text=desc_map.get(key, ""))
-        for child in self.hero_tags.winfo_children():
-            child.destroy()
-        for index, tag in enumerate(tags_map.get(key, ())):
-            box = ctk.CTkFrame(
-                self.hero_tags, fg_color=T.BLACK,
-                border_width=T.BORDER_W, border_color=T.WHITE, corner_radius=0,
-            )
-            box.grid(row=0, column=index, padx=(0 if index == 0 else 8, 0))
-            ctk.CTkLabel(
-                box, text=tag, height=22, font=T.Fonts.small,
-                fg_color=T.BLACK, text_color=T.WHITE, corner_radius=0,
-            ).pack(padx=6, pady=1)
+        tags = tags_map.get(key, ())
+        boxes = getattr(self, "_hero_tag_widgets", None)
+        if boxes is None:
+            boxes = []
+            for index in range(3):
+                box = ctk.CTkFrame(
+                    self.hero_tags, fg_color=T.BLACK, height=24,
+                    border_width=T.BORDER_W, border_color=T.WHITE, corner_radius=0,
+                )
+                box.grid(
+                    row=0, column=index, sticky="nsew",
+                    padx=(0 if index == 0 else 4, 0),
+                )
+                box.grid_propagate(False)
+                label = ctk.CTkLabel(
+                    box, text="", height=20, font=T.Fonts.small,
+                    fg_color=T.BLACK, text_color=T.WHITE, corner_radius=0,
+                )
+                label.pack(fill="both", expand=True)
+                boxes.append((box, label))
+            self._hero_tag_widgets = boxes
+        for index, (box, label) in enumerate(boxes):
+            text = tags[index] if index < len(tags) else ""
+            try:
+                label.configure(text=text)
+            except Exception:
+                pass
 
     def _update_mode_specific(self) -> None:
         overtone = self.mode_var.get() == "overtone"
+        if getattr(self, "_overtone_specific", None) == overtone:
+            return
+        self._overtone_specific = overtone
         for widget in (self.follow_tier_check, self.auto_fallback_check):
             if overtone:
                 widget.grid()
@@ -618,7 +647,6 @@ class LaunchPage(ctk.CTkFrame):
         self.app.save_config()
         self._highlight_mode(key)
         self._update_mode_specific()
-        self._refresh_values()
         if self._start_ready and not self._busy:
             self.primary.configure(
                 text=self._start_text(key), state="normal", command=self._on_start

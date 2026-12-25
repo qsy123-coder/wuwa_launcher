@@ -83,10 +83,10 @@
 4. **Timbre 前端不可见**：隐藏 `timbre.exe` 的窗口/托盘/任务栏；窗口守卫由
    `timbre_window.py` 负责；不要引导用户去安装或打开官方 Timbre。
 5. **Tk / 线程安全**：
-   - 界面采用「每页一个 owned 全窗 Toplevel 表面」：每个表面内含自己的侧栏、顶栏、2px 黑分隔线与页面内容；切换页面只把目标表面提升（topmost 表面用 `HWND_TOPMOST`），**不要**把侧栏/顶栏/页面拆回主窗口或不同顶层窗口（DWM 会分帧合成导致残影）。主窗口仅负责标题栏、任务栏、所有者与位置同步：必须把所有页面表面 `_adopt_top` 设为主窗口的 owned 窗口，并在页面表面激活后通过 `_refresh_satellites` 记录相对主窗口 client 的布局；主窗口 `WndProc` 在 `WM_WINDOWPOSCHANGED` 中同步移动/缩放所有卫星表面，`WM_ENTERSIZEMOVE` 到 `WM_EXITSIZEMOVE` 期间禁止重新采样几何（否则拖动中 Tk 重入回调会写坏偏移）；消息横幅、确认框、列表选择框也用 owned 遮罩顶层。
-   - 启动时主窗口、所有页面表面和设置子标签先 `attributes("-alpha", 0.0)` 完整构建/绘制，`LaunchPage` 准备完成后由 `AppWindow.reveal()` 一次性把 alpha 设为 1.0 并提升当前页面；不要用 `withdraw()` 隐藏 CTk 主窗口。
-   - 设置子标签（滤镜/网络与高级/维护/路径）同样各用一个 owned 顶层表面，且每个表面自带一份**静态**标签栏副本（`_StaticTabBar`，点击只切页不重绘旧高亮）+ 滚动内容（矩形覆盖原标签栏与 `tab_body`），切换只提升目标表面，避免标签栏高亮与内容分属两个表面造成两帧或高亮错位。
-   - 其他页内点击（模式卡、画质分段、开关、普通按钮等）通过在 widget 树插入 `WuWaAtomic` bindtag + `click_overlay.py` 的置顶快照窗口实现原子更新：按下时截屏覆盖旧画面，等 Tk 在背后重绘完成并 `update_idletasks` 后再撤掉快照；不要给按钮加延迟按压/回弹重绘（会额外产生拖影帧）。动态生成的行（Mod / 备份列表）在 populate 后调用 `_apply_atomic_tags` 补标签。
+   - 界面必须是**单个主窗口**（页面在 `PageStack` 内 `grid_remove` / `grid` 单映射，设置子标签同样单映射）。**不要**把侧栏、顶栏或页面放进额外的 owned 顶层表面：多顶层窗口会导致 Windows 任务栏最小化/还原动画中背景与内容分离、拖动/缩放错位等问题。
+   - 启动时主窗口先 `attributes("-alpha", 0.0)` 完整构建/绘制，`LaunchPage` 准备完成后由 `AppWindow.reveal()` 把 alpha 设为 1.0；不要用 `withdraw()` 隐藏 CTk 主窗口。
+   - 所有点击（导航、设置子标签、模式卡、画质分段、开关、普通按钮）都通过 `WuWaAtomic` bindtag + `click_overlay.py` 的快照覆盖层实现原子更新：按下时截图覆盖旧画面 → widget 回调在背后更新 → `_settle_atomic` 执行 `update_idletasks` / `update()` / `RedrawWindow(RDW_ALLCHILDREN|RDW_UPDATENOW)` 等待新画面完整绘制 → 撤掉覆盖层。遍历 widget 必须用 Tcl `winfo children`（CTk 覆盖了 `winfo_children` 会漏掉内部 canvas/label）；动态生成的行（Mod / 备份列表）在 populate 后调用 `_apply_atomic_tags`。不要给按钮加延迟按压/回弹重绘。
+   - 启动方式切换等热路径不要做全量刷新/尺寸变化：`_select_mode` 不扫磁盘（不调用 `_refresh_values`），hero 名称/描述/标签保持固定尺寸，模式卡状态未变时跳过重绘；`widgets.py` 中已修补 CTkScrollbar `_draw` 的递归 `update_idletasks` 问题。
    - 后台线程不直接操作 Tk 控件；窗口销毁后回调必须通过 `winfo_exists()` 守卫跳过控件更新。
    - **禁止在 ctypes 窗口过程（`drop_target.py` 的 `WM_DROPFILES`）里调用 `widget.after` 或任何
      Tk/Tcl API**：Tk mainloop 的 C 事件循环可能已释放 GIL，重入会触发
@@ -131,7 +131,7 @@ wuwa_launcher/
 │   │   ├── drop_target.py / mod_installer.py
 │   │   ├── backup.py / rollback.py / diag_bundle.py / startup_log.py / ...
 │   ├── gui/
-│   │   ├── app_window.py     # 单窗口 SPA 壳子（每页一个含侧栏/顶栏的 owned 全窗表面）
+│   │   ├── app_window.py     # 单窗口 SPA 壳子（单主窗口 + 点击快照覆盖层）
 │   │   ├── theme.py          # 设计 token（颜色/字体/间距）
 │   │   ├── launch_page.py    # 启动页（模式、画质、状态、启动）
 │   │   ├── mods_window.py    # Mod 管理页（原生命令驱动；兼容别名 ModsWindow）
