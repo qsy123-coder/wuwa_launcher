@@ -93,6 +93,8 @@ Python 复刻 Timbre 的部署、启动、档位、Mod 导入/开关/库管理�
   不再从 ctypes 回调里重入 Tk/Tcl（会破坏主循环 GIL 线程状态并触发
   `PyEval_RestoreThread` 致命错误），改为只入队路径，由 Tk 主循环定时轮询处理。
 
+- 界面性能第二轮优化：页面与设置子标签改为常驻映射 + `tkraise` 切换；`LaunchPage/ModsPage/SettingsPage/BackupPage` 热路径控件替换为单 Canvas/单控件轻量实现（`FlatLabel`/`FlatFrame`/`FlatButton`/`FlatEntry`/`FlatCheckBox`/`FlatOptionMenu`/`FlatScrollFrame`），控件树节点数约为原来的 40%（启动页 325→130、设置页 287→117、Mod 页 64→31、备份页 20→11）；启动方式切换去掉全量扫描与布局回流；覆盖层改为 `after_idle` 调度并移除冗余 `RedrawWindow`，截图去掉 `CAPTUREBLT`。实测（DPI-aware，点击到最终帧/热切换）：页面切换约 25–43ms（原 65–230ms）、设置子标签约 25–28ms、启动方式切换约 28–39ms（原 90–180ms），窗口构建约 0.55s（原约 1.4s）；60fps 录屏确认页面/子标签/模式切换均为单帧完整画面。
+
 ## 五、验证
 
 - 453 个单元测试通过（`py -3.12 run_tests.py`）。

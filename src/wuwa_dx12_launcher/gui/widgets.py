@@ -145,8 +145,8 @@ _TONES = {
 }
 
 
-class FlatButton(ctk.CTkButton):
-    """Flat button with invert-on-hover and pink-on-press states.
+class FlatButton(tk.Canvas):
+    """Flat button drawn in one Canvas widget (replaces heavy CTkButton).
 
     variant:
       primary   black fill / white text, hover inverts to white / black
@@ -165,28 +165,53 @@ class FlatButton(ctk.CTkButton):
         self._flat_variant = variant
         self._flat_hover = False
         self._flat_selected = False
-        kwargs.setdefault("corner_radius", 0)
+        self._state = "normal"
+        self._text = str(kwargs.pop("text", ""))
+        self._command = kwargs.pop("command", None)
+        self._font = kwargs.pop("font", getattr(T.Fonts, "button", None))
+        self._anchor = kwargs.pop("anchor", "center")
+        self._border_width = int(kwargs.pop("border_width", T.BORDER_W) or 0)
         if variant == "segment":
-            kwargs.setdefault("border_width", 0)
-            kwargs.setdefault("fg_color", T.WHITE)
-            kwargs.setdefault("hover_color", T.BLACK)
-            kwargs.setdefault("text_color", T.BLACK)
-            kwargs.setdefault("border_color", T.BLACK)
+            self._border_width = 0
+        if variant == "primary":
+            default_bg, default_fg, default_border = T.BLACK, T.WHITE, T.BLACK
+        elif variant == "nav":
+            default_bg, default_fg, default_border = T.BLACK, T.WHITE, T.WHITE
         else:
-            kwargs.setdefault("border_width", T.BORDER_W)
-            kwargs.setdefault("border_color", T.BLACK)
-            kwargs.setdefault("fg_color", T.WHITE)
-            kwargs.setdefault("hover_color", T.BLACK)
-            kwargs.setdefault("text_color", T.BLACK)
-        kwargs.setdefault("font", getattr(T.Fonts, "button", None))
-        if kwargs.get("font") is None:
-            kwargs.pop("font", None)
-        kwargs.setdefault(
+            default_bg, default_fg, default_border = T.WHITE, T.BLACK, T.BLACK
+        self._base_bg = kwargs.pop("fg_color", default_bg)
+        self._base_fg = kwargs.pop("text_color", default_fg)
+        self._base_border = kwargs.pop("border_color", default_border)
+        self._text_color_disabled = kwargs.pop(
             "text_color_disabled",
             T.WHITE if variant in {"primary", "nav"} else T.BLACK,
         )
-        super().__init__(master, *args, **kwargs)
-        self._apply_flat("normal")
+        width = int(kwargs.pop("width", 72) or 72)
+        height = int(kwargs.pop("height", 34) or 34)
+        state = kwargs.pop("state", "normal")
+        self._state = state if state in {"normal", "disabled"} else "normal"
+        kwargs.pop("corner_radius", None)
+        kwargs.pop("hover_color", None)
+        kwargs.pop("border_spacing", None)
+        kwargs.pop("bg_color", None)
+        parent_bg = _resolve_bg(master, None)
+        super().__init__(
+            master,
+            width=max(1, width),
+            height=max(1, height),
+            bg=parent_bg,
+            bd=0,
+            highlightthickness=0,
+            cursor=kwargs.pop("cursor", "hand2"),
+        )
+        self._canvas = self
+        self._bg_item = self.create_rectangle(0, 0, width, height, outline="")
+        self._text_item = self.create_text(0, 0, text=self._text)
+        self.bind("<Configure>", self._on_configure)
+        self.bind("<Enter>", self._on_enter)
+        self.bind("<Leave>", self._on_leave)
+        self.bind("<Button-1>", self._clicked)
+        self._draw()
 
     def _flat_colors(self, mode: str) -> tuple[str, str, str]:
         variant = self._flat_variant
@@ -195,7 +220,11 @@ class FlatButton(ctk.CTkButton):
                 return T.WHITE, T.BLACK, T.BLACK
             if mode == "active":
                 return T.PINK, T.WHITE, T.PINK
-            return T.BLACK, T.WHITE, T.BLACK
+            return (
+                getattr(self, "_base_bg", T.BLACK),
+                getattr(self, "_base_fg", T.WHITE),
+                getattr(self, "_base_border", T.BLACK),
+            )
         if variant == "nav":
             if mode == "active":
                 return T.PINK, T.WHITE, T.PINK
@@ -212,49 +241,185 @@ class FlatButton(ctk.CTkButton):
             return T.BLACK, T.WHITE, T.BLACK
         if mode == "active":
             return T.PINK, T.WHITE, T.PINK
-        return T.WHITE, T.BLACK, T.BLACK
+        return (
+            getattr(self, "_base_bg", T.WHITE),
+            getattr(self, "_base_fg", T.BLACK),
+            getattr(self, "_base_border", T.BLACK),
+        )
 
-    def _apply_flat(self, mode: str) -> None:
+    def _draw(self) -> None:
         try:
+            width = max(1, int(self.winfo_width()))
+            height = max(1, int(self.winfo_height()))
+            if width <= 1 or height <= 1:
+                try:
+                    width = int(self.cget("width"))
+                    height = int(self.cget("height"))
+                except Exception:
+                    pass
+            mode = "hover" if self._flat_hover else "normal"
             bg, fg, border = self._flat_colors(mode)
-            self.configure(
-                fg_color=bg,
-                hover_color=bg,
-                text_color=fg,
-                border_color=border,
+            if self._state == "disabled":
+                fg = self._text_color_disabled
+            bw = self._border_width
+            if self._flat_variant == "segment" and not self._flat_selected and not self._flat_hover:
+                bg, fg, border = T.WHITE, T.BLACK, T.WHITE
+            self.itemconfigure(
+                self._bg_item,
+                fill=bg,
+                outline=border if bw > 0 else bg,
+                width=bw if bw > 0 else 1,
             )
+            inset = max(1, bw // 2)
+            self.coords(
+                self._bg_item,
+                inset, inset, width - inset, height - inset,
+            )
+            anchor = self._anchor
+            if anchor in ("w", "nw", "sw"):
+                x = 18 if self._flat_variant == "nav" else 8
+            elif anchor in ("e", "ne", "se"):
+                x = width - 8
+            else:
+                x = width / 2.0
+            y = height / 2.0
+            self.itemconfigure(
+                self._text_item,
+                text=self._text,
+                fill=fg,
+                font=self._font,
+                anchor=self._anchor,
+            )
+            self.coords(self._text_item, x, y)
         except Exception:
             pass
 
-    # Override CTkButton internal hover / click handlers.
+    def _on_configure(self, _event=None) -> None:
+        self._draw()
+
+    def _apply_flat(self, mode: str) -> None:
+        self._draw()
+
     def _on_enter(self, event=None) -> None:
         if self._state != "disabled":
             self._flat_hover = True
-            self._apply_flat("hover")
+            self._draw()
 
     def _on_leave(self, event=None) -> None:
         self._flat_hover = False
-        self._apply_flat("normal")
+        self._draw()
 
     def _clicked(self, event=None) -> None:
         if self._state == "disabled":
             return
-        # No delayed active/revert repaint: presenting one final state avoids
-        # a one-frame button flash before the click's real result appears.
         if self._command is not None:
             self._command()
 
+    def invoke(self) -> None:
+        self._clicked()
+
     def _flat_after_click(self) -> None:
-        try:
-            if not self.winfo_exists():
-                return
-        except Exception:
-            return
-        self._apply_flat("hover" if self._flat_hover else "normal")
+        self._draw()
 
     def set_selected(self, selected: bool) -> None:
-        self._flat_selected = bool(selected)
-        self._apply_flat("hover" if self._flat_hover else "normal")
+        selected = bool(selected)
+        if self._flat_selected == selected:
+            return
+        self._flat_selected = selected
+        self._draw()
+
+    def configure(self, cnf=None, **kwargs):
+        if isinstance(cnf, dict):
+            merged = dict(cnf)
+            merged.update(kwargs)
+            kwargs = merged
+            cnf = None
+        dirty = False
+        resize = False
+        if "text" in kwargs:
+            self._text = str(kwargs.pop("text") or "")
+            dirty = True
+        if "state" in kwargs:
+            state = kwargs.pop("state")
+            self._state = state if state in {"normal", "disabled"} else "normal"
+            dirty = True
+        if "command" in kwargs:
+            self._command = kwargs.pop("command")
+        if "font" in kwargs:
+            font = kwargs.pop("font")
+            self._font = font if font is not None else getattr(T.Fonts, "button", None)
+            dirty = True
+        if "anchor" in kwargs:
+            self._anchor = kwargs.pop("anchor")
+            dirty = True
+        if "fg_color" in kwargs:
+            value = kwargs.pop("fg_color")
+            if value:
+                self._base_bg = value
+                dirty = True
+        if "text_color" in kwargs:
+            value = kwargs.pop("text_color")
+            if value:
+                self._base_fg = value
+                dirty = True
+        if "border_color" in kwargs:
+            value = kwargs.pop("border_color")
+            if value:
+                self._base_border = value
+                dirty = True
+        if "border_width" in kwargs:
+            self._border_width = int(kwargs.pop("border_width") or 0)
+            dirty = True
+        if "width" in kwargs:
+            width = int(kwargs.pop("width") or 1)
+            tk.Canvas.configure(self, width=max(1, width))
+            resize = True
+        if "height" in kwargs:
+            height = int(kwargs.pop("height") or 1)
+            tk.Canvas.configure(self, height=max(1, height))
+            resize = True
+        kwargs.pop("corner_radius", None)
+        kwargs.pop("hover_color", None)
+        kwargs.pop("border_spacing", None)
+        kwargs.pop("text_color_disabled", None)
+        if kwargs:
+            try:
+                super().configure(cnf, **kwargs)
+            except Exception:
+                pass
+        if dirty or resize:
+            self._draw()
+        return None
+
+    config = configure
+
+    def cget(self, key):
+        if key == "text":
+            return self._text
+        if key == "state":
+            return self._state
+        if key == "font":
+            return self._font
+        if key == "width":
+            return self._width_if_requested()
+        if key == "height":
+            return self._height_if_requested()
+        try:
+            return super().cget(key)
+        except Exception:
+            return ""
+
+    def _width_if_requested(self):
+        try:
+            return int(tk.Canvas.cget(self, "width"))
+        except Exception:
+            return 0
+
+    def _height_if_requested(self):
+        try:
+            return int(tk.Canvas.cget(self, "height"))
+        except Exception:
+            return 0
 
 
 class FlatSwitch(ctk.CTkFrame):
@@ -414,7 +579,1018 @@ class FlatSegmented(ctk.CTkFrame):
         self._sync()
 
 
-class StatusCard(ctk.CTkFrame):
+def _resolve_bg(master, color):
+    if color in (None, "", "transparent"):
+        try:
+            value = master.cget("bg")
+            if value:
+                return value
+        except Exception:
+            pass
+        try:
+            value = master.cget("fg_color")
+            if isinstance(value, str) and value not in ("", "transparent"):
+                return value
+        except Exception:
+            pass
+        return T.WHITE
+    return color
+
+
+class FlatLabel(tk.Canvas):
+    """Single-canvas replacement for CTkLabel with pixel width/height support."""
+
+    def __init__(
+        self,
+        master=None,
+        *,
+        text: str = "",
+        text_color=None,
+        fg_color=None,
+        corner_radius: int = 0,
+        font=None,
+        anchor: str = "center",
+        justify: str = "left",
+        wraplength: int = 0,
+        width: int = 0,
+        height: int = 0,
+        textvariable=None,
+        **kwargs,
+    ) -> None:
+        self._bg = _resolve_bg(master, fg_color)
+        self._fg = text_color if text_color not in (None, "", "transparent") else T.BLACK
+        self._font = font
+        self._anchor = anchor or "center"
+        self._justify = justify or "left"
+        self._wraplength = int(wraplength or 0)
+        self._fixed_width = int(width or 0)
+        self._fixed_height = int(height or 0)
+        self._text = str(text or "")
+        self._var = textvariable
+        self._var_trace = None
+        kwargs.pop("border_width", None)
+        kwargs.pop("border_color", None)
+        super().__init__(
+            master,
+            bg=self._bg,
+            bd=0,
+            highlightthickness=0,
+            width=max(1, self._fixed_width or 1),
+            height=max(1, self._fixed_height or 1),
+            **kwargs,
+        )
+        self._item = self.create_text(
+            0, 0, text=self._text, fill=self._fg, font=self._font,
+            anchor=self._anchor, justify=self._justify,
+            width=self._wraplength or 0,
+        )
+        if self._var is not None:
+            try:
+                value = self._var.get()
+                if value:
+                    self._text = str(value)
+                self._var_trace = self._var.trace_add(
+                    "write", self._on_variable
+                )
+            except Exception:
+                pass
+        self._resize_and_draw()
+
+    def _font_obj(self):
+        font = self._font
+        if font is None:
+            return None
+        if hasattr(font, "measure") and hasattr(font, "metrics"):
+            return font
+        try:
+            from tkinter import font as tkfont
+
+            return tkfont.Font(font=font)
+        except Exception:
+            return None
+
+    def _measure(self) -> tuple[int, int]:
+        font = self._font_obj()
+        text = self._text
+        if font is not None:
+            linespace = max(1, int(font.metrics("linespace")))
+
+            def measure(value):
+                return int(font.measure(value))
+        else:
+            linespace = 16
+
+            def measure(value):
+                return len(value) * 8
+        if not text:
+            return max(1, self._fixed_width or 0), max(
+                1, self._fixed_height or linespace
+            )
+        raw_lines = text.split("\n")
+        lines: list[str] = []
+        if self._wraplength > 0:
+            for raw in raw_lines:
+                if not raw:
+                    lines.append("")
+                    continue
+                cur = ""
+                for ch in raw:
+                    candidate = cur + ch
+                    if cur and measure(candidate) > self._wraplength:
+                        lines.append(cur)
+                        cur = ch
+                    else:
+                        cur = candidate
+                lines.append(cur)
+        else:
+            lines = raw_lines
+        max_width = max((measure(line) for line in lines), default=0)
+        if self._wraplength > 0:
+            max_width = min(max_width, self._wraplength)
+        width = self._fixed_width or max(1, max_width + 2)
+        height = self._fixed_height or max(1, len(lines) * linespace + 2)
+        return width, height
+
+    def _resize_and_draw(self) -> None:
+        try:
+            self.itemconfigure(
+                self._item,
+                text=self._text,
+                fill=self._fg,
+                font=self._font,
+                anchor=self._anchor,
+                justify=self._justify,
+                width=self._wraplength or 0,
+            )
+            bbox = self.bbox(self._item)
+            if bbox:
+                bw = max(1, int(bbox[2] - bbox[0]))
+                bh = max(1, int(bbox[3] - bbox[1]))
+            else:
+                bw, bh = 1, 16
+            width = self._fixed_width or max(1, bw + 4)
+            height = self._fixed_height or max(1, bh + 4)
+            self._width = width
+            self._height = height
+            tk.Canvas.configure(self, width=width, height=height)
+            anchor = self._anchor
+            if anchor in ("w", "nw", "sw"):
+                x = 2
+            elif anchor in ("e", "ne", "se"):
+                x = width - 2
+            else:
+                x = width / 2.0
+            if anchor in ("n", "nw", "ne"):
+                y = 2
+            elif anchor in ("s", "sw", "se"):
+                y = height - 2
+            else:
+                y = height / 2.0
+            self.coords(self._item, x, y)
+        except Exception:
+            pass
+
+    def _on_variable(self, *_args) -> None:
+        try:
+            self._text = str(self._var.get())
+        except Exception:
+            pass
+        self._resize_and_draw()
+
+    def configure(self, cnf=None, **kwargs):
+        if isinstance(cnf, dict):
+            merged = dict(cnf)
+            merged.update(kwargs)
+            kwargs = merged
+            cnf = None
+        dirty = False
+        if "text" in kwargs:
+            self._text = str(kwargs.pop("text") or "")
+            dirty = True
+        if "text_color" in kwargs:
+            color = kwargs.pop("text_color")
+            if color is not None:
+                self._fg = color
+                dirty = True
+        if "fg_color" in kwargs:
+            bg = _resolve_bg(self.master, kwargs.pop("fg_color"))
+            self._bg = bg
+            kwargs["bg"] = bg
+        if "font" in kwargs:
+            self._font = kwargs.pop("font")
+            dirty = True
+        if "anchor" in kwargs:
+            self._anchor = kwargs.pop("anchor")
+            dirty = True
+        if "justify" in kwargs:
+            self._justify = kwargs.pop("justify")
+            dirty = True
+        if "wraplength" in kwargs:
+            self._wraplength = int(kwargs.pop("wraplength") or 0)
+            dirty = True
+        if "width" in kwargs:
+            self._fixed_width = int(kwargs.pop("width") or 0)
+            dirty = True
+        if "height" in kwargs:
+            self._fixed_height = int(kwargs.pop("height") or 0)
+            dirty = True
+        if "textvariable" in kwargs:
+            self._var = kwargs.pop("textvariable")
+            dirty = True
+        kwargs.pop("corner_radius", None)
+        if kwargs:
+            super().configure(cnf, **kwargs)
+        if dirty:
+            if self._var is not None:
+                try:
+                    self._text = str(self._var.get())
+                except Exception:
+                    pass
+            self._resize_and_draw()
+        return None
+
+    config = configure
+
+    def cget(self, key):
+        if key == "text":
+            return self._text
+        if key == "text_color":
+            return self._fg
+        if key == "fg_color":
+            return self._bg
+        if key == "font":
+            return self._font
+        try:
+            return super().cget(key)
+        except Exception:
+            return ""
+
+
+class FlatFrame(tk.Frame):
+    """Single-widget replacement for CTkFrame (flat fill + 2px outline)."""
+
+    def __init__(
+        self,
+        master=None,
+        *,
+        fg_color=None,
+        border_width: int = 0,
+        border_color=None,
+        corner_radius: int = 0,
+        width: int | None = None,
+        height: int | None = None,
+        **kwargs,
+    ) -> None:
+        bg = _resolve_bg(master, fg_color)
+        if width is not None:
+            kwargs["width"] = width
+        if height is not None:
+            kwargs["height"] = height
+        super().__init__(
+            master,
+            bg=bg,
+            bd=0,
+            highlightthickness=int(border_width or 0),
+            highlightbackground=border_color or bg,
+            highlightcolor=border_color or bg,
+            **kwargs,
+        )
+        self._canvas = self
+
+    def configure(self, cnf=None, **kwargs):
+        if isinstance(cnf, dict):
+            merged = dict(cnf)
+            merged.update(kwargs)
+            kwargs = merged
+            cnf = None
+        if "fg_color" in kwargs:
+            bg = _resolve_bg(self.master, kwargs.pop("fg_color"))
+            kwargs["bg"] = bg
+        if "border_color" in kwargs:
+            color = kwargs.pop("border_color")
+            if color:
+                kwargs["highlightbackground"] = color
+                kwargs["highlightcolor"] = color
+        if "border_width" in kwargs:
+            kwargs["highlightthickness"] = int(kwargs.pop("border_width") or 0)
+        kwargs.pop("corner_radius", None)
+        if kwargs:
+            return super().configure(cnf, **kwargs)
+        return None
+
+    config = configure
+
+    def cget(self, key):
+        if key == "fg_color":
+            return super().cget("bg")
+        if key == "border_color":
+            return super().cget("highlightbackground")
+        if key == "border_width":
+            return super().cget("highlightthickness")
+        return super().cget(key)
+
+
+class FlatEntry(tk.Entry):
+    """Single-widget entry matching CTkEntry's flat 2px border."""
+
+    def __init__(
+        self,
+        master=None,
+        *,
+        textvariable=None,
+        placeholder_text: str = "",
+        placeholder_text_color: str = "#666666",
+        width: int = 140,
+        height: int = 34,
+        fg_color: str = T.WHITE,
+        text_color: str = T.BLACK,
+        border_color: str = T.BLACK,
+        border_width: int = T.BORDER_W,
+        corner_radius: int = 0,
+        font=None,
+        **kwargs,
+    ) -> None:
+        self._placeholder = str(placeholder_text or "")
+        self._placeholder_color = placeholder_text_color
+        self._fg_color = fg_color or T.WHITE
+        self._text_color = text_color or T.BLACK
+        self._border_color = border_color or T.BLACK
+        self._showing_placeholder = False
+        self._syncing = False
+        self._var = textvariable
+        self._internal_var = None
+        self._desired_width = max(1, int(width or 140))
+        self._desired_height = max(20, int(height or 34))
+        kwargs.pop("text_color_disabled", None)
+        kwargs.pop("placeholder_text_color", None)
+        kwargs.pop("corner_radius", None)
+        chars = max(4, int(self._desired_width / 8.5))
+        if self._placeholder:
+            self._internal_var = tk.StringVar(master=master)
+            initial = ""
+            if textvariable is not None:
+                try:
+                    initial = str(textvariable.get())
+                except Exception:
+                    initial = ""
+            if initial:
+                self._internal_var.set(initial)
+                self._showing_placeholder = False
+                fg = self._text_color
+            else:
+                self._internal_var.set(self._placeholder)
+                self._showing_placeholder = True
+                fg = self._placeholder_color
+            super().__init__(
+                master,
+                textvariable=self._internal_var,
+                bg=self._fg_color,
+                fg=fg,
+                insertbackground=self._text_color,
+                highlightthickness=max(0, int(border_width or 0)),
+                highlightbackground=self._border_color,
+                highlightcolor=self._border_color,
+                relief="flat",
+                bd=0,
+                font=font,
+                width=chars,
+                **kwargs,
+            )
+            self.bind("<FocusIn>", self._on_focus_in, add="+")
+            self.bind("<FocusOut>", self._on_focus_out, add="+")
+            self._internal_var.trace_add("write", self._on_internal_change)
+            if textvariable is not None:
+                try:
+                    textvariable.trace_add("write", self._on_external_change)
+                except Exception:
+                    pass
+        else:
+            super().__init__(
+                master,
+                textvariable=textvariable,
+                bg=self._fg_color,
+                fg=self._text_color,
+                insertbackground=self._text_color,
+                highlightthickness=max(0, int(border_width or 0)),
+                highlightbackground=self._border_color,
+                highlightcolor=self._border_color,
+                relief="flat",
+                bd=0,
+                font=font,
+                width=chars,
+                **kwargs,
+            )
+
+    def _set_fg(self, color: str) -> None:
+        try:
+            tk.Entry.configure(self, fg=color)
+        except Exception:
+            pass
+
+    def _on_focus_in(self, _event=None) -> None:
+        if self._showing_placeholder:
+            self._showing_placeholder = False
+            self._syncing = True
+            try:
+                self._internal_var.set("")
+            finally:
+                self._syncing = False
+            self._set_fg(self._text_color)
+
+    def _on_focus_out(self, _event=None) -> None:
+        if not self._showing_placeholder:
+            try:
+                value = self._internal_var.get()
+            except Exception:
+                value = ""
+            if not value and self._placeholder:
+                self._showing_placeholder = True
+                self._syncing = True
+                try:
+                    self._internal_var.set(self._placeholder)
+                finally:
+                    self._syncing = False
+                self._set_fg(self._placeholder_color)
+
+    def _on_internal_change(self, *_args) -> None:
+        if self._syncing or self._showing_placeholder:
+            return
+        if self._var is not None:
+            try:
+                value = self._internal_var.get()
+                if self._var.get() != value:
+                    self._var.set(value)
+            except Exception:
+                pass
+
+    def _on_external_change(self, *_args) -> None:
+        if self._syncing or self._internal_var is None:
+            return
+        try:
+            value = str(self._var.get()) if self._var is not None else ""
+        except Exception:
+            value = ""
+        self._syncing = True
+        try:
+            if value:
+                self._showing_placeholder = False
+                if self._internal_var.get() != value:
+                    self._internal_var.set(value)
+                self._set_fg(self._text_color)
+            elif self._placeholder:
+                self._showing_placeholder = True
+                self._internal_var.set(self._placeholder)
+                self._set_fg(self._placeholder_color)
+            else:
+                self._showing_placeholder = False
+                self._internal_var.set("")
+        finally:
+            self._syncing = False
+
+    def get(self) -> str:
+        if self._showing_placeholder:
+            return ""
+        if self._internal_var is not None:
+            try:
+                return self._internal_var.get()
+            except Exception:
+                return ""
+        return super().get()
+
+    def _pad_y(self) -> int:
+        try:
+            line = int(self.tk.call("font", "metrics", self.cget("font"), "-linespace"))
+        except Exception:
+            line = 20
+        return max(0, (self._desired_height - line - 6) // 2)
+
+    def grid(self, cnf=None, **kwargs):
+        if "ipady" not in kwargs and (not isinstance(cnf, dict) or "ipady" not in cnf):
+            kwargs["ipady"] = self._pad_y()
+        if isinstance(cnf, dict):
+            return super().grid(cnf, **kwargs)
+        if cnf is not None:
+            return super().grid(cnf)
+        return super().grid(**kwargs)
+
+    def pack(self, cnf=None, **kwargs):
+        if "ipady" not in kwargs and (not isinstance(cnf, dict) or "ipady" not in cnf):
+            kwargs["ipady"] = self._pad_y()
+        if isinstance(cnf, dict):
+            return super().pack(cnf, **kwargs)
+        if cnf is not None:
+            return super().pack(cnf)
+        return super().pack(**kwargs)
+
+    def configure(self, cnf=None, **kwargs):
+        if isinstance(cnf, dict):
+            merged = dict(cnf)
+            merged.update(kwargs)
+            kwargs = merged
+            cnf = None
+        if "fg_color" in kwargs:
+            bg = kwargs.pop("fg_color")
+            if bg:
+                self._fg_color = bg
+                kwargs["bg"] = bg
+        if "border_color" in kwargs:
+            color = kwargs.pop("border_color")
+            if color:
+                self._border_color = color
+                kwargs["highlightbackground"] = color
+                kwargs["highlightcolor"] = color
+        if "border_width" in kwargs:
+            kwargs["highlightthickness"] = int(kwargs.pop("border_width") or 0)
+        if "text_color" in kwargs:
+            color = kwargs.pop("text_color")
+            if color:
+                self._text_color = color
+                if not self._showing_placeholder:
+                    kwargs["fg"] = color
+        if "placeholder_text" in kwargs:
+            self._placeholder = str(kwargs.pop("placeholder_text") or "")
+        if "width" in kwargs:
+            self._desired_width = max(1, int(kwargs.pop("width") or 1))
+            kwargs["width"] = max(4, int(self._desired_width / 8.5))
+        if "height" in kwargs:
+            self._desired_height = max(20, int(kwargs.pop("height") or 34))
+        kwargs.pop("corner_radius", None)
+        kwargs.pop("placeholder_text_color", None)
+        if kwargs:
+            return super().configure(cnf, **kwargs)
+        return None
+
+    config = configure
+
+
+class FlatCheckBox(tk.Canvas):
+    """Single-canvas checkbox with CTkCheckBox-compatible options."""
+
+    def __init__(
+        self,
+        master=None,
+        *,
+        text: str = "",
+        variable=None,
+        command=None,
+        onvalue=True,
+        offvalue=False,
+        state: str = "normal",
+        font=None,
+        text_color: str = T.BLACK,
+        text_color_disabled: str = "#888888",
+        fg_color: str = T.BLACK,
+        hover_color: str = T.PINK,
+        border_color: str = T.BLACK,
+        border_width: int = T.BORDER_W,
+        checkmark_color: str = T.WHITE,
+        checkbox_width: int = 18,
+        checkbox_height: int = 18,
+        corner_radius: int = 0,
+        **kwargs,
+    ) -> None:
+        self._text = str(text or "")
+        self._var = variable
+        self._command = command
+        self._onvalue = onvalue
+        self._offvalue = offvalue
+        self._state = state if state in {"normal", "disabled"} else "normal"
+        self._font = font
+        self._text_color = text_color
+        self._text_color_disabled = text_color_disabled
+        self._fg_color = fg_color or T.BLACK
+        self._hover_color = hover_color or T.PINK
+        self._border_color = border_color or T.BLACK
+        self._border_width = int(border_width or 0)
+        self._checkmark_color = checkmark_color or T.WHITE
+        self._box = max(12, int(checkbox_width or 18))
+        self._font_obj = None
+        kwargs.pop("corner_radius", None)
+        width, height = self._measure()
+        super().__init__(
+            master,
+            width=width,
+            height=height,
+            bg=_resolve_bg(master, None),
+            bd=0,
+            highlightthickness=0,
+            cursor="hand2",
+        )
+        self._box_item = self.create_rectangle(1, 1, 1 + self._box, 1 + self._box)
+        self._mark_item = self.create_text(0, 0, text="", fill=self._checkmark_color)
+        self._text_item = self.create_text(0, 0, text=self._text, anchor="w")
+        self.bind("<Configure>", lambda _e: self._draw())
+        self.bind("<Button-1>", self._toggle)
+        self.bind("<Enter>", lambda _e: self._draw(hover=True))
+        self.bind("<Leave>", lambda _e: self._draw())
+        if self._var is not None:
+            try:
+                self._var.trace_add("write", lambda *_: self._draw())
+            except Exception:
+                pass
+        self._draw()
+
+    def _font_metrics(self):
+        font = self._font
+        if font is not None and hasattr(font, "measure") and hasattr(font, "metrics"):
+            return font.measure, font.metrics
+        try:
+            from tkinter import font as tkfont
+
+            f = tkfont.Font(font=font) if font is not None else tkfont.nametofont("TkDefaultFont")
+            return f.measure, f.metrics
+        except Exception:
+            return (lambda s: len(s) * 8), (lambda k: 16)
+
+    def _measure(self):
+        measure, metrics = self._font_metrics()
+        try:
+            line = int(metrics("linespace"))
+        except Exception:
+            line = 16
+        width = 4 + self._box + 8 + int(measure(self._text)) + 4
+        height = max(self._box + 4, line + 4)
+        return max(20, width), max(20, height)
+
+    def _checked(self) -> bool:
+        if self._var is None:
+            return False
+        try:
+            return bool(self._var.get() == self._onvalue)
+        except Exception:
+            try:
+                return bool(self._var.get())
+            except Exception:
+                return False
+
+    def _draw(self, hover: bool = False) -> None:
+        try:
+            w = max(1, int(self.winfo_width()))
+            h = max(1, int(self.winfo_height()))
+            if w <= 1 or h <= 1:
+                w, h = self._measure()
+            checked = self._checked()
+            disabled = self._state == "disabled"
+            box_x = 1
+            box_y = max(1, (h - self._box) / 2.0)
+            box_fill = self._fg_color if checked else T.WHITE
+            if disabled:
+                box_fill = "#999999" if checked else T.WHITE
+            outline = (
+                self._hover_color if hover and not disabled
+                else ("#999999" if disabled else self._border_color)
+            )
+            bw = self._border_width
+            self.coords(self._box_item, box_x, box_y, box_x + self._box, box_y + self._box)
+            self.itemconfigure(
+                self._box_item, fill=box_fill, outline=outline, width=max(1, bw)
+            )
+            if checked:
+                self.itemconfigure(
+                    self._mark_item,
+                    text="✓",
+                    fill=self._checkmark_color,
+                    font=self._font,
+                )
+                self.coords(
+                    self._mark_item,
+                    box_x + self._box / 2.0,
+                    box_y + self._box / 2.0,
+                )
+            else:
+                self.itemconfigure(self._mark_item, text="")
+            fg = self._text_color_disabled if disabled else self._text_color
+            self.itemconfigure(
+                self._text_item, text=self._text, fill=fg, font=self._font
+            )
+            self.coords(
+                self._text_item,
+                box_x + self._box + 8,
+                h / 2.0,
+            )
+        except Exception:
+            pass
+
+    def _toggle(self, _event=None) -> None:
+        if self._state == "disabled":
+            return
+        if self._var is not None:
+            try:
+                if self._checked():
+                    self._var.set(self._offvalue)
+                else:
+                    self._var.set(self._onvalue)
+            except Exception:
+                return
+        if self._command is not None:
+            self._command()
+
+    def configure(self, cnf=None, **kwargs):
+        if isinstance(cnf, dict):
+            merged = dict(cnf)
+            merged.update(kwargs)
+            kwargs = merged
+            cnf = None
+        resize = False
+        if "text" in kwargs:
+            self._text = str(kwargs.pop("text") or "")
+            resize = True
+        if "state" in kwargs:
+            state = kwargs.pop("state")
+            self._state = state if state in {"normal", "disabled"} else "normal"
+        if "text_color" in kwargs:
+            self._text_color = kwargs.pop("text_color") or self._text_color
+        if "fg_color" in kwargs:
+            self._fg_color = kwargs.pop("fg_color") or self._fg_color
+        if "border_color" in kwargs:
+            self._border_color = kwargs.pop("border_color") or self._border_color
+        if "border_width" in kwargs:
+            self._border_width = int(kwargs.pop("border_width") or 0)
+        if "font" in kwargs:
+            self._font = kwargs.pop("font") or self._font
+            resize = True
+        if "variable" in kwargs:
+            self._var = kwargs.pop("variable")
+        if "command" in kwargs:
+            self._command = kwargs.pop("command")
+        for key in (
+            "onvalue", "offvalue", "text_color_disabled", "hover_color",
+            "checkmark_color", "checkbox_width", "checkbox_height",
+            "corner_radius",
+        ):
+            kwargs.pop(key, None)
+        if kwargs:
+            try:
+                super().configure(cnf, **kwargs)
+            except Exception:
+                pass
+        if resize:
+            w, h = self._measure()
+            tk.Canvas.configure(self, width=w, height=h)
+        self._draw()
+        return None
+
+    config = configure
+
+    def cget(self, key):
+        if key == "text":
+            return self._text
+        if key == "state":
+            return self._state
+        if key == "variable":
+            return self._var
+        try:
+            return super().cget(key)
+        except Exception:
+            return ""
+
+
+class FlatOptionMenu(tk.Canvas):
+    """Single-canvas flat dropdown replacing CTkOptionMenu."""
+
+    def __init__(
+        self,
+        master=None,
+        *,
+        values=None,
+        command=None,
+        width: int = 240,
+        height: int = 34,
+        font=None,
+        fg_color: str = T.WHITE,
+        text_color: str = T.BLACK,
+        button_color: str = T.WHITE,
+        dropdown_fg_color: str = T.WHITE,
+        dropdown_text_color: str = T.BLACK,
+        dropdown_hover_color: str = T.YELLOW,
+        **kwargs,
+    ) -> None:
+        self._values = list(values or [""])
+        self._command = command
+        self._font = font
+        self._fg = fg_color or T.WHITE
+        self._text_color = text_color or T.BLACK
+        self._dropdown_fg = dropdown_fg_color or T.WHITE
+        self._dropdown_text = dropdown_text_color or T.BLACK
+        self._dropdown_hover = dropdown_hover_color or T.YELLOW
+        self._value = self._values[0] if self._values else ""
+        for key in (
+            "button_color", "button_hover_color", "corner_radius",
+            "dropdown_fg_color", "dropdown_hover_color", "dropdown_text_color",
+        ):
+            kwargs.pop(key, None)
+        super().__init__(
+            master,
+            width=max(1, int(width or 240)),
+            height=max(1, int(height or 34)),
+            bg=self._fg,
+            bd=0,
+            highlightthickness=0,
+            cursor="hand2",
+        )
+        self._bg_item = self.create_rectangle(0, 0, 1, 1)
+        self._text_item = self.create_text(0, 0, anchor="w", text=self._value)
+        self._arrow_item = self.create_text(0, 0, anchor="e", text="▾")
+        self._menu = tk.Menu(self, tearoff=0)
+        self.bind("<Configure>", lambda _e: self._draw())
+        self.bind("<Button-1>", self._open_menu)
+        self._draw()
+
+    def _draw(self) -> None:
+        try:
+            w = max(1, int(self.winfo_width()))
+            h = max(1, int(self.winfo_height()))
+            if w <= 1 or h <= 1:
+                w = int(tk.Canvas.cget(self, "width"))
+                h = int(tk.Canvas.cget(self, "height"))
+            self.coords(self._bg_item, 1, 1, w - 1, h - 1)
+            self.itemconfigure(
+                self._bg_item, fill=self._fg, outline=T.BLACK, width=T.BORDER_W
+            )
+            self.itemconfigure(
+                self._text_item,
+                text=self._value,
+                fill=self._text_color,
+                font=self._font,
+            )
+            self.coords(self._text_item, 10, h / 2.0)
+            self.itemconfigure(
+                self._arrow_item, fill=self._text_color, font=self._font
+            )
+            self.coords(self._arrow_item, w - 8, h / 2.0)
+        except Exception:
+            pass
+
+    def _open_menu(self, _event=None) -> None:
+        try:
+            self._menu.delete(0, "end")
+            for value in self._values:
+                self._menu.add_command(
+                    label=value,
+                    command=lambda v=value: self._choose(v),
+                )
+            x = self.winfo_rootx()
+            y = self.winfo_rooty() + self.winfo_height()
+            self._menu.tk_popup(x, y)
+        except Exception:
+            pass
+
+    def _choose(self, value: str) -> None:
+        self._value = value
+        self._draw()
+        if self._command is not None:
+            self._command(value)
+
+    def set(self, value: str) -> None:
+        self._value = str(value)
+        self._draw()
+
+    def get(self) -> str:
+        return self._value
+
+    def configure(self, cnf=None, **kwargs):
+        if isinstance(cnf, dict):
+            merged = dict(cnf)
+            merged.update(kwargs)
+            kwargs = merged
+            cnf = None
+        if "values" in kwargs:
+            values = list(kwargs.pop("values") or [""])
+            self._values = values
+            if self._value not in values and values:
+                self._value = values[0]
+        if "command" in kwargs:
+            self._command = kwargs.pop("command")
+        if kwargs:
+            try:
+                super().configure(cnf, **kwargs)
+            except Exception:
+                pass
+        self._draw()
+        return None
+
+    config = configure
+
+    def cget(self, key):
+        if key == "values":
+            return self._values
+        try:
+            return super().cget(key)
+        except Exception:
+            return ""
+
+
+class FlatScrollFrame(tk.Frame):
+    """Lightweight vertical scroll area: one Canvas + classic Scrollbar.
+
+    Replaces CTkScrollableFrame (canvas + inner frames + custom scrollbar)
+    which is a major source of redraw cost in the launcher pages.
+    Content should be placed in ``.inner``.
+    """
+
+    def __init__(
+        self,
+        master,
+        *,
+        fg_color: str = T.WHITE,
+        width: int | None = None,
+        height: int | None = None,
+        border_width: int = 0,
+        border_color: str | None = None,
+        **kwargs,
+    ) -> None:
+        if border_width > 0 and border_color:
+            kwargs.setdefault("highlightthickness", border_width)
+            kwargs.setdefault("highlightbackground", border_color)
+            kwargs.setdefault("highlightcolor", border_color)
+        super().__init__(
+            master, bg=fg_color, bd=0,
+            highlightthickness=kwargs.pop("highlightthickness", 0),
+            highlightbackground=kwargs.pop("highlightbackground", fg_color),
+            highlightcolor=kwargs.pop("highlightcolor", fg_color),
+            **kwargs,
+        )
+        self._fg = fg_color
+        self.canvas = tk.Canvas(
+            self, bg=fg_color, bd=0, highlightthickness=0,
+            yscrollincrement=24,
+        )
+        if width is not None:
+            self.canvas.configure(width=width)
+        if height is not None:
+            self.canvas.configure(height=height)
+        self.scrollbar = tk.Scrollbar(
+            self,
+            orient="vertical",
+            command=self.canvas.yview,
+            width=12,
+            bd=0,
+            relief="flat",
+            highlightthickness=0,
+            elementborderwidth=0,
+            bg="#b8b8b8",
+            activebackground="#808080",
+            troughcolor=fg_color,
+        )
+        self.canvas.configure(yscrollcommand=self._on_yscroll)
+        self.canvas.grid(row=0, column=0, sticky="nsew")
+        self.scrollbar.grid(row=0, column=1, sticky="ns")
+        self.grid_rowconfigure(0, weight=1)
+        self.grid_columnconfigure(0, weight=1)
+        self.inner = tk.Frame(
+            self.canvas, bg=fg_color, bd=0, highlightthickness=0
+        )
+        self._window = self.canvas.create_window(
+            (0, 0), window=self.inner, anchor="nw"
+        )
+        self.inner.bind("<Configure>", self._on_inner_configure)
+        self.canvas.bind("<Configure>", self._on_canvas_configure)
+        try:
+            self.bind_all("<MouseWheel>", self._on_mousewheel, add="+")
+        except Exception:
+            pass
+
+    def _on_yscroll(self, first: str, last: str) -> None:
+        try:
+            self.scrollbar.set(first, last)
+        except Exception:
+            pass
+
+    def _on_inner_configure(self, _event=None) -> None:
+        try:
+            self.canvas.configure(scrollregion=self.canvas.bbox("all"))
+        except Exception:
+            pass
+
+    def _on_canvas_configure(self, event) -> None:
+        try:
+            self.canvas.itemconfigure(self._window, width=event.width)
+        except Exception:
+            pass
+
+    def _on_mousewheel(self, event):
+        try:
+            widget = self.winfo_containing(event.x_root, event.y_root)
+            if widget is None:
+                return None
+            path = str(widget)
+            inner_path = str(self.inner)
+            canvas_path = str(self.canvas)
+            if (
+                path == inner_path
+                or path.startswith(inner_path + ".")
+                or path == canvas_path
+            ):
+                steps = int(-event.delta / 120) * 3
+                if steps:
+                    self.canvas.yview_scroll(steps, "units")
+                    return "break"
+        except Exception:
+            pass
+        return None
+
+
+class StatusCard(FlatFrame):
     """Environment status card: white block, 2px black border."""
 
     def __init__(
@@ -432,7 +1608,7 @@ class StatusCard(ctk.CTkFrame):
         self.grid_columnconfigure(1, weight=1)
         self._fix_command = fix_command
 
-        self.dot = ctk.CTkLabel(
+        self.dot = FlatLabel(
             self,
             text="■",
             width=14,
@@ -441,7 +1617,7 @@ class StatusCard(ctk.CTkFrame):
         )
         self.dot.grid(row=0, column=0, rowspan=2, padx=(16, 8), pady=12, sticky="n")
 
-        self.title_label = ctk.CTkLabel(
+        self.title_label = FlatLabel(
             self,
             text=title,
             anchor="w",
@@ -450,7 +1626,7 @@ class StatusCard(ctk.CTkFrame):
         )
         self.title_label.grid(row=0, column=1, sticky="ew", pady=(12, 0))
 
-        self.detail_label = ctk.CTkLabel(
+        self.detail_label = FlatLabel(
             self,
             text="—",
             anchor="w",

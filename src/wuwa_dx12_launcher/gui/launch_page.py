@@ -20,6 +20,10 @@ from ..core.reshade_replace import replace_reshade_proxy, validate_reshade_dll
 from . import theme as T
 from .widgets import (
     FlatButton,
+    FlatCheckBox,
+    FlatFrame,
+    FlatLabel,
+    FlatScrollFrame,
     FlatSegmented,
     InlineBanner,
     StatusCard,
@@ -121,28 +125,28 @@ class LaunchPage(ctk.CTkFrame):
 
     # ------------------------------------------------------------------ ui
     def _section_header(self, parent, row: int, title: str, hint: str = "") -> int:
-        head = ctk.CTkFrame(parent, fg_color="transparent")
+        head = FlatFrame(parent, fg_color="transparent")
         head.grid(row=row, column=0, sticky="ew", pady=(20, 8))
         head.grid_columnconfigure(0, weight=1)
-        ctk.CTkLabel(
+        FlatLabel(
             head, text=title, anchor="w",
             font=T.Fonts.section, text_color=T.TEXT,
         ).grid(row=0, column=0, sticky="w")
         if hint:
-            hint_label = ctk.CTkLabel(
+            hint_label = FlatLabel(
                 head, text=hint, anchor="e",
                 font=T.Fonts.small, text_color=T.TEXT,
             )
             hint_label.grid(row=0, column=1, sticky="e")
             self._hint_labels[title] = hint_label
-        ctk.CTkFrame(parent, height=2, fg_color=T.BLACK).grid(
+        FlatFrame(parent, height=2, fg_color=T.BLACK).grid(
             row=row + 1, column=0, sticky="ew", pady=(0, 12)
         )
         return row + 2
 
     def _chip(self, parent, text: str, bg: str, fg: str) -> ctk.CTkFrame:
-        frame = ctk.CTkFrame(parent, fg_color=bg, corner_radius=0)
-        label = ctk.CTkLabel(
+        frame = FlatFrame(parent, fg_color=bg, corner_radius=0)
+        label = FlatLabel(
             frame, text=text, font=T.Fonts.label, text_color=fg,
             fg_color=bg, corner_radius=0, height=24,
         )
@@ -159,48 +163,49 @@ class LaunchPage(ctk.CTkFrame):
         chip.label.configure(text=text, fg_color=bg, text_color=fg)
 
     def _build(self) -> None:
-        self.body = ctk.CTkScrollableFrame(self, fg_color=T.WHITE)
-        self.body.grid(row=0, column=0, sticky="nsew")
+        self._body_scroll = FlatScrollFrame(self, fg_color=T.WHITE)
+        self._body_scroll.grid(row=0, column=0, sticky="nsew")
+        self.body = self._body_scroll.inner
         self.body.grid_columnconfigure(0, weight=1)
         body = self.body
         self._hint_labels: dict[str, ctk.CTkLabel] = {}
 
         # ---- hero: white block + black current-mode panel
-        hero = ctk.CTkFrame(
+        hero = FlatFrame(
             body, fg_color=T.WHITE, border_width=T.BORDER_W,
             border_color=T.BLACK, corner_radius=0,
         )
         hero.grid(row=0, column=0, sticky="ew")
         hero.grid_columnconfigure(0, weight=1)
 
-        left = ctk.CTkFrame(hero, fg_color=T.WHITE)
+        left = FlatFrame(hero, fg_color=T.WHITE)
         left.grid(row=0, column=0, sticky="nsew", padx=20, pady=14)
         left.grid_columnconfigure(0, weight=1)
 
-        eyebrow = ctk.CTkFrame(left, fg_color="transparent")
+        eyebrow = FlatFrame(left, fg_color="transparent")
         eyebrow.grid(row=0, column=0, sticky="w", pady=(0, 12))
-        ctk.CTkLabel(
+        FlatLabel(
             eyebrow, text="■", width=14, font=T.Fonts.small, text_color=T.BLACK
         ).grid(row=0, column=0, padx=(0, 8))
-        ctk.CTkLabel(
+        FlatLabel(
             eyebrow, text="WUTHERING WAVES · MOD LAUNCHER",
             anchor="w", font=T.Fonts.label, text_color=T.BLACK,
         ).grid(row=0, column=1)
 
-        title_row = ctk.CTkFrame(left, fg_color="transparent")
+        title_row = FlatFrame(left, fg_color="transparent")
         title_row.grid(row=1, column=0, sticky="w")
-        ctk.CTkLabel(
+        FlatLabel(
             title_row, text="鸣潮 ", anchor="w",
             font=T.Fonts.display, text_color=T.BLACK,
         ).grid(row=0, column=0)
-        highlight = ctk.CTkFrame(title_row, fg_color=T.YELLOW, corner_radius=0)
+        highlight = FlatFrame(title_row, fg_color=T.YELLOW, corner_radius=0)
         highlight.grid(row=0, column=1)
-        ctk.CTkLabel(
+        FlatLabel(
             highlight, text="启动台", font=T.Fonts.display,
             text_color=T.BLACK, fg_color=T.YELLOW, corner_radius=0,
         ).pack(padx=6)
 
-        self.hero_sub = ctk.CTkLabel(
+        self.hero_sub = FlatLabel(
             left,
             text="三种启动链路共存，自动准备环境、切换文件、校验模块与日志。选好方式，点一下就行。",
             anchor="w", justify="left", wraplength=420,
@@ -208,7 +213,7 @@ class LaunchPage(ctk.CTkFrame):
         )
         self.hero_sub.grid(row=2, column=0, sticky="ew", pady=(12, 0))
 
-        meta = ctk.CTkFrame(left, fg_color="transparent")
+        meta = FlatFrame(left, fg_color="transparent")
         meta.grid(row=3, column=0, sticky="w", pady=(18, 0))
         self.hero_status_chip = self._chip(meta, "环境检测中", T.BLACK, T.WHITE)
         self.hero_status_chip.grid(row=0, column=0, padx=(0, 8), sticky="w")
@@ -217,38 +222,38 @@ class LaunchPage(ctk.CTkFrame):
         self.hero_game_chip = self._chip(meta, "游戏 检测中", T.BLACK, T.WHITE)
         self.hero_game_chip.grid(row=1, column=0, columnspan=2, pady=(8, 0), sticky="w")
 
-        side = ctk.CTkFrame(hero, fg_color=T.BLACK, corner_radius=0, width=240)
+        side = FlatFrame(hero, fg_color=T.BLACK, corner_radius=0, width=240)
         side.grid(row=0, column=1, sticky="nsew")
         side.grid_columnconfigure(0, weight=1)
         side.grid_rowconfigure(1, weight=1)
-        side_top = ctk.CTkFrame(side, fg_color="transparent")
+        side_top = FlatFrame(side, fg_color="transparent")
         side_top.grid(row=0, column=0, sticky="new", padx=20, pady=(14, 8))
         side_top.grid_columnconfigure(0, weight=1)
-        ctk.CTkLabel(
+        FlatLabel(
             side_top, text="当前启动方式", anchor="w",
             font=T.Fonts.label, text_color=T.WHITE,
         ).grid(row=0, column=0, sticky="w")
-        mode_line = ctk.CTkFrame(side_top, fg_color="transparent")
+        mode_line = FlatFrame(side_top, fg_color="transparent")
         mode_line.grid(row=1, column=0, sticky="w", pady=(10, 0))
-        self.hero_mode_icon = ctk.CTkLabel(
+        self.hero_mode_icon = FlatLabel(
             mode_line, text="▤", width=34, height=34,
             font=ctk.CTkFont(size=16, weight="bold"),
             fg_color=T.WHITE, text_color=T.BLACK, corner_radius=0,
         )
         self.hero_mode_icon.grid(row=0, column=0, padx=(0, 10))
-        self.hero_mode_name = ctk.CTkLabel(
+        self.hero_mode_name = FlatLabel(
             mode_line, text="DX11 XXMI", anchor="w",
             width=150, height=32,
             font=T.Fonts.section, text_color=T.WHITE,
         )
         self.hero_mode_name.grid(row=0, column=1, sticky="w")
-        self.hero_mode_desc = ctk.CTkLabel(
+        self.hero_mode_desc = FlatLabel(
             side_top, text="", anchor="nw", justify="left", wraplength=190,
             width=200, height=48,
             font=T.Fonts.small, text_color=T.WHITE,
         )
         self.hero_mode_desc.grid(row=2, column=0, sticky="ew", pady=(8, 0))
-        self.hero_tags = ctk.CTkFrame(
+        self.hero_tags = FlatFrame(
             side, fg_color="transparent", width=200, height=26
         )
         self.hero_tags.grid(row=1, column=0, sticky="sw", padx=20, pady=(8, 18))
@@ -258,7 +263,7 @@ class LaunchPage(ctk.CTkFrame):
 
         # ---- 启动方式
         row = self._section_header(body, 1, "启动方式", "点击卡片切换 · 3 种模式")
-        mode_grid = ctk.CTkFrame(body, fg_color="transparent")
+        mode_grid = FlatFrame(body, fg_color="transparent")
         mode_grid.grid(row=row, column=0, sticky="ew")
         options = [
             item for item in MODE_OPTIONS
@@ -273,13 +278,13 @@ class LaunchPage(ctk.CTkFrame):
         self.tier_var = ctk.StringVar(
             value=(self.app.config.resource_tier or "hd").upper()
         )
-        opts = ctk.CTkFrame(
+        opts = FlatFrame(
             body, fg_color=T.WHITE, border_width=T.BORDER_W,
             border_color=T.BLACK, corner_radius=0,
         )
         opts.grid(row=row, column=0, sticky="ew", pady=(16, 0))
         opts.grid_columnconfigure(3, weight=1)
-        ctk.CTkLabel(
+        FlatLabel(
             opts, text="画质", anchor="w",
             font=T.Fonts.label, text_color=T.TEXT,
         ).grid(row=0, column=0, padx=(24, 12), pady=12)
@@ -290,7 +295,7 @@ class LaunchPage(ctk.CTkFrame):
             command=self._on_tier,
         )
         self.tier_segment.grid(row=0, column=1, pady=12, sticky="w")
-        self.tier_hint = ctk.CTkLabel(
+        self.tier_hint = FlatLabel(
             opts, text="", anchor="w",
             font=T.Fonts.small, text_color=T.TEXT,
         )
@@ -299,7 +304,7 @@ class LaunchPage(ctk.CTkFrame):
         self.follow_tier_var = ctk.BooleanVar(
             value=bool(getattr(self.app.config, "overtone_follow_game_tier", False))
         )
-        self.follow_tier_check = ctk.CTkCheckBox(
+        self.follow_tier_check = FlatCheckBox(
             opts,
             text="实验：不传 -krqlv，跟随游戏档位（已知会让封装卡在启动前，别开）",
             variable=self.follow_tier_var,
@@ -321,7 +326,7 @@ class LaunchPage(ctk.CTkFrame):
         self.auto_fallback_var = ctk.BooleanVar(
             value=bool(getattr(self.app.config, "overtone_tier_fallback", True))
         )
-        self.auto_fallback_check = ctk.CTkCheckBox(
+        self.auto_fallback_check = FlatCheckBox(
             opts,
             text="启动后 2 分钟内因资源图集缺失崩溃时，自动换档重试",
             variable=self.auto_fallback_var,
@@ -343,7 +348,7 @@ class LaunchPage(ctk.CTkFrame):
         row += 1
 
         # ---- 主启动按钮
-        launch_row = ctk.CTkFrame(body, fg_color="transparent")
+        launch_row = FlatFrame(body, fg_color="transparent")
         launch_row.grid(row=row, column=0, sticky="ew", pady=(16, 0))
         launch_row.grid_columnconfigure(0, weight=1)
         self.primary = FlatButton(
@@ -358,7 +363,7 @@ class LaunchPage(ctk.CTkFrame):
         self.primary.grid(row=0, column=0, sticky="ew")
         row += 1
 
-        self.status = ctk.CTkLabel(
+        self.status = FlatLabel(
             body, text="", anchor="w", justify="left",
             font=T.Fonts.small, text_color=T.TEXT,
         )
@@ -385,7 +390,7 @@ class LaunchPage(ctk.CTkFrame):
         self.download.grid_remove()
         row += 1
 
-        quick = ctk.CTkFrame(body, fg_color="transparent")
+        quick = FlatFrame(body, fg_color="transparent")
         quick.grid(row=row, column=0, sticky="ew", pady=(16, 0))
         for index in range(4):
             quick.grid_columnconfigure(index, weight=1)
@@ -408,7 +413,7 @@ class LaunchPage(ctk.CTkFrame):
 
         # ---- 运行环境
         row = self._section_header(body, row, "运行环境", "2 / 4 项就绪")
-        env_details = ctk.CTkFrame(body, fg_color="transparent")
+        env_details = FlatFrame(body, fg_color="transparent")
         env_details.grid(row=row, column=0, sticky="ew")
         env_details.grid_columnconfigure(0, weight=1)
         env_details.grid_columnconfigure(1, weight=1)
@@ -430,7 +435,7 @@ class LaunchPage(ctk.CTkFrame):
         badge_text = badges.get(key, "")
         badge_hl = key == "dx11"
 
-        frame = ctk.CTkFrame(
+        frame = FlatFrame(
             parent,
             corner_radius=0,
             fg_color=T.WHITE,
@@ -440,43 +445,43 @@ class LaunchPage(ctk.CTkFrame):
         frame.grid(row=0, column=column, sticky="nsew", padx=(0 if column == 0 else 8, 0))
         frame.grid_columnconfigure(0, weight=1)
 
-        top = ctk.CTkFrame(frame, fg_color="transparent")
+        top = FlatFrame(frame, fg_color="transparent")
         top.grid(row=0, column=0, sticky="ew", padx=16, pady=(16, 10))
         top.grid_columnconfigure(0, weight=1)
-        icon_frame = ctk.CTkFrame(
+        icon_frame = FlatFrame(
             top, width=40, height=40, fg_color=T.WHITE,
             border_width=T.BORDER_W, border_color=T.BLACK, corner_radius=0,
         )
         icon_frame.grid(row=0, column=0, sticky="w")
         icon_frame.grid_propagate(False)
-        icon_label = ctk.CTkLabel(
+        icon_label = FlatLabel(
             icon_frame, text=glyphs.get(key, "◆"),
             font=ctk.CTkFont(size=16, weight="bold"),
             fg_color=T.WHITE, text_color=T.BLACK,
         )
         icon_label.place(relx=0.5, rely=0.5, anchor="center")
 
-        check_frame = ctk.CTkFrame(
+        check_frame = FlatFrame(
             top, width=22, height=22, fg_color=T.WHITE,
             border_width=T.BORDER_W, border_color=T.BLACK, corner_radius=0,
         )
         check_frame.grid(row=0, column=1, sticky="ne")
         check_frame.grid_propagate(False)
-        check_mark = ctk.CTkLabel(
+        check_mark = FlatLabel(
             check_frame, text="", font=ctk.CTkFont(size=11, weight="bold"),
             fg_color="transparent", text_color=T.WHITE,
         )
         check_mark.place(relx=0.5, rely=0.5, anchor="center")
 
-        name_row = ctk.CTkFrame(frame, fg_color="transparent")
+        name_row = FlatFrame(frame, fg_color="transparent")
         name_row.grid(row=1, column=0, sticky="ew", padx=16)
         clean_title = title.replace("（推荐）", "").replace(" 版本", "")
-        title_label = ctk.CTkLabel(
+        title_label = FlatLabel(
             name_row, text=clean_title, anchor="w",
             font=T.Fonts.button, text_color=T.BLACK,
         )
         title_label.pack(side="left")
-        badge = ctk.CTkLabel(
+        badge = FlatLabel(
             name_row, text=badge_text, height=22, corner_radius=0,
             font=T.Fonts.small,
             fg_color=T.YELLOW if badge_hl else T.BLACK,
@@ -484,13 +489,13 @@ class LaunchPage(ctk.CTkFrame):
         )
         badge.pack(side="left", padx=(8, 0))
 
-        desc_label = ctk.CTkLabel(
+        desc_label = FlatLabel(
             frame, text=desc, anchor="w", justify="left", wraplength=200,
             font=T.Fonts.small, text_color=T.BLACK, fg_color=T.WHITE,
         )
         desc_label.grid(row=2, column=0, sticky="ew", padx=16, pady=(8, 12))
 
-        tags_frame = ctk.CTkFrame(frame, fg_color="transparent")
+        tags_frame = FlatFrame(frame, fg_color="transparent")
         tags_frame.grid(row=3, column=0, sticky="w", padx=16, pady=(0, 16))
         tag_texts = {
             "dx11": ("3DMigoto", "ReShade", "DLSS5"),
@@ -499,7 +504,7 @@ class LaunchPage(ctk.CTkFrame):
         }.get(key, ())
         tag_labels = []
         for index, tag in enumerate(tag_texts):
-            label = ctk.CTkLabel(
+            label = FlatLabel(
                 tags_frame, text=tag, height=22, corner_radius=0,
                 font=T.Fonts.small, fg_color=T.BLACK, text_color=T.WHITE,
             )
@@ -511,6 +516,7 @@ class LaunchPage(ctk.CTkFrame):
             "top": top,
             "icon_frame": icon_frame,
             "icon": icon_label,
+            "top": top,
             "check_frame": check_frame,
             "check_mark": check_mark,
             "name_row": name_row,
@@ -539,18 +545,29 @@ class LaunchPage(ctk.CTkFrame):
             return
         card["_painted"] = visual
         try:
-            card["frame"].configure(fg_color=T.BLACK if dark else T.WHITE)
-            card["title"].configure(text_color=T.WHITE if dark else T.BLACK)
+            dark_bg = T.BLACK if dark else T.WHITE
+            card["frame"].configure(fg_color=dark_bg)
+            if "top" in card:
+                card["top"].configure(fg_color=dark_bg)
+            card["name_row"].configure(fg_color=dark_bg)
+            card["tags_frame"].configure(fg_color=dark_bg)
+            card["title"].configure(
+                text_color=T.WHITE if dark else T.BLACK,
+                fg_color=dark_bg,
+            )
             card["desc"].configure(
                 text_color=T.WHITE if dark else T.BLACK,
-                fg_color=T.BLACK if dark else T.WHITE,
+                fg_color=dark_bg,
             )
             card["icon_frame"].configure(border_color=T.WHITE if dark else T.BLACK)
+            check_bg = T.PINK if active else (T.BLACK if dark else T.WHITE)
             card["check_frame"].configure(
-                fg_color=T.PINK if active else (T.BLACK if dark else T.WHITE),
+                fg_color=check_bg,
                 border_color=T.PINK if active else (T.WHITE if dark else T.BLACK),
             )
-            card["check_mark"].configure(text="✓" if dark else "", text_color=T.WHITE)
+            card["check_mark"].configure(
+                text="✓" if dark else "", text_color=T.WHITE, fg_color=check_bg
+            )
             if card["badge_hl"]:
                 card["badge"].configure(fg_color=T.YELLOW, text_color=T.BLACK)
             else:
@@ -600,7 +617,7 @@ class LaunchPage(ctk.CTkFrame):
         if boxes is None:
             boxes = []
             for index in range(3):
-                box = ctk.CTkFrame(
+                box = FlatFrame(
                     self.hero_tags, fg_color=T.BLACK, height=24,
                     border_width=T.BORDER_W, border_color=T.WHITE, corner_radius=0,
                 )
@@ -609,7 +626,7 @@ class LaunchPage(ctk.CTkFrame):
                     padx=(0 if index == 0 else 4, 0),
                 )
                 box.grid_propagate(False)
-                label = ctk.CTkLabel(
+                label = FlatLabel(
                     box, text="", height=20, font=T.Fonts.small,
                     fg_color=T.BLACK, text_color=T.WHITE, corner_radius=0,
                 )
@@ -628,11 +645,12 @@ class LaunchPage(ctk.CTkFrame):
         if getattr(self, "_overtone_specific", None) == overtone:
             return
         self._overtone_specific = overtone
+        state = "normal" if overtone else "disabled"
         for widget in (self.follow_tier_check, self.auto_fallback_check):
-            if overtone:
-                widget.grid()
-            else:
-                widget.grid_remove()
+            try:
+                widget.configure(state=state)
+            except Exception:
+                pass
 
     # ------------------------------------------------------------------ modes
     def _start_text(self, key: str) -> str:

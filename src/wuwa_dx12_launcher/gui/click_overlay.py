@@ -289,7 +289,7 @@ class ClickAtomicOverlay:
             try:
                 _gdi32.BitBlt(
                     self._mem_dc, 0, 0, width, height,
-                    screen_dc, pt.x, pt.y, 0x00CC0020 | 0x40000000,
+                    screen_dc, pt.x, pt.y, 0x00CC0020,
                 )
             finally:
                 _user32.ReleaseDC(None, screen_dc)

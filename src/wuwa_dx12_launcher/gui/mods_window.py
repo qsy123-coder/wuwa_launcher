@@ -14,6 +14,9 @@ from ..core.overtone_mods import OvertoneModLibrary
 from . import theme as T
 from .widgets import (
     FlatButton,
+    FlatFrame,
+    FlatLabel,
+    FlatScrollFrame,
     FlatSwitch,
     ask_confirm,
     make_threadsafe_post,
@@ -83,17 +86,17 @@ class ModsPage(ctk.CTkFrame):
 
     # ------------------------------------------------------------------ ui
     def _build(self) -> None:
-        head = ctk.CTkFrame(self, fg_color="transparent")
+        head = FlatFrame(self, fg_color="transparent")
         head.grid(row=0, column=0, sticky="ew", pady=(0, 20))
         head.grid_columnconfigure(0, weight=1)
-        ctk.CTkLabel(
+        FlatLabel(
             head,
             text="Mod 管理",
             anchor="w",
             font=T.Fonts.display,
             text_color=T.BLACK,
         ).grid(row=0, column=0, sticky="w")
-        ctk.CTkLabel(
+        FlatLabel(
             head,
             text=(
                 "Mod 列表、启用/停用、导入全部由内置 Timbre 原生后端处理。"
@@ -107,7 +110,7 @@ class ModsPage(ctk.CTkFrame):
             text_color=T.BLACK,
         ).grid(row=1, column=0, sticky="w", pady=(6, 0))
 
-        info = ctk.CTkFrame(
+        info = FlatFrame(
             self,
             corner_radius=0,
             fg_color=T.WHITE,
@@ -117,19 +120,19 @@ class ModsPage(ctk.CTkFrame):
         info.grid(row=1, column=0, sticky="ew", pady=(0, 10))
         info.grid_columnconfigure(1, weight=1)
         info.grid_columnconfigure(3, weight=1)
-        ctk.CTkLabel(
+        FlatLabel(
             info, text="库目录", anchor="w",
             font=T.Fonts.small, text_color=T.BLACK,
         ).grid(row=0, column=0, padx=(14, 8), pady=(10, 4), sticky="w")
-        self.library_label = ctk.CTkLabel(
+        self.library_label = FlatLabel(
             info, text="-", anchor="w", font=T.Fonts.small, text_color=T.BLACK
         )
         self.library_label.grid(row=0, column=1, padx=(0, 14), pady=(10, 4), sticky="ew")
-        ctk.CTkLabel(
+        FlatLabel(
             info, text="Profile", anchor="w",
             font=T.Fonts.small, text_color=T.BLACK,
         ).grid(row=0, column=2, padx=(8, 8), pady=(10, 4), sticky="w")
-        self.profile_label = ctk.CTkLabel(
+        self.profile_label = FlatLabel(
             info, text="-", anchor="w", font=T.Fonts.small, text_color=T.BLACK
         )
         self.profile_label.grid(row=0, column=3, padx=(0, 14), pady=(10, 4), sticky="ew")
@@ -155,7 +158,7 @@ class ModsPage(ctk.CTkFrame):
         if not self._native_mode:
             self.search_entry.grid_remove()
 
-        self.banner = ctk.CTkLabel(
+        self.banner = FlatLabel(
             self,
             text="正在读取 Mod 列表 ...",
             anchor="w",
@@ -166,21 +169,21 @@ class ModsPage(ctk.CTkFrame):
         )
         self.banner.grid(row=2, column=0, sticky="ew", pady=(4, 8))
 
-        self.list_frame = ctk.CTkScrollableFrame(
+        self._list_scroll = FlatScrollFrame(
             self,
             fg_color=T.WHITE,
-            corner_radius=0,
             border_width=T.BORDER_W,
             border_color=T.BLACK,
         )
-        self.list_frame.grid(row=3, column=0, sticky="nsew", pady=(0, 8))
+        self._list_scroll.grid(row=3, column=0, sticky="nsew", pady=(0, 8))
+        self.list_frame = self._list_scroll.inner
         self.list_frame.grid_columnconfigure(0, weight=1)
-        self.empty_label = ctk.CTkLabel(
+        self.empty_label = FlatLabel(
             self.list_frame, text="", text_color=T.TEXT_MUTED
         )
         self.empty_label.grid(row=0, column=0, pady=24)
 
-        actions = ctk.CTkFrame(self, fg_color="transparent")
+        actions = FlatFrame(self, fg_color="transparent")
         actions.grid(row=4, column=0, sticky="ew", pady=(0, 4))
         for index in range(6):
             actions.grid_columnconfigure(index, weight=1)
@@ -228,7 +231,7 @@ class ModsPage(ctk.CTkFrame):
         )
         self.sync_checkbox.grid(row=5, column=0, sticky="w", pady=(4, 2))
 
-        self.help_label = ctk.CTkLabel(
+        self.help_label = FlatLabel(
             self,
             text=(
                 "可把 zip / exe / 文件夹拖进窗口直接安装 Mod；启用、停用与热更新走 Timbre 原生后端。"
@@ -460,7 +463,7 @@ class ModsPage(ctk.CTkFrame):
 
             mods = [mod for mod in mods if matches(mod)]
         if not mods:
-            ctk.CTkLabel(
+            FlatLabel(
                 self.list_frame,
                 text=(
                     "库里还没有 Mod。把 Mod 放进 Mods 目录后点「重扫 Mod 库」。"
@@ -477,14 +480,14 @@ class ModsPage(ctk.CTkFrame):
         self._tag_atomic()
 
     def _add_native_row(self, index: int, mod: dict[str, object]) -> None:
-        row = ctk.CTkFrame(
+        row = FlatFrame(
             self.list_frame, corner_radius=0, fg_color=T.WHITE,
             border_width=T.BORDER_W, border_color=T.BLACK,
         )
         row.grid(row=index, column=0, sticky="ew", padx=8, pady=5)
         row.grid_columnconfigure(2, weight=1)
 
-        ctk.CTkLabel(
+        FlatLabel(
             row, text="✦", width=44, height=44,
             font=ctk.CTkFont(size=16, weight="bold"),
             fg_color=T.BLACK, text_color=T.WHITE, corner_radius=0,
@@ -500,7 +503,7 @@ class ModsPage(ctk.CTkFrame):
         )
         switch.grid(row=0, column=3, rowspan=2, padx=(12, 14))
 
-        ctk.CTkLabel(
+        FlatLabel(
             row,
             text=str(mod.get("name") or mod.get("folder_name")),
             anchor="w",
@@ -508,7 +511,7 @@ class ModsPage(ctk.CTkFrame):
             text_color=T.TEXT,
         ).grid(row=0, column=1, sticky="ew", pady=(10, 0))
         enabled = bool(mod.get("enabled"))
-        state_label = ctk.CTkLabel(
+        state_label = FlatLabel(
             row,
             text="已启用" if enabled else "已停用",
             height=22,
@@ -526,7 +529,7 @@ class ModsPage(ctk.CTkFrame):
             detail_parts.append(str(mod.get("folder_name")))
         if mod.get("author"):
             detail_parts.append(str(mod.get("author")))
-        ctk.CTkLabel(
+        FlatLabel(
             row,
             text="  ·  ".join(detail_parts),
             anchor="w",
@@ -649,7 +652,7 @@ class ModsPage(ctk.CTkFrame):
             self._library = None
             self.library_label.configure(text="未找到 Overtone Mod 库")
             self.profile_label.configure(text="-")
-            self.empty_label = ctk.CTkLabel(
+            self.empty_label = FlatLabel(
                 self.list_frame,
                 text=(
                     "没有找到 Overtone 的 Mod 库。\n"
@@ -689,7 +692,7 @@ class ModsPage(ctk.CTkFrame):
             )
         )
         if not self._mods:
-            ctk.CTkLabel(
+            FlatLabel(
                 self.list_frame,
                 text="库里还没有 Mod。把 Mod 放进 WWMI\\Mods 后点“刷新”。",
                 text_color=T.TEXT_MUTED,
@@ -707,14 +710,14 @@ class ModsPage(ctk.CTkFrame):
         self._tag_atomic()
 
     def _add_row(self, index: int, mod: dict[str, object]) -> None:
-        row = ctk.CTkFrame(
+        row = FlatFrame(
             self.list_frame, corner_radius=0, fg_color=T.WHITE,
             border_width=T.BORDER_W, border_color=T.BLACK,
         )
         row.grid(row=index, column=0, sticky="ew", padx=8, pady=5)
         row.grid_columnconfigure(2, weight=1)
 
-        ctk.CTkLabel(
+        FlatLabel(
             row, text="✦", width=44, height=44,
             font=ctk.CTkFont(size=16, weight="bold"),
             fg_color=T.BLACK, text_color=T.WHITE, corner_radius=0,
@@ -730,7 +733,7 @@ class ModsPage(ctk.CTkFrame):
         )
         switch.grid(row=0, column=3, rowspan=2, padx=(12, 14))
 
-        ctk.CTkLabel(
+        FlatLabel(
             row,
             text=str(mod.get("name") or mod.get("folder")),
             anchor="w",
@@ -739,7 +742,7 @@ class ModsPage(ctk.CTkFrame):
         ).grid(row=0, column=1, sticky="ew", pady=(10, 0))
 
         state_text, state_color = mod_state(mod)
-        ctk.CTkLabel(
+        FlatLabel(
             row,
             text=state_text,
             anchor="e",
@@ -750,7 +753,7 @@ class ModsPage(ctk.CTkFrame):
         detail = str(mod.get("relative") or "")
         if mod.get("author"):
             detail += f"  ·  {mod['author']}"
-        ctk.CTkLabel(
+        FlatLabel(
             row,
             text=detail,
             anchor="w",
@@ -916,7 +919,7 @@ class ModsPage(ctk.CTkFrame):
         try:
             for child in self.list_frame.winfo_children():
                 child.destroy()
-            ctk.CTkLabel(
+            FlatLabel(
                 self.list_frame,
                 text=f"无法读取 Mod 列表：{exc}",
                 font=T.Fonts.body,

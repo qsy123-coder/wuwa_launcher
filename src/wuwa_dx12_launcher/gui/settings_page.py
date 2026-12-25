@@ -31,6 +31,12 @@ from ..core.xxmi_repair import repair_xxmi
 from . import theme as T
 from .widgets import (
     FlatButton,
+    FlatCheckBox,
+    FlatEntry,
+    FlatFrame,
+    FlatLabel,
+    FlatOptionMenu,
+    FlatScrollFrame,
     FlatSegmented,
     FlatSwitch,
     ask_confirm,
@@ -90,17 +96,17 @@ class SettingsPage(ctk.CTkFrame):
         # silently replacing the user's choice with the bundled tree.
         self._non_ascii_warned = False
 
-        head = ctk.CTkFrame(self, fg_color="transparent")
+        head = FlatFrame(self, fg_color="transparent")
         head.grid(row=0, column=0, sticky="ew", pady=(0, 20))
         head.grid_columnconfigure(0, weight=1)
-        ctk.CTkLabel(
+        FlatLabel(
             head,
             text="设置",
             anchor="w",
             font=T.Fonts.display,
             text_color=T.BLACK,
         ).grid(row=0, column=0, sticky="w")
-        ctk.CTkLabel(
+        FlatLabel(
             head,
             text="路径、滤镜、网络与维护。所有更改保存在本地 config.json，切换模式前会自动备份。",
             anchor="w",
@@ -118,7 +124,7 @@ class SettingsPage(ctk.CTkFrame):
         self.tab_bar.grid(row=1, column=0, sticky="w", pady=(0, 16))
         self.tab_bar.set(self._tab_names[0])
 
-        self.tab_body = ctk.CTkFrame(
+        self.tab_body = FlatFrame(
             self,
             corner_radius=0,
             fg_color=T.WHITE,
@@ -134,14 +140,15 @@ class SettingsPage(ctk.CTkFrame):
             "网络与高级": self._build_network_tab,
             "维护": self._build_maintenance_tab,
         }
-        self.tab_frames: dict[str, ctk.CTkScrollableFrame] = {}
+        self.tab_frames: dict[str, object] = {}
+        self._tab_scrolls: dict[str, FlatScrollFrame] = {}
         self._current_tab = self._tab_names[0]
         self._switch_tab(self._tab_names[0])
 
-        footer = ctk.CTkFrame(self, fg_color="transparent")
+        footer = FlatFrame(self, fg_color="transparent")
         footer.grid(row=3, column=0, sticky="ew", pady=(16, 0))
         footer.grid_columnconfigure(0, weight=1)
-        ctk.CTkLabel(
+        FlatLabel(
             footer,
             textvariable=self.status_var,
             anchor="w",
@@ -169,33 +176,29 @@ class SettingsPage(ctk.CTkFrame):
         self._update_proxy_state()
 
     def warm_tab(self, name: str) -> None:
-        """Build one tab's widgets; it is mapped only when selected."""
+        """Build one tab's widgets and keep it mapped underneath the others."""
         if name in self.tab_frames:
             return
-        frame = ctk.CTkScrollableFrame(self.tab_body, fg_color=T.WHITE)
+        scroll = FlatScrollFrame(self.tab_body, fg_color=T.WHITE)
+        scroll.grid(row=0, column=0, sticky="nsew")
+        self._tab_scrolls[name] = scroll
+        frame = scroll.inner
         self.tab_frames[name] = frame
         builder = self._tab_builders.get(name)
         if builder is not None:
             builder(frame)
+        if name != getattr(self, "_current_tab", name):
+            scroll.lower()
 
     def _switch_tab(self, name: str) -> None:
         self.warm_tab(name)
-        for key, frame in self.tab_frames.items():
+        scroll = self._tab_scrolls.get(name)
+        if scroll is not None:
             try:
-                if key == name:
-                    frame.grid(row=0, column=0, sticky="nsew")
-                else:
-                    frame.grid_remove()
-            except Exception:
-                continue
-        self._current_tab = name
-        frame = self.tab_frames.get(name)
-        if frame is not None:
-            parent = getattr(frame, "_parent_frame", frame)
-            try:
-                parent.tkraise()
+                scroll.tkraise()
             except Exception:
                 pass
+        self._current_tab = name
 
     def _reload_values(self) -> None:
         config = self.app.config
@@ -229,14 +232,14 @@ class SettingsPage(ctk.CTkFrame):
 
     # ------------------------------------------------------------------ helpers
     def _path_row(self, parent, row: int, label: str, variable, browse, detect) -> None:
-        frame = ctk.CTkFrame(parent, fg_color="transparent")
+        frame = FlatFrame(parent, fg_color="transparent")
         frame.grid(row=row, column=0, sticky="ew", padx=12, pady=8)
         frame.grid_columnconfigure(1, weight=1)
-        ctk.CTkLabel(
+        FlatLabel(
             frame, text=label, width=96, anchor="w",
             font=T.Fonts.body, text_color=T.TEXT,
         ).grid(row=0, column=0, padx=(0, 8), sticky="w")
-        ctk.CTkEntry(
+        FlatEntry(
             frame,
             textvariable=variable,
             height=38,
@@ -257,7 +260,7 @@ class SettingsPage(ctk.CTkFrame):
         ).grid(row=0, column=3)
 
     def _help_label(self, parent, text: str, **grid_kwargs):
-        label = ctk.CTkLabel(
+        label = FlatLabel(
             parent,
             text=text,
             justify="left",
@@ -270,7 +273,7 @@ class SettingsPage(ctk.CTkFrame):
         return label
 
     def _card(self, parent, row: int, **grid_kwargs):
-        frame = ctk.CTkFrame(
+        frame = FlatFrame(
             parent,
             corner_radius=0,
             fg_color=T.WHITE,
@@ -292,7 +295,7 @@ class SettingsPage(ctk.CTkFrame):
         kwargs.setdefault("checkmark_color", T.WHITE)
         kwargs.setdefault("checkbox_width", 18)
         kwargs.setdefault("checkbox_height", 18)
-        return ctk.CTkCheckBox(parent, text=text, variable=variable, **kwargs)
+        return FlatCheckBox(parent, text=text, variable=variable, **kwargs)
 
     # ------------------------------------------------------------------ paths
     def _build_paths_tab(self, parent) -> None:
@@ -307,7 +310,7 @@ class SettingsPage(ctk.CTkFrame):
         self._path_row(parent, 2, "WWMI 目录", self.wwmi_var, self._browse_wwmi, self._detect_wwmi)
         self._path_row(parent, 3, "XXMI 启动器", self.xxmi_var, self._browse_xxmi, self._detect_xxmi)
 
-        hint = ctk.CTkFrame(
+        hint = FlatFrame(
             parent, corner_radius=0, fg_color=T.WHITE,
             border_width=T.BORDER_W, border_color=T.BLACK,
         )
@@ -318,14 +321,14 @@ class SettingsPage(ctk.CTkFrame):
             row=0, column=0, sticky="ew", padx=12, pady=10,
         )
 
-        auto = ctk.CTkFrame(parent, fg_color="transparent")
+        auto = FlatFrame(parent, fg_color="transparent")
         auto.grid(row=5, column=0, sticky="ew", padx=14, pady=(4, 12))
         self._checkbox(
             auto,
             "启动 Overtone 时自动导入新 Mod（便携包自带 Timbre，推荐）",
             self.overtone_auto_intake_var,
         ).pack(anchor="w")
-        ctk.CTkLabel(
+        FlatLabel(
             auto,
             text=(
                 "JASM/XXMI 新装的 Mod 需要 Timbre 生成 overtone.mod.toml；"
@@ -342,7 +345,7 @@ class SettingsPage(ctk.CTkFrame):
             "跟随官方 Overtone/Timbre（不锁版本，使用官方 payload）",
             self.overtone_official_var,
         ).pack(anchor="w", pady=(12, 0))
-        ctk.CTkLabel(
+        FlatLabel(
             auto,
             text=(
                 "开启后不再部署内置 26.1223.0 运行时，也不校验固定哈希；"
@@ -440,7 +443,7 @@ class SettingsPage(ctk.CTkFrame):
 
     def _build_filters_tab(self, parent) -> None:
         parent.grid_columnconfigure(0, weight=1)
-        box = ctk.CTkFrame(parent, fg_color="transparent")
+        box = FlatFrame(parent, fg_color="transparent")
         box.grid(row=0, column=0, sticky="nsew", padx=14, pady=14)
         box.grid_columnconfigure(1, weight=1)
 
@@ -457,17 +460,17 @@ class SettingsPage(ctk.CTkFrame):
             onvalue=True, offvalue=False,
         ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(0, 8))
 
-        ctk.CTkLabel(
+        FlatLabel(
             box, text="预设", width=96, anchor="w",
             font=T.Fonts.body, text_color=T.TEXT,
         ).grid(row=2, column=0, sticky="w", pady=6)
-        preset_wrap = ctk.CTkFrame(
+        preset_wrap = FlatFrame(
             box, fg_color=T.WHITE, border_width=T.BORDER_W,
             border_color=T.BLACK, corner_radius=0,
         )
         preset_wrap.grid(row=2, column=1, sticky="ew", padx=(0, 8), pady=6)
         preset_wrap.grid_columnconfigure(0, weight=1)
-        self.preset_menu = ctk.CTkOptionMenu(
+        self.preset_menu = FlatOptionMenu(
             preset_wrap,
             values=["（沿用 ReShade.ini 当前预设）"],
             command=self._on_preset_selected,
@@ -490,11 +493,11 @@ class SettingsPage(ctk.CTkFrame):
             **T.secondary_button_kwargs(),
         ).grid(row=2, column=2, sticky="e", pady=6)
 
-        ctk.CTkLabel(
+        FlatLabel(
             box, text="Shaders", width=96, anchor="w",
             font=T.Fonts.body, text_color=T.TEXT,
         ).grid(row=3, column=0, sticky="w", pady=6)
-        ctk.CTkEntry(
+        FlatEntry(
             box, textvariable=self.reshade_shader_dirs_var,
             corner_radius=0, border_width=T.BORDER_W, fg_color=T.WHITE,
             border_color=T.BLACK, text_color=T.BLACK, font=T.Fonts.body,
@@ -504,11 +507,11 @@ class SettingsPage(ctk.CTkFrame):
             **T.secondary_button_kwargs(),
         ).grid(row=3, column=2, sticky="e", pady=6)
 
-        ctk.CTkLabel(
+        FlatLabel(
             box, text="预设目录", width=96, anchor="w",
             font=T.Fonts.body, text_color=T.TEXT,
         ).grid(row=4, column=0, sticky="w", pady=6)
-        ctk.CTkEntry(
+        FlatEntry(
             box, textvariable=self.reshade_preset_dirs_var,
             corner_radius=0, border_width=T.BORDER_W, fg_color=T.WHITE,
             border_color=T.BLACK, text_color=T.BLACK, font=T.Fonts.body,
@@ -553,13 +556,13 @@ class SettingsPage(ctk.CTkFrame):
     def _build_network_tab(self, parent) -> None:
         parent.grid_columnconfigure(0, weight=1)
 
-        proxy_frame = ctk.CTkFrame(
+        proxy_frame = FlatFrame(
             parent, corner_radius=0, fg_color=T.WHITE,
             border_width=T.BORDER_W, border_color=T.BLACK,
         )
         proxy_frame.grid(row=0, column=0, sticky="ew", padx=14, pady=(14, 8))
         proxy_frame.grid_columnconfigure(1, weight=1)
-        ctk.CTkLabel(
+        FlatLabel(
             proxy_frame, text="下载代理", anchor="w", width=96,
             font=T.Fonts.body, text_color=T.TEXT,
         ).grid(row=0, column=0, padx=12, pady=(12, 4), sticky="w")
@@ -570,11 +573,11 @@ class SettingsPage(ctk.CTkFrame):
             command=lambda _value: self._update_proxy_state(),
         )
         self.proxy_segment.grid(row=0, column=1, padx=12, pady=(12, 4), sticky="w")
-        ctk.CTkLabel(
+        FlatLabel(
             proxy_frame, text="代理地址", anchor="w", width=96,
             font=T.Fonts.body, text_color=T.TEXT,
         ).grid(row=1, column=0, padx=12, pady=4, sticky="w")
-        self.proxy_entry = ctk.CTkEntry(
+        self.proxy_entry = FlatEntry(
             proxy_frame,
             textvariable=self.proxy_url_var,
             placeholder_text="http://127.0.0.1:7897",
@@ -594,7 +597,7 @@ class SettingsPage(ctk.CTkFrame):
             **T.secondary_button_kwargs(),
         )
         self.proxy_test_button.grid(row=1, column=2, padx=(0, 12), pady=4)
-        self.proxy_status = ctk.CTkLabel(
+        self.proxy_status = FlatLabel(
             proxy_frame,
             text="",
             anchor="w",
@@ -604,37 +607,37 @@ class SettingsPage(ctk.CTkFrame):
         )
         self.proxy_status.grid(row=2, column=0, columnspan=3, padx=12, pady=(0, 10), sticky="ew")
 
-        advanced = ctk.CTkFrame(
+        advanced = FlatFrame(
             parent, corner_radius=0, fg_color=T.WHITE,
             border_width=T.BORDER_W, border_color=T.BLACK,
         )
         advanced.grid(row=1, column=0, sticky="ew", padx=14, pady=8)
         advanced.grid_columnconfigure(1, weight=1)
-        ctk.CTkLabel(
+        FlatLabel(
             advanced, text="调试日志", anchor="w", width=96,
             font=T.Fonts.body, text_color=T.TEXT,
         ).grid(row=0, column=0, padx=12, pady=(12, 4), sticky="w")
-        debug_row = ctk.CTkFrame(advanced, fg_color="transparent")
+        debug_row = FlatFrame(advanced, fg_color="transparent")
         debug_row.grid(row=0, column=1, padx=12, pady=(12, 4), sticky="w")
         FlatSwitch(debug_row, variable=self.debug_var).grid(row=0, column=0, padx=(0, 10))
-        ctk.CTkLabel(
+        FlatLabel(
             debug_row, text="写入更多启动器日志",
             font=T.Fonts.body, text_color=T.BLACK,
         ).grid(row=0, column=1, sticky="w")
-        ctk.CTkLabel(
+        FlatLabel(
             advanced, text="备份保留", anchor="w", width=96,
             font=T.Fonts.body, text_color=T.TEXT,
         ).grid(row=1, column=0, padx=12, pady=4, sticky="w")
-        ctk.CTkEntry(
+        FlatEntry(
             advanced, textvariable=self.backup_keep_var, width=80,
             corner_radius=0, border_width=T.BORDER_W, fg_color=T.WHITE,
             border_color=T.BLACK, text_color=T.BLACK, font=T.Fonts.body,
         ).grid(row=1, column=1, padx=12, pady=4, sticky="w")
-        ctk.CTkLabel(
+        FlatLabel(
             advanced, text="附加参数", anchor="w", width=96,
             font=T.Fonts.body, text_color=T.TEXT,
         ).grid(row=2, column=0, padx=12, pady=(4, 12), sticky="w")
-        ctk.CTkEntry(
+        FlatEntry(
             advanced,
             textvariable=self.extra_args_var,
             placeholder_text="例如 -SkipSplash",
@@ -650,7 +653,7 @@ class SettingsPage(ctk.CTkFrame):
     # ----------------------------------------------------------- maintenance
     def _build_maintenance_tab(self, parent) -> None:
         parent.grid_columnconfigure(0, weight=1)
-        grid = ctk.CTkFrame(parent, fg_color="transparent")
+        grid = FlatFrame(parent, fg_color="transparent")
         grid.grid(row=0, column=0, sticky="nsew", padx=14, pady=14)
         grid.grid_columnconfigure(0, weight=1)
         grid.grid_columnconfigure(1, weight=1)
@@ -676,7 +679,7 @@ class SettingsPage(ctk.CTkFrame):
             ).grid(row=index // 2, column=index % 2, padx=4, pady=4, sticky="ew")
 
         extra_row = (len(buttons) + 1) // 2
-        extra = ctk.CTkFrame(grid, fg_color="transparent")
+        extra = FlatFrame(grid, fg_color="transparent")
         extra.grid(
             row=extra_row, column=0, columnspan=2,
             padx=4, pady=(8, 4), sticky="ew",
@@ -698,7 +701,7 @@ class SettingsPage(ctk.CTkFrame):
                 command=self._guard(command),
             ).grid(row=index // 2, column=index % 2, padx=4, pady=4, sticky="ew")
 
-        coexist_row = ctk.CTkFrame(grid, fg_color="transparent")
+        coexist_row = FlatFrame(grid, fg_color="transparent")
         coexist_row.grid(
             row=extra_row + 2,
             column=0,
@@ -719,10 +722,10 @@ class SettingsPage(ctk.CTkFrame):
             "个别机器 150ms 会导致进游戏卡死，可把延迟改成 250/300 再试。",
             row=1, column=0, columnspan=3, sticky="w", pady=(4, 0),
         )
-        ctk.CTkLabel(
+        FlatLabel(
             coexist_row, text="延迟(ms)", font=T.Fonts.body, text_color=T.TEXT
         ).grid(row=0, column=1, sticky="e", padx=(8, 4))
-        ctk.CTkEntry(
+        FlatEntry(
             coexist_row, textvariable=self.coexist_delay_var, width=70,
             corner_radius=0, border_width=T.BORDER_W, fg_color=T.WHITE,
             border_color=T.BLACK, text_color=T.BLACK, font=T.Fonts.body,

@@ -8,7 +8,15 @@ from typing import TYPE_CHECKING
 import customtkinter as ctk
 
 from . import theme as T
-from .widgets import FlatButton, ask_confirm, make_threadsafe_post, show_error
+from .widgets import (
+    FlatButton,
+    FlatFrame,
+    FlatLabel,
+    FlatScrollFrame,
+    ask_confirm,
+    make_threadsafe_post,
+    show_error,
+)
 
 if TYPE_CHECKING:
     from ..app import Application
@@ -26,10 +34,10 @@ class BackupPage(ctk.CTkFrame):
         self.grid_columnconfigure(0, weight=1)
         self.grid_rowconfigure(1, weight=1)
 
-        head = ctk.CTkFrame(self, fg_color="transparent")
+        head = FlatFrame(self, fg_color="transparent")
         head.grid(row=0, column=0, sticky="ew", pady=(0, 20))
         head.grid_columnconfigure(0, weight=1)
-        ctk.CTkLabel(
+        FlatLabel(
             head,
             text="备份与回退",
             anchor="w",
@@ -44,7 +52,7 @@ class BackupPage(ctk.CTkFrame):
             variant="secondary",
             command=lambda: self.app.launcher.open_path(self.app.paths.backups),
         ).grid(row=0, column=1, padx=(16, 0), sticky="e")
-        ctk.CTkLabel(
+        FlatLabel(
             head,
             text="每次写入 ini 或部署 add-on 前都会生成备份；恢复前会自动再备份一次当前状态。",
             anchor="w",
@@ -53,13 +61,9 @@ class BackupPage(ctk.CTkFrame):
             text_color=T.BLACK,
         ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(8, 0))
 
-        self.scroll = ctk.CTkScrollableFrame(
-            self,
-            fg_color=T.WHITE,
-            corner_radius=0,
-            border_width=0,
-        )
-        self.scroll.grid(row=1, column=0, sticky="nsew")
+        self._scroll_box = FlatScrollFrame(self, fg_color=T.WHITE)
+        self._scroll_box.grid(row=1, column=0, sticky="nsew")
+        self.scroll = self._scroll_box.inner
         self.scroll.grid_columnconfigure(0, weight=1)
         self._populated = False
         self._loading = False
@@ -92,7 +96,7 @@ class BackupPage(ctk.CTkFrame):
     def _show_placeholder(self, text: str) -> None:
         for child in self.scroll.winfo_children():
             child.destroy()
-        ctk.CTkLabel(
+        FlatLabel(
             self.scroll,
             text=text,
             font=T.Fonts.body,
@@ -130,7 +134,7 @@ class BackupPage(ctk.CTkFrame):
         for child in self.scroll.winfo_children():
             child.destroy()
         if not backups:
-            ctk.CTkLabel(
+            FlatLabel(
                 self.scroll,
                 text="暂无备份。部署、启动或修改配置后会在这里出现。",
                 font=T.Fonts.body,
@@ -145,7 +149,7 @@ class BackupPage(ctk.CTkFrame):
             return
 
         for index, info in enumerate(backups):
-            row = ctk.CTkFrame(
+            row = FlatFrame(
                 self.scroll,
                 corner_radius=0,
                 fg_color=T.WHITE,
@@ -154,7 +158,7 @@ class BackupPage(ctk.CTkFrame):
             )
             row.grid(row=index, column=0, sticky="ew", pady=(0, 12))
             row.grid_columnconfigure(1, weight=1)
-            ctk.CTkLabel(
+            FlatLabel(
                 row,
                 text="▣",
                 width=44,
@@ -165,9 +169,9 @@ class BackupPage(ctk.CTkFrame):
                 corner_radius=0,
             ).grid(row=0, column=0, rowspan=2, padx=(16, 14), pady=16)
 
-            title_row = ctk.CTkFrame(row, fg_color="transparent")
+            title_row = FlatFrame(row, fg_color="transparent")
             title_row.grid(row=0, column=1, sticky="w", pady=(16, 0))
-            ctk.CTkLabel(
+            FlatLabel(
                 title_row,
                 text=info.created,
                 anchor="w",
@@ -175,7 +179,7 @@ class BackupPage(ctk.CTkFrame):
                 text_color=T.BLACK,
             ).grid(row=0, column=0)
             if info.tag:
-                ctk.CTkLabel(
+                FlatLabel(
                     title_row,
                     text=info.tag,
                     height=22,
@@ -184,7 +188,7 @@ class BackupPage(ctk.CTkFrame):
                     fg_color=T.BLACK,
                     text_color=T.WHITE,
                 ).grid(row=0, column=1, padx=(10, 0))
-            ctk.CTkLabel(
+            FlatLabel(
                 title_row,
                 text=f"{len(info.entries)} 项",
                 height=22,
@@ -199,7 +203,7 @@ class BackupPage(ctk.CTkFrame):
             )
             if len(info.entries) > 4:
                 sources += f"\n... 另有 {len(info.entries) - 4} 项"
-            ctk.CTkLabel(
+            FlatLabel(
                 row,
                 text=sources or "（空）",
                 anchor="w",

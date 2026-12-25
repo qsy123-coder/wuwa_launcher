@@ -12,7 +12,7 @@ import customtkinter as ctk
 from .. import APP_NAME, __version__
 from ..core.diagnostics import get_logger
 from . import theme as T
-from .widgets import FlatButton, InlineBanner, show_error
+from .widgets import FlatButton, FlatFrame, FlatLabel, InlineBanner, show_error
 
 if TYPE_CHECKING:
     from ..app import Application
@@ -44,9 +44,9 @@ class Sidebar(ctk.CTkFrame):
         self.grid_rowconfigure(3, weight=1)
         self._buttons: dict[str, FlatButton] = {}
 
-        brand = ctk.CTkFrame(self, fg_color="transparent")
+        brand = FlatFrame(self, fg_color="transparent")
         brand.grid(row=0, column=0, sticky="ew", padx=16, pady=(24, 28))
-        mark = ctk.CTkLabel(
+        mark = FlatLabel(
             brand,
             text="≈",
             width=40,
@@ -57,14 +57,14 @@ class Sidebar(ctk.CTkFrame):
             corner_radius=0,
         )
         mark.grid(row=0, column=0, rowspan=2, padx=(0, 12))
-        ctk.CTkLabel(
+        FlatLabel(
             brand,
             text="WUTHERING",
             anchor="w",
             font=T.Fonts.label,
             text_color=T.WHITE,
         ).grid(row=0, column=1, sticky="w")
-        ctk.CTkLabel(
+        FlatLabel(
             brand,
             text=f"启动器 · v{__version__}",
             anchor="w",
@@ -72,7 +72,7 @@ class Sidebar(ctk.CTkFrame):
             text_color=T.WHITE,
         ).grid(row=1, column=1, sticky="w")
 
-        ctk.CTkLabel(
+        FlatLabel(
             self,
             text="导航",
             anchor="w",
@@ -80,7 +80,7 @@ class Sidebar(ctk.CTkFrame):
             text_color=T.WHITE,
         ).grid(row=1, column=0, sticky="new", padx=24, pady=(0, 4))
 
-        nav = ctk.CTkFrame(self, fg_color="transparent")
+        nav = FlatFrame(self, fg_color="transparent")
         nav.grid(row=2, column=0, sticky="new", padx=16, pady=(0, 0))
         nav.grid_columnconfigure(0, weight=1)
         for row, (key, label, glyph) in enumerate(items):
@@ -96,17 +96,17 @@ class Sidebar(ctk.CTkFrame):
             button.grid(row=row, column=0, sticky="ew", pady=(0, 4))
             self._buttons[key] = button
 
-        foot = ctk.CTkFrame(self, fg_color="transparent")
+        foot = FlatFrame(self, fg_color="transparent")
         foot.grid(row=4, column=0, sticky="sew", padx=16, pady=(16, 20))
         foot.grid_columnconfigure(1, weight=1)
-        ctk.CTkFrame(foot, height=2, fg_color=T.WHITE).grid(
+        FlatFrame(foot, height=2, fg_color=T.WHITE).grid(
             row=0, column=0, columnspan=2, sticky="ew", pady=(0, 16)
         )
-        self._status_dot = ctk.CTkLabel(
+        self._status_dot = FlatLabel(
             foot, text="■", width=14, font=T.Fonts.small, text_color=T.MINT
         )
         self._status_dot.grid(row=1, column=0, sticky="w", padx=(8, 6))
-        self._status_text = ctk.CTkLabel(
+        self._status_text = FlatLabel(
             foot,
             text="环境检测中",
             anchor="w",
@@ -114,7 +114,7 @@ class Sidebar(ctk.CTkFrame):
             text_color=T.WHITE,
         )
         self._status_text.grid(row=1, column=1, sticky="w")
-        ctk.CTkLabel(
+        FlatLabel(
             foot,
             text="拖入 zip / exe / 文件夹\n即可安装 Mod",
             anchor="w",
@@ -149,10 +149,13 @@ class PageStack(ctk.CTkFrame):
         return self._pages.get(key)
 
     def warm(self, key: str, under: bool = False):
-        """Create a page (mapped only when it becomes active)."""
+        """Create a page and keep it mapped underneath the stack."""
         if key in self._pages:
             return self._pages[key]
         page = self._create(key)
+        page.grid(row=0, column=0, sticky="nsew")
+        if under:
+            page.lower()
         self._pages[key] = page
         return page
 
@@ -160,14 +163,6 @@ class PageStack(ctk.CTkFrame):
         if key not in self._pages:
             self.warm(key)
         page = self._pages[key]
-        if self._shown_key and self._shown_key != key:
-            old = self._pages.get(self._shown_key)
-            if old is not None:
-                try:
-                    old.grid_remove()
-                except Exception:
-                    pass
-        page.grid(row=0, column=0, sticky="nsew")
         page.tkraise()
         self._shown_key = key
         return page
@@ -229,11 +224,11 @@ class AppWindow(ctk.CTk):
         self.sidebar = Sidebar(self, NAV_ITEMS, on_select=self.navigate)
         self.sidebar.grid(row=0, column=0, rowspan=4, sticky="nsw")
 
-        topbar = ctk.CTkFrame(self, height=T.TOPBAR_H, fg_color=T.WHITE)
+        topbar = FlatFrame(self, height=T.TOPBAR_H, fg_color=T.WHITE)
         topbar.grid(row=0, column=1, sticky="ew", padx=T.PAD_PAGE, pady=(0, 0))
         topbar.grid_columnconfigure(0, weight=1)
         topbar.grid_propagate(False)
-        self.page_title = ctk.CTkLabel(
+        self.page_title = FlatLabel(
             topbar,
             text="",
             anchor="w",
@@ -242,7 +237,7 @@ class AppWindow(ctk.CTk):
         )
         self.page_title.grid(row=0, column=0, sticky="w")
 
-        self.env_chip = ctk.CTkLabel(
+        self.env_chip = FlatLabel(
             topbar,
             text="环境检测中",
             font=T.Fonts.label,
@@ -272,7 +267,7 @@ class AppWindow(ctk.CTk):
             command=self.refresh,
         ).grid(row=0, column=3, padx=(8, 0))
 
-        ctk.CTkFrame(self, height=T.BORDER_W, fg_color=T.BLACK).grid(
+        FlatFrame(self, height=T.BORDER_W, fg_color=T.BLACK).grid(
             row=1, column=1, sticky="ew"
         )
 
@@ -393,9 +388,24 @@ class AppWindow(ctk.CTk):
                         self.after_cancel(self._atomic_job)
                     except Exception:
                         pass
-                self._atomic_job = self.after(1, self._settle_atomic)
+                self._atomic_job = self.after_idle(self._settle_atomic)
         except Exception:
             pass
+
+    def _pump_events(self, budget_ms: int = 40) -> None:
+        """Drain pending Tk events for a short bounded time (no long timers)."""
+        import time
+        try:
+            import _tkinter
+        except Exception:
+            return
+        deadline = time.perf_counter() + max(0, budget_ms) / 1000.0
+        while time.perf_counter() < deadline:
+            try:
+                if not self.tk.dooneevent(_tkinter.ALL_EVENTS | _tkinter.DONT_WAIT):
+                    break
+            except Exception:
+                break
 
     def _settle_atomic(self) -> None:
         self._atomic_job = None
@@ -408,20 +418,6 @@ class AppWindow(ctk.CTk):
                 except Exception:
                     pass
                 self.update_idletasks()
-                try:
-                    hwnd = overlay.top_hwnd(self)
-                    if hwnd:
-                        u = ctypes.windll.user32
-                        u.RedrawWindow.argtypes = [
-                            ctypes.c_void_p, ctypes.c_void_p,
-                            ctypes.c_void_p, ctypes.c_uint,
-                        ]
-                        u.RedrawWindow(
-                            ctypes.c_void_p(hwnd), None, None,
-                            0x0001 | 0x0080 | 0x0100 | 0x0004,
-                        )
-                except Exception:
-                    pass
                 overlay.hide()
         except Exception:
             pass
@@ -524,12 +520,12 @@ class AppWindow(ctk.CTk):
         danger: bool = False,
     ) -> bool:
         """In-window modal confirmation (replaces messagebox.askyesno)."""
-        overlay = ctk.CTkFrame(self, fg_color=T.BLACK, corner_radius=0)
+        overlay = FlatFrame(self, fg_color=T.BLACK, corner_radius=0)
         overlay.place(relx=0, rely=0, relwidth=1, relheight=1)
         overlay.lift()
         overlay.bind("<Button-1>", lambda _e: None)
 
-        card = ctk.CTkFrame(
+        card = FlatFrame(
             overlay,
             width=520,
             fg_color=T.WHITE,
@@ -542,7 +538,7 @@ class AppWindow(ctk.CTk):
 
         row = 0
         if title:
-            ctk.CTkLabel(
+            FlatLabel(
                 card,
                 text=title,
                 anchor="w",
@@ -550,7 +546,7 @@ class AppWindow(ctk.CTk):
                 text_color=T.BLACK,
             ).grid(row=row, column=0, padx=24, pady=(22, 8), sticky="ew")
             row += 1
-        ctk.CTkLabel(
+        FlatLabel(
             card,
             text=message,
             anchor="w",
@@ -561,7 +557,7 @@ class AppWindow(ctk.CTk):
         ).grid(row=row, column=0, padx=24, pady=(0, 20), sticky="ew")
         row += 1
 
-        buttons = ctk.CTkFrame(card, fg_color="transparent")
+        buttons = FlatFrame(card, fg_color="transparent")
         buttons.grid(row=row, column=0, padx=24, pady=(0, 22), sticky="e")
         result = tk.BooleanVar(master=self, value=False)
         decided = tk.IntVar(master=self, value=0)
