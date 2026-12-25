@@ -585,7 +585,7 @@ class AppWindow(ctk.CTk):
         except Exception:
             pass
         try:
-            self._resize_end_job = self.after(90, self._finish_resize_preview)
+            self._resize_end_job = self.after(50, self._finish_resize_preview)
         except Exception:
             self._finish_resize_preview()
 
@@ -614,7 +614,6 @@ class AppWindow(ctk.CTk):
                 self.winfo_width(), self.winfo_height()
             )
             self.update_idletasks()
-            self.update()
         except Exception:
             pass
         self._resize_preview_active = False

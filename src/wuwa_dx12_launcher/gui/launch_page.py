@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+import tkinter as tk
 import webbrowser
 from pathlib import Path
 from tkinter import filedialog
@@ -77,9 +78,286 @@ def _first_issue(report: "EnvironmentReport", code: str):
     return None
 
 
-class LaunchPage(ctk.CTkFrame):
+class _ButtonProxy:
+    def __init__(self, page, text="", command=None, state="normal", visible=True):
+        self._page = page
+        self.text = str(text)
+        self.command = command
+        self.state = state
+        self.visible = bool(visible)
+
+    def configure(self, cnf=None, **kwargs):
+        if isinstance(cnf, dict):
+            merged = dict(cnf)
+            merged.update(kwargs)
+            kwargs = merged
+        if "text" in kwargs:
+            self.text = str(kwargs.pop("text") or "")
+        if "state" in kwargs:
+            state = kwargs.pop("state")
+            self.state = state if state in {"normal", "disabled"} else "normal"
+        if "command" in kwargs:
+            self.command = kwargs.pop("command")
+        self._page._request_redraw()
+        return None
+
+    config = configure
+
+    def cget(self, key):
+        if key == "text":
+            return self.text
+        if key == "state":
+            return self.state
+        return ""
+
+    def grid(self):
+        self.visible = True
+        self._page._request_redraw()
+
+    def grid_remove(self):
+        self.visible = False
+        self._page._request_redraw()
+
+    def invoke(self):
+        if self.state == "disabled":
+            return
+        if self.command is not None:
+            self.command()
+
+    def _clicked(self, event=None):
+        self.invoke()
+
+
+class _StatusProxy:
+    def __init__(self, page, text=""):
+        self._page = page
+        self.text = str(text)
+
+    def configure(self, cnf=None, **kwargs):
+        if isinstance(cnf, dict):
+            merged = dict(cnf)
+            merged.update(kwargs)
+            kwargs = merged
+        if "text" in kwargs:
+            self.text = str(kwargs.pop("text") or "")
+        self._page._request_redraw()
+        return None
+
+    config = configure
+
+    def cget(self, key):
+        if key == "text":
+            return self.text
+        return ""
+
+
+class _ProgressProxy:
+    def __init__(self, page):
+        self._page = page
+        self.visible = False
+        self.mode = "indeterminate"
+        self.value = 0.0
+
+    def configure(self, cnf=None, **kwargs):
+        if isinstance(cnf, dict):
+            merged = dict(cnf)
+            merged.update(kwargs)
+            kwargs = merged
+        if "mode" in kwargs:
+            self.mode = str(kwargs.pop("mode") or "indeterminate")
+        self._page._request_redraw()
+        return None
+
+    config = configure
+
+    def set(self, value):
+        try:
+            self.value = max(0.0, min(1.0, float(value)))
+        except Exception:
+            self.value = 0.0
+        self._page._request_redraw()
+
+    def start(self):
+        self.visible = True
+        self._page._request_redraw()
+
+    def stop(self):
+        pass
+
+    def grid(self):
+        self.visible = True
+        self._page._request_redraw()
+
+    def grid_remove(self):
+        self.visible = False
+        self._page._request_redraw()
+
+
+class _SegmentedProxy:
+    def __init__(self, page, values, variable, command):
+        self._page = page
+        self.values = list(values)
+        self.variable = variable
+        self.command = command
+        self.state = "normal"
+
+    def configure(self, cnf=None, **kwargs):
+        if isinstance(cnf, dict):
+            merged = dict(cnf)
+            merged.update(kwargs)
+            kwargs = merged
+        if "values" in kwargs:
+            self.values = list(kwargs.pop("values") or [])
+        if "state" in kwargs:
+            state = kwargs.pop("state")
+            self.state = state if state in {"normal", "disabled"} else "normal"
+        self._page._request_redraw()
+        return None
+
+    config = configure
+
+    def set(self, value):
+        try:
+            self.variable.set(value)
+        except Exception:
+            pass
+        self._page._request_redraw()
+
+
+class _CheckProxy:
+    def __init__(self, page, text, variable, command):
+        self._page = page
+        self.text = str(text)
+        self.variable = variable
+        self.command = command
+        self.state = "normal"
+
+    def configure(self, cnf=None, **kwargs):
+        if isinstance(cnf, dict):
+            merged = dict(cnf)
+            merged.update(kwargs)
+            kwargs = merged
+        if "state" in kwargs:
+            state = kwargs.pop("state")
+            self.state = state if state in {"normal", "disabled"} else "normal"
+        if "text" in kwargs:
+            self.text = str(kwargs.pop("text") or "")
+        self._page._request_redraw()
+        return None
+
+    config = configure
+
+    def grid(self):
+        self._page._request_redraw()
+
+    def grid_remove(self):
+        self._page._request_redraw()
+
+    def cget(self, key):
+        if key == "text":
+            return self.text
+        if key == "state":
+            return self.state
+        return ""
+
+
+class _ChipProxy:
+    def __init__(self, page, text, bg, fg):
+        self._page = page
+        self.text = str(text)
+        self.bg = bg
+        self.fg = fg
+        self.label = self
+
+    def configure(self, cnf=None, **kwargs):
+        if isinstance(cnf, dict):
+            merged = dict(cnf)
+            merged.update(kwargs)
+            kwargs = merged
+        if "text" in kwargs:
+            self.text = str(kwargs.pop("text") or "")
+        if "fg_color" in kwargs:
+            value = kwargs.pop("fg_color")
+            if value:
+                self.bg = value
+        if "text_color" in kwargs:
+            value = kwargs.pop("text_color")
+            if value:
+                self.fg = value
+        # chip background and foreground are set by _set_chip; when only
+        # fg_color is passed (background), keep foreground unchanged.
+        self._page._request_redraw()
+        return None
+
+    config = configure
+
+
+class _StatusCardProxy:
+    def __init__(self, page, title, fix_command=None):
+        self._page = page
+        self.title = title
+        self._default_fix = fix_command
+        self.fix_command = fix_command
+        self.ok = None
+        self.warn = False
+        self.detail = "—"
+        self.fix_text = None
+
+    def set(
+        self,
+        ok,
+        detail,
+        fix_text=None,
+        fix_command=None,
+        warn=False,
+    ):
+        self.ok = bool(ok)
+        self.warn = bool(warn)
+        self.detail = str(detail)
+        self.fix_text = fix_text
+        self.fix_command = fix_command or self._default_fix
+        self._page._request_redraw()
+
+    def set_idle(self, detail="—"):
+        self.ok = None
+        self.detail = str(detail)
+        self.fix_text = None
+        self.fix_command = self._default_fix
+        self._page._request_redraw()
+
+    def grid(self, *args, **kwargs):
+        self._page._request_redraw()
+
+    def grid_remove(self, *args, **kwargs):
+        self._page._request_redraw()
+
+
+class LaunchPage(tk.Canvas):
+    """Whole launch page drawn in a single Canvas (no child widgets)."""
+
+    def tkraise(self, aboveThis=None):
+        # Canvas.tkraise raises canvas items; the page stack needs window raise.
+        return tk.Misc.tkraise(self, aboveThis)
+
+    def lower(self, belowThis=None):
+        return tk.Misc.lower(self, belowThis)
+
+    _MODE_GLYPHS = {"dx11": "▤", "overtone": "✦", "dx12": "▣"}
+    _MODE_BADGES = {"dx11": "推荐", "overtone": "衣柜", "dx12": "原生"}
+    _MODE_SUBS = {
+        "dx11": "XXMI · 3DMigoto · ReShade",
+        "overtone": "Timbre 原生 · 衣柜 · 热重载",
+        "dx12": "原生 DX12 · ReShade · add-on",
+    }
+
     def __init__(self, master, window: "AppWindow") -> None:
-        super().__init__(master, fg_color=T.WHITE)
+        super().__init__(
+            master,
+            bg=T.WHITE,
+            highlightthickness=0,
+            bd=0,
+            takefocus=0,
+        )
         self.window = window
         self.app: "Application" = window.app
         self.title = "启动"
@@ -88,8 +366,6 @@ class LaunchPage(ctk.CTkFrame):
         self._log = get_logger()
         self._busy = False
         self._ready = False
-        # True while the primary button is the launch button (not 选择游戏目录 /
-        # 一键修复), so a mode change may relabel it.
         self._start_ready = False
         self._error: AppError | None = None
         self._result: dict | None = None
@@ -108,476 +384,803 @@ class LaunchPage(ctk.CTkFrame):
         self._update_checked = False
         self._update_info: object | None = None
         self._updating = False
-        self.mode_cards: dict[str, dict] = {}
+        self._post = make_threadsafe_post(self)
+
         initial = "overtone" if self._overtone_only else (
             self.app.config.mode
             if self.app.config.mode in {"dx11", "dx12", "overtone"}
             else "dx11"
         )
         self.mode_var = ctk.StringVar(value=initial)
-        self._post = make_threadsafe_post(self)
-
-        self.grid_columnconfigure(0, weight=1)
-        self.grid_rowconfigure(0, weight=1)
+        self._hover_key = None
+        self._scroll = 0
+        self._content_height = 0
+        self._regions: list[tuple] = []
+        self._redraw_job = None
+        self._scroll_dragging = False
+        self._scroll_drag_offset = 0.0
+        self._scroll_thumb = (0.0, 0.0)
+        self._measure_cache: dict[tuple[int, str], int] = {}
+        self._icon_font = ctk.CTkFont(size=20, weight="bold")
+        self._check_font = ctk.CTkFont(size=14, weight="bold")
+        self._dot_font = ctk.CTkFont(size=10, weight="bold")
+        self.mode_cards: dict[str, dict] = {}
         self._build()
+        try:
+            self.mode_var.trace_add("write", lambda *_: self._request_redraw())
+        except Exception:
+            pass
         self.after(1, self._prepare)
         self.after(1400, self._check_updates_async)
 
-    # ------------------------------------------------------------------ ui
-    def _section_header(self, parent, row: int, title: str, hint: str = "") -> int:
-        head = FlatFrame(parent, fg_color="transparent")
-        head.grid(row=row, column=0, sticky="ew", pady=(20, 8))
-        head.grid_columnconfigure(0, weight=1)
-        FlatLabel(
-            head, text=title, anchor="w",
-            font=T.Fonts.section, text_color=T.TEXT,
-        ).grid(row=0, column=0, sticky="w")
-        if hint:
-            hint_label = FlatLabel(
-                head, text=hint, anchor="e",
-                font=T.Fonts.small, text_color=T.TEXT,
-            )
-            hint_label.grid(row=0, column=1, sticky="e")
-            self._hint_labels[title] = hint_label
-        FlatFrame(parent, height=2, fg_color=T.BLACK).grid(
-            row=row + 1, column=0, sticky="ew", pady=(0, 12)
-        )
-        return row + 2
-
-    def _chip(self, parent, text: str, bg: str, fg: str) -> ctk.CTkFrame:
-        frame = FlatFrame(parent, fg_color=bg, corner_radius=0)
-        label = FlatLabel(
-            frame, text=text, font=T.Fonts.label, text_color=fg,
-            fg_color=bg, corner_radius=0, height=30,
-        )
-        label.pack(padx=12, pady=3)
-        frame.label = label
-        return frame
-
-    def _set_chip(self, chip: ctk.CTkFrame, text: str, bg: str, fg: str) -> None:
-        state = (text, bg, fg)
-        if getattr(chip, "_flat_chip_state", None) == state:
-            return
-        chip._flat_chip_state = state
-        chip.configure(fg_color=bg)
-        chip.label.configure(text=text, fg_color=bg, text_color=fg)
-
+    # ---------------------------------------------------------------- widgets
     def _build(self) -> None:
-        self._body_scroll = FlatScrollFrame(self, fg_color=T.WHITE)
-        self._body_scroll.grid(row=0, column=0, sticky="nsew")
-        self.body = self._body_scroll.inner
-        self.body.grid_columnconfigure(0, weight=1)
-        body = self.body
-        self._hint_labels: dict[str, ctk.CTkLabel] = {}
-
-        # ---- compact hero: big title + status chips (no duplicate side panel)
-        hero = FlatFrame(
-            body, fg_color=T.WHITE, border_width=T.BORDER_W,
-            border_color=T.BLACK, corner_radius=0,
-        )
-        hero.grid(row=0, column=0, sticky="ew")
-        hero.grid_columnconfigure(0, weight=1)
-        inner = FlatFrame(hero, fg_color=T.WHITE)
-        inner.grid(row=0, column=0, sticky="ew", padx=24, pady=(20, 18))
-        inner.grid_columnconfigure(0, weight=1)
-
-        header = FlatFrame(inner, fg_color="transparent")
-        header.grid(row=0, column=0, sticky="ew")
-        header.grid_columnconfigure(0, weight=1)
-        title_row = FlatFrame(header, fg_color="transparent")
-        title_row.grid(row=0, column=0, sticky="w")
-        FlatLabel(
-            title_row, text="鸣潮 ", anchor="w",
-            font=T.Fonts.display, text_color=T.BLACK,
-        ).grid(row=0, column=0)
-        highlight = FlatFrame(title_row, fg_color=T.YELLOW, corner_radius=0)
-        highlight.grid(row=0, column=1)
-        FlatLabel(
-            highlight, text="启动台", font=T.Fonts.display,
-            text_color=T.BLACK, fg_color=T.YELLOW, corner_radius=0,
-        ).pack(padx=8)
-        self.hero_status_chip = self._chip(header, "环境检测中", T.BLACK, T.WHITE)
-        self.hero_status_chip.grid(row=0, column=1, sticky="e", padx=(16, 0))
-
-        meta = FlatFrame(inner, fg_color="transparent")
-        meta.grid(row=1, column=0, sticky="w", pady=(16, 0))
-        self.hero_mods_chip = self._chip(meta, "Mod 0 个", T.BLACK, T.WHITE)
-        self.hero_mods_chip.grid(row=0, column=0, padx=(0, 10), sticky="w")
-        self.hero_game_chip = self._chip(meta, "游戏 检测中", T.BLACK, T.WHITE)
-        self.hero_game_chip.grid(row=0, column=1, sticky="w")
-
-        # ---- mode cards directly under hero (smaller, larger type)
-        mode_grid = FlatFrame(body, fg_color="transparent")
-        mode_grid.grid(row=1, column=0, sticky="ew", pady=(18, 0))
-        options = [
-            item for item in MODE_OPTIONS
-            if not self._overtone_only or item[0] == "overtone"
-        ]
-        for index, (key, title, desc) in enumerate(options):
-            mode_grid.grid_columnconfigure(index, weight=1)
-            self._mode_card(mode_grid, index, key, title, desc)
-        row = 2
-
-        # ---- quality + Overtone-only options
         self.tier_var = ctk.StringVar(
             value=(self.app.config.resource_tier or "hd").upper()
         )
-        opts = FlatFrame(
-            body, fg_color=T.WHITE, border_width=T.BORDER_W,
-            border_color=T.BLACK, corner_radius=0,
-        )
-        opts.grid(row=row, column=0, sticky="ew", pady=(16, 0))
-        opts.grid_columnconfigure(3, weight=1)
-        FlatLabel(
-            opts, text="画质", anchor="w",
-            font=T.Fonts.section, text_color=T.BLACK,
-        ).grid(row=0, column=0, padx=(20, 14), pady=14)
-        self.tier_segment = FlatSegmented(
-            opts,
-            values=["UHD", "HD", "SD"],
-            variable=self.tier_var,
-            command=self._on_tier,
-        )
-        self.tier_segment.grid(row=0, column=1, pady=12, sticky="w")
-        self.tier_hint = FlatLabel(
-            opts, text="", anchor="w",
-            font=T.Fonts.small, text_color=T.TEXT,
-        )
-        self.tier_hint.grid(row=0, column=2, padx=(16, 0), pady=14, sticky="w")
-
         self.follow_tier_var = ctk.BooleanVar(
             value=bool(getattr(self.app.config, "overtone_follow_game_tier", False))
-        )
-        self.follow_tier_check = FlatCheckBox(
-            opts,
-            text="实验：不传 -krqlv，跟随游戏档位（已知会让封装卡在启动前，别开）",
-            variable=self.follow_tier_var,
-            command=self._on_follow_tier,
-            font=T.Fonts.small,
-            text_color=T.TEXT,
-            fg_color=T.BLACK,
-            hover_color=T.PINK,
-            border_color=T.BLACK,
-            border_width=T.BORDER_W,
-            corner_radius=0,
-            checkmark_color=T.WHITE,
-            checkbox_width=20,
-            checkbox_height=20,
-        )
-        self.follow_tier_check.grid(
-            row=1, column=0, columnspan=4, padx=20, pady=(0, 10), sticky="w"
         )
         self.auto_fallback_var = ctk.BooleanVar(
             value=bool(getattr(self.app.config, "overtone_tier_fallback", True))
         )
-        self.auto_fallback_check = FlatCheckBox(
-            opts,
-            text="启动后 2 分钟内因资源图集缺失崩溃时，自动换档重试",
-            variable=self.auto_fallback_var,
-            command=self._on_tier_fallback,
-            font=T.Fonts.small,
-            text_color=T.TEXT,
-            fg_color=T.BLACK,
-            hover_color=T.PINK,
-            border_color=T.BLACK,
-            border_width=T.BORDER_W,
-            corner_radius=0,
-            checkmark_color=T.WHITE,
-            checkbox_width=20,
-            checkbox_height=20,
-        )
-        self.auto_fallback_check.grid(
-            row=2, column=0, columnspan=4, padx=20, pady=(0, 14), sticky="w"
-        )
-        row += 1
+        self.tier_var.trace_add("write", lambda *_: self._request_redraw())
+        self.follow_tier_var.trace_add("write", lambda *_: self._request_redraw())
+        self.auto_fallback_var.trace_add("write", lambda *_: self._request_redraw())
 
-        # ---- main launch button
-        launch_row = FlatFrame(body, fg_color="transparent")
-        launch_row.grid(row=row, column=0, sticky="ew", pady=(18, 0))
-        launch_row.grid_columnconfigure(0, weight=1)
-        self.primary = FlatButton(
-            launch_row,
+        self.primary = _ButtonProxy(
+            self,
             text="正在准备 ...",
-            height=64,
-            variant="primary",
-            font=T.Fonts.hero_button,
             command=self._on_start,
             state="disabled",
         )
-        self.primary.grid(row=0, column=0, sticky="ew")
-        row += 1
-
-        self.status = FlatLabel(
-            body, text="", anchor="w", justify="left",
-            font=T.Fonts.body, text_color=T.TEXT,
-        )
-        self.status.grid(row=row, column=0, sticky="ew", pady=(12, 0))
-        row += 1
-
-        self.progress = ctk.CTkProgressBar(
-            body, height=6, corner_radius=0,
-            progress_color=T.BLACK, fg_color=T.WHITE,
-        )
-        self.progress.grid(row=row, column=0, sticky="ew", pady=(8, 0))
-        self.progress.set(0)
-        self.progress.grid_remove()
-        row += 1
-
-        self.download = FlatButton(
-            body,
+        self.download = _ButtonProxy(
+            self,
             text="打开鸣潮官网下载",
-            height=46,
-            variant="secondary",
             command=lambda: webbrowser.open(GAME_DOWNLOAD),
+            visible=False,
         )
-        self.download.grid(row=row, column=0, sticky="ew", pady=(10, 0))
-        self.download.grid_remove()
-        row += 1
-
-        quick = FlatFrame(body, fg_color="transparent")
-        quick.grid(row=row, column=0, sticky="ew", pady=(16, 0))
-        for index in range(4):
-            quick.grid_columnconfigure(index, weight=1)
-        for index, (text, command) in enumerate(
-            [
-                ("✦  一键修复", self.repair),
-                ("◷  一键回退", self.rollback),
-                ("↓  导出诊断", self.export_diagnostics),
-                ("›_  打开日志", self.open_logs),
-            ]
-        ):
-            FlatButton(
-                quick,
-                text=text,
-                height=48,
-                variant="secondary",
-                command=command,
-            ).grid(row=0, column=index, padx=(0 if index == 0 else 8, 0), sticky="ew")
-        row += 1
-
-        # ---- environment status
-        row = self._section_header(body, row, "运行环境", "2 / 4 项就绪")
-        env_details = FlatFrame(body, fg_color="transparent")
-        env_details.grid(row=row, column=0, sticky="ew")
-        env_details.grid_columnconfigure(0, weight=1)
-        env_details.grid_columnconfigure(1, weight=1)
-        self.card_game = StatusCard(env_details, "游戏目录", self.open_settings)
-        self.card_game.grid(row=0, column=0, padx=(0, 8), pady=(0, 8), sticky="ew")
-        self.card_wwmi = StatusCard(env_details, "WWMI 目录", self.open_settings)
-        self.card_wwmi.grid(row=0, column=1, padx=(8, 0), pady=(0, 8), sticky="ew")
-        self.card_reshade = StatusCard(env_details, "ReShade 滤镜", self.open_settings)
-        self.card_reshade.grid(row=1, column=0, padx=(0, 8), sticky="ew")
-        self.card_addon = StatusCard(env_details, "WWMI-DX12 Add-on", self.deploy)
-        self.card_addon.grid(row=1, column=1, padx=(8, 0), sticky="ew")
-
-        self._update_hero_mode()
-        self._update_mode_specific()
-
-    def _mode_card(self, parent, column: int, key: str, title: str, desc: str) -> None:
-        glyphs = {"dx11": "▤", "overtone": "✦", "dx12": "▣"}
-        badges = {"dx11": "推荐", "overtone": "衣柜", "dx12": "原生"}
-        subs = {
-            "dx11": "XXMI · 3DMigoto · ReShade",
-            "overtone": "Timbre 原生 · 衣柜 · 热重载",
-            "dx12": "原生 DX12 · ReShade · add-on",
-        }
-        badge_text = badges.get(key, "")
-        badge_hl = key == "dx11"
-
-        frame = FlatFrame(
-            parent,
-            corner_radius=0,
-            fg_color=T.WHITE,
-            border_width=T.BORDER_W,
-            border_color=T.BLACK,
+        self.status = _StatusProxy(self, "")
+        self.progress = _ProgressProxy(self)
+        self.tier_segment = _SegmentedProxy(
+            self, ["UHD", "HD", "SD"], self.tier_var, self._on_tier
         )
-        frame.grid(row=0, column=column, sticky="nsew", padx=(0 if column == 0 else 10, 0))
-        frame.grid_columnconfigure(0, weight=1)
+        self.tier_hint = _StatusProxy(self, "")
+        self.follow_tier_check = _CheckProxy(
+            self,
+            "实验：不传 -krqlv，跟随游戏档位（已知会让封装卡在启动前，别开）",
+            self.follow_tier_var,
+            self._on_follow_tier,
+        )
+        self.auto_fallback_check = _CheckProxy(
+            self,
+            "启动后 2 分钟内因资源图集缺失崩溃时，自动换档重试",
+            self.auto_fallback_var,
+            self._on_tier_fallback,
+        )
+        self.hero_status_chip = _ChipProxy(
+            self, "环境检测中", T.BLACK, T.WHITE
+        )
+        self.hero_mods_chip = _ChipProxy(self, "Mod 0 个", T.BLACK, T.WHITE)
+        self.hero_game_chip = _ChipProxy(self, "游戏 检测中", T.BLACK, T.WHITE)
 
-        top = FlatFrame(frame, fg_color="transparent")
-        top.grid(row=0, column=0, sticky="ew", padx=18, pady=(16, 10))
-        top.grid_columnconfigure(0, weight=1)
-        icon_frame = FlatFrame(
-            top, width=46, height=46, fg_color=T.WHITE,
-            border_width=T.BORDER_W, border_color=T.BLACK, corner_radius=0,
-        )
-        icon_frame.grid(row=0, column=0, sticky="w")
-        icon_frame.grid_propagate(False)
-        icon_label = FlatLabel(
-            icon_frame, text=glyphs.get(key, "◆"),
-            font=ctk.CTkFont(size=20, weight="bold"),
-            fg_color=T.WHITE, text_color=T.BLACK,
-        )
-        icon_label.place(relx=0.5, rely=0.5, anchor="center")
+        self.card_game = _StatusCardProxy(self, "游戏目录", self.open_settings)
+        self.card_wwmi = _StatusCardProxy(self, "WWMI 目录", self.open_settings)
+        self.card_reshade = _StatusCardProxy(self, "ReShade 滤镜", self.open_settings)
+        self.card_addon = _StatusCardProxy(self, "WWMI-DX12 Add-on", self.deploy)
+        self._cards = [self.card_game, self.card_wwmi, self.card_reshade, self.card_addon]
 
-        check_frame = FlatFrame(
-            top, width=26, height=26, fg_color=T.WHITE,
-            border_width=T.BORDER_W, border_color=T.BLACK, corner_radius=0,
-        )
-        check_frame.grid(row=0, column=1, sticky="ne")
-        check_frame.grid_propagate(False)
-        check_mark = FlatLabel(
-            check_frame, text="", font=ctk.CTkFont(size=14, weight="bold"),
-            fg_color="transparent", text_color=T.WHITE,
-        )
-        check_mark.place(relx=0.5, rely=0.5, anchor="center")
+        self.mode_cards = {}
+        for key, title, _desc in MODE_OPTIONS:
+            if self._overtone_only and key != "overtone":
+                continue
+            self.mode_cards[key] = {
+                "key": key,
+                "title": title,
+                "frame": None,
+            }
 
-        name_row = FlatFrame(frame, fg_color="transparent")
-        name_row.grid(row=1, column=0, sticky="ew", padx=18)
-        clean_title = title.replace("（推荐）", "").replace(" 版本", "")
-        title_label = FlatLabel(
-            name_row, text=clean_title, anchor="w",
-            font=T.Fonts.section, text_color=T.BLACK,
-        )
-        title_label.pack(side="left")
-        badge = FlatLabel(
-            name_row, text=badge_text, height=26, corner_radius=0,
-            font=T.Fonts.small,
-            fg_color=T.YELLOW if badge_hl else T.BLACK,
-            text_color=T.BLACK if badge_hl else T.WHITE,
-        )
-        badge.pack(side="left", padx=(10, 0))
-
-        sub_label = FlatLabel(
-            frame, text=subs.get(key, desc), anchor="w", justify="left",
-            font=T.Fonts.body, text_color=T.BLACK, fg_color=T.WHITE,
-        )
-        sub_label.grid(row=2, column=0, sticky="ew", padx=18, pady=(10, 16))
-
-        card = {
-            "frame": frame,
-            "top": top,
-            "icon_frame": icon_frame,
-            "icon": icon_label,
-            "check_frame": check_frame,
-            "check_mark": check_mark,
-            "name_row": name_row,
-            "title": title_label,
-            "badge": badge,
-            "badge_hl": badge_hl,
-            "sub": sub_label,
-        }
-        self.mode_cards[key] = card
-        widgets = [
-            frame, top, icon_frame, icon_label, check_frame, check_mark,
-            name_row, title_label, badge, sub_label,
-        ]
-        for widget in widgets:
-            widget.configure(cursor="hand2")
-            widget.bind("<Button-1>", lambda _e, k=key: self._select_mode(k))
-            widget.bind("<Enter>", lambda _e, k=key: self._hover_mode(k, True))
-            widget.bind("<Leave>", lambda _e, k=key: self._hover_mode(k, False))
-        self._paint_mode_card(card, self.mode_var.get() == key, self.mode_var.get() == key)
-
-    def _paint_mode_card(self, card, active: bool, dark: bool) -> None:
-        visual = (bool(active), bool(dark))
-        if card.get("_painted") == visual:
-            return
-        card["_painted"] = visual
+        self.bind("<Configure>", self._on_canvas_configure)
+        self.bind("<Button-1>", self._on_mouse_down)
+        self.bind("<B1-Motion>", self._on_mouse_drag)
+        self.bind("<ButtonRelease-1>", self._on_mouse_up)
+        self.bind("<Motion>", self._on_motion)
+        self.bind("<Leave>", self._on_leave)
+        self.bind("<MouseWheel>", self._on_wheel)
         try:
-            dark_bg = T.BLACK if dark else T.WHITE
-            card["frame"].configure(fg_color=dark_bg)
-            card["top"].configure(fg_color=dark_bg)
-            card["name_row"].configure(fg_color=dark_bg)
-            card["title"].configure(
-                text_color=T.WHITE if dark else T.BLACK,
-                fg_color=dark_bg,
-            )
-            card["sub"].configure(
-                text_color=T.WHITE if dark else T.BLACK,
-                fg_color=dark_bg,
-            )
-            card["icon_frame"].configure(border_color=T.WHITE if dark else T.BLACK)
-            check_bg = T.PINK if active else (T.BLACK if dark else T.WHITE)
-            card["check_frame"].configure(
-                fg_color=check_bg,
-                border_color=T.PINK if active else (T.WHITE if dark else T.BLACK),
-            )
-            card["check_mark"].configure(
-                text="✓" if dark else "", text_color=T.WHITE, fg_color=check_bg
-            )
-            if card["badge_hl"]:
-                card["badge"].configure(fg_color=T.YELLOW, text_color=T.BLACK)
-            else:
-                card["badge"].configure(
-                    fg_color=T.WHITE if dark else T.BLACK,
-                    text_color=T.BLACK if dark else T.WHITE,
-                )
+            self.bind_all("<MouseWheel>", self._on_global_wheel, add="+")
         except Exception:
             pass
+        self._redraw()
+
+    def _chip(self, parent, text, bg, fg):
+        return _ChipProxy(self, text, bg, fg)
+
+    def _set_chip(self, chip, text, bg, fg) -> None:
+        state = (text, bg, fg)
+        if getattr(chip, "_flat_chip_state", None) == state:
+            return
+        chip._flat_chip_state = state
+        chip.text = str(text)
+        chip.bg = bg
+        chip.fg = fg
+        self._request_redraw()
+
+    def _update_hero_mode(self) -> None:
+        return
+
+    def _update_mode_specific(self) -> None:
+        self._request_redraw()
+
+    def _highlight_mode(self, key: str) -> None:
+        self._request_redraw()
+
+    def _paint_mode_card(self, card, active: bool, dark: bool) -> None:
+        self._request_redraw()
 
     def _hover_mode(self, key: str, hovering: bool) -> None:
         if self._busy or key not in self.mode_cards:
             return
         if self.mode_var.get() == key:
             return
-        self._paint_mode_card(self.mode_cards[key], False, hovering)
+        new_key = ("mode", key) if hovering else None
+        if new_key != self._hover_key:
+            self._hover_key = new_key
+            self._request_redraw()
 
-    def _highlight_mode(self, key: str) -> None:
-        for name, card in self.mode_cards.items():
-            self._paint_mode_card(card, name == key, name == key)
-        self._update_hero_mode()
+    def _select_tier(self, value: str) -> None:
+        if self.tier_segment.state == "disabled":
+            return
+        self.tier_var.set(value)
+        self._on_tier(value)
+        self._request_redraw()
 
-    def _update_hero_mode(self) -> None:
-        key = self.mode_var.get()
-        if getattr(self, "_hero_mode_key", None) == key:
+    def _toggle_check(self, which: str) -> None:
+        proxy = (
+            self.follow_tier_check
+            if which == "follow"
+            else self.auto_fallback_check
+        )
+        if proxy.state == "disabled":
             return
-        self._hero_mode_key = key
-        if not hasattr(self, "hero_mode_name"):
+        try:
+            proxy.variable.set(not bool(proxy.variable.get()))
+        except Exception:
             return
-        glyphs = {"dx11": "▤", "overtone": "✦", "dx12": "▣"}
-        tags_map = {
-            "dx11": ("3DMigoto", "ReShade", "DLSS5"),
-            "overtone": ("Timbre 原生", "按角色", "热重载"),
-            "dx12": ("DX12", "WWMI", "ReShade"),
-        }
-        desc_map = {item[0]: item[2] for item in MODE_OPTIONS}
-        if not hasattr(self, "hero_mode_name"):
-            return
-        self.hero_mode_icon.configure(text=glyphs.get(key, "◆"))
-        self.hero_mode_name.configure(text=MODE_LABELS.get(key, "DX11 XXMI"))
-        self.hero_mode_desc.configure(text=desc_map.get(key, ""))
-        tags = tags_map.get(key, ())
-        boxes = getattr(self, "_hero_tag_widgets", None)
-        if boxes is None:
-            boxes = []
-            for index in range(3):
-                box = FlatFrame(
-                    self.hero_tags, fg_color=T.BLACK, height=24,
-                    border_width=T.BORDER_W, border_color=T.WHITE, corner_radius=0,
-                )
-                box.grid(
-                    row=0, column=index, sticky="nsew",
-                    padx=(0 if index == 0 else 4, 0),
-                )
-                box.grid_propagate(False)
-                label = FlatLabel(
-                    box, text="", height=20, font=T.Fonts.small,
-                    fg_color=T.BLACK, text_color=T.WHITE, corner_radius=0,
-                )
-                label.pack(fill="both", expand=True)
-                boxes.append((box, label))
-            self._hero_tag_widgets = boxes
-        for index, (box, label) in enumerate(boxes):
-            text = tags[index] if index < len(tags) else ""
-            try:
-                label.configure(text=text)
-            except Exception:
-                pass
+        if proxy.command is not None:
+            proxy.command()
+        self._request_redraw()
 
-    def _update_mode_specific(self) -> None:
-        overtone = self.mode_var.get() == "overtone"
-        if getattr(self, "_overtone_specific", None) == overtone:
+    # ---------------------------------------------------------------- redraw
+    def _request_redraw(self) -> None:
+        if self._redraw_job is not None:
             return
-        self._overtone_specific = overtone
-        for widget in (self.follow_tier_check, self.auto_fallback_check):
-            try:
-                if overtone:
-                    widget.grid()
+        try:
+            self._redraw_job = self.after_idle(self._do_redraw)
+        except Exception:
+            self._do_redraw()
+
+    def _do_redraw(self) -> None:
+        self._redraw_job = None
+        self._redraw()
+
+    def _on_canvas_configure(self, event) -> None:
+        if event.widget is not self:
+            return
+        self._redraw()
+
+    def _font_str(self, font) -> str:
+        name = getattr(font, "name", None)
+        if isinstance(name, str) and name:
+            return name
+        return str(font)
+
+    def _tw(self, text: str, font) -> int:
+        key = (id(font), text)
+        cached = self._measure_cache.get(key)
+        if cached is not None:
+            return cached
+        try:
+            if hasattr(font, "measure"):
+                width = int(font.measure(text))
+            else:
+                width = len(text) * 8
+        except Exception:
+            width = len(text) * 8
+        self._measure_cache[key] = width
+        return width
+
+    def _wrap_height(self, text: str, font, max_width: int) -> int:
+        try:
+            item = self.create_text(
+                0, 0, text=text, font=self._font_str(font),
+                anchor="nw", width=max(10, int(max_width)), justify="left",
+            )
+            bb = self.bbox(item)
+            self.delete(item)
+            if bb:
+                return int(bb[3] - bb[1] + 1)
+        except Exception:
+            pass
+        lines = self._wrap_lines(text, font, max_width)
+        return len(lines) * self._lh(font)
+
+    @staticmethod
+    def _lh(font) -> int:
+        try:
+            if hasattr(font, "metrics"):
+                return int(font.metrics("linespace"))
+        except Exception:
+            pass
+        return 16
+
+    def _wrap_lines(self, text: str, font, max_width: int) -> list[str]:
+        lines: list[str] = []
+        for para in str(text).split("\n"):
+            if not para:
+                lines.append("")
+                continue
+            cur = ""
+            for ch in para:
+                if cur and self._tw(cur + ch, font) > max_width:
+                    lines.append(cur)
+                    cur = ch
                 else:
-                    widget.grid_remove()
+                    cur += ch
+            lines.append(cur)
+        return lines or [""]
+
+    def _ellipsis(self, text: str, font, max_width: int) -> str:
+        if max_width <= 4 or not text:
+            return ""
+        if self._tw(text, font) <= max_width:
+            return text
+        out = str(text)
+        while out and self._tw(out + "…", font) > max_width:
+            out = out[:-1]
+        return (out + "…") if out else ""
+
+    def _draw_chip(self, x: int, y: int, chip: _ChipProxy, anchor_right: bool = False):
+        font = T.Fonts.label
+        tw = self._tw(chip.text, font)
+        w = max(40, tw + 24)
+        h = 30
+        x0 = x - w if anchor_right else x
+        self.create_rectangle(x0, y, x0 + w, y + h, fill=chip.bg, outline=chip.bg)
+        self.create_text(
+            x0 + w / 2.0, y + h / 2.0, text=chip.text,
+            font=self._font_str(font), fill=chip.fg, anchor="center",
+        )
+        return w
+
+    def _add_region(self, x0, y0, x1, y1, key, callback, enabled=True) -> None:
+        self._regions.append((x0, y0, x1, y1, key, callback, bool(enabled)))
+
+    def _redraw(self) -> None:
+        try:
+            if not self.winfo_exists():
+                return
+        except Exception:
+            return
+        width = int(self.winfo_width())
+        height = int(self.winfo_height())
+        if width <= 10 or height <= 10:
+            return
+        self.delete("all")
+        self._regions.clear()
+        gutter = 12
+        cw = max(120, width - gutter)
+        mode = self.mode_var.get()
+        overtone = mode == "overtone"
+        hover = self._hover_key
+        h = int(self._scroll)
+
+        # ---------------- hero
+        y = 0
+        title_font = T.Fonts.display
+        title_lh = self._lh(title_font)
+        pad = 24
+        top = 16
+        self.create_text(
+            pad, top, text="鸣潮", font=self._font_str(title_font), fill=T.BLACK, anchor="nw"
+        )
+        w1 = self._tw("鸣潮", title_font)
+        hl_x = pad + w1 + 8
+        hl_text = "启动台"
+        tw_hl = self._tw(hl_text, title_font)
+        self.create_rectangle(
+            hl_x, top, hl_x + tw_hl + 16, top + title_lh + 2,
+            fill=T.YELLOW, outline=T.YELLOW,
+        )
+        self.create_text(
+            hl_x + 8, top + 1, text=hl_text,
+            font=self._font_str(title_font), fill=T.BLACK, anchor="nw",
+        )
+        self._draw_chip(cw - pad, top + max(0, (title_lh - 30) // 2), self.hero_status_chip, anchor_right=True)
+        meta_y = top + title_lh + 16
+        w_mods = self._draw_chip(pad, meta_y, self.hero_mods_chip)
+        self._draw_chip(pad + w_mods + 10, meta_y, self.hero_game_chip)
+        hero_bottom = meta_y + 30 + 18
+        self.create_rectangle(0, 0, cw, hero_bottom, outline=T.BLACK, width=T.BORDER_W)
+        y = hero_bottom
+
+        # ---------------- mode cards
+        cards_top = y + 18
+        keys = [k for k in ("dx11", "overtone", "dx12") if k in self.mode_cards]
+        n = max(1, len(keys))
+        gap = 10
+        card_w = int((cw - gap * (n - 1)) / n)
+        title_font = T.Fonts.section
+        sub_font = T.Fonts.body
+        title_lh = self._lh(title_font)
+        sub_lh = self._lh(sub_font)
+        card_h = 18 + 46 + 12 + title_lh + 8 + sub_lh + 16
+        for index, key in enumerate(keys):
+            x0 = index * (card_w + gap)
+            y0 = cards_top
+            x1 = x0 + card_w
+            y1 = y0 + card_h
+            active = key == mode
+            hovered = hover == ("mode", key) and not active and not self._busy
+            dark = active or hovered
+            dark_bg = T.BLACK if dark else T.WHITE
+            fg = T.WHITE if dark else T.BLACK
+            self.create_rectangle(
+                x0, y0, x1, y1, fill=dark_bg, outline=T.BLACK, width=T.BORDER_W
+            )
+            # icon box
+            ix0, iy0 = x0 + 18, y0 + 16
+            self.create_rectangle(
+                ix0, iy0, ix0 + 46, iy0 + 46,
+                fill=T.WHITE, outline=T.WHITE if dark else T.BLACK,
+                width=T.BORDER_W,
+            )
+            self.create_text(
+                ix0 + 23, iy0 + 23,
+                text=self._MODE_GLYPHS.get(key, "◆"),
+                font=self._font_str(self._icon_font), fill=T.BLACK, anchor="center",
+            )
+            # check box
+            cx1, cy0 = x1 - 18 - 26, y0 + 16
+            check_bg = T.PINK if active else (T.BLACK if dark else T.WHITE)
+            check_outline = T.PINK if active else (T.WHITE if dark else T.BLACK)
+            self.create_rectangle(
+                cx1, cy0, cx1 + 26, cy0 + 26,
+                fill=check_bg, outline=check_outline, width=T.BORDER_W,
+            )
+            if dark:
+                self.create_text(
+                    cx1 + 13, cy0 + 13, text="✓",
+                    font=self._font_str(self._check_font), fill=T.WHITE, anchor="center",
+                )
+            name_y = y0 + 18 + 46 + 12
+            clean_title = self.mode_cards[key]["title"].replace("（推荐）", "").replace(" 版本", "")
+            badge_text = self._MODE_BADGES.get(key, "")
+            badge_font = T.Fonts.small
+            bw = (self._tw(badge_text, badge_font) + 16) if badge_text else 0
+            credit_w = card_w - 36
+            title_max = max(24, credit_w - (bw + 10 if bw else 0))
+            clean_title = self._ellipsis(clean_title, title_font, title_max)
+            self.create_text(
+                x0 + 18, name_y, text=clean_title,
+                font=self._font_str(title_font), fill=fg, anchor="nw",
+            )
+            title_w = self._tw(clean_title, title_font)
+            bh = 24
+            bx = min(x0 + 18 + title_w + 10, x1 - 18 - bw)
+            by = name_y + 2
+            if key == "dx11":
+                badge_bg, badge_fg = T.YELLOW, T.BLACK
+            else:
+                badge_bg = T.WHITE if dark else T.BLACK
+                badge_fg = T.BLACK if dark else T.WHITE
+            if badge_text:
+                self.create_rectangle(bx, by, bx + bw, by + bh, fill=badge_bg, outline=badge_bg)
+                self.create_text(
+                    bx + bw / 2.0, by + bh / 2.0, text=badge_text,
+                    font=self._font_str(badge_font), fill=badge_fg, anchor="center",
+                )
+            sub_y = name_y + title_lh + 8
+            self.create_text(
+                x0 + 18, sub_y,
+                text=self._ellipsis(self._MODE_SUBS.get(key, ""), sub_font, credit_w),
+                font=self._font_str(sub_font), fill=fg, anchor="nw",
+            )
+            enabled = (not self._busy) and (not self._overtone_only or key == "overtone")
+            self._add_region(
+                x0, y0, x1, y1, ("mode", key),
+                lambda k=key: self._select_mode(k), enabled,
+            )
+        y = cards_top + card_h
+
+        # ---------------- quality options
+        opts_top = y + 16
+        row_h = 64
+        extra = 0
+        if overtone:
+            extra = 2 * 38 + 12
+        opts_bottom = opts_top + row_h + extra
+        self.create_rectangle(
+            0, opts_top, cw, opts_bottom, outline=T.BLACK, width=T.BORDER_W
+        )
+        cy = opts_top + row_h / 2.0
+        lbl_font = T.Fonts.section
+        self.create_text(20, cy, text="画质", font=self._font_str(lbl_font), fill=T.BLACK, anchor="w")
+        seg_x = 20 + self._tw("画质", lbl_font) + 14
+        cell_w, cell_h = 88, 40
+        seg_y = opts_top + (row_h - cell_h) / 2.0
+        values = list(self.tier_segment.values or ["UHD", "HD", "SD"])
+        current_tier = self.tier_var.get()
+        seg_enabled = self.tier_segment.state != "disabled"
+        for idx, value in enumerate(values):
+            x0 = seg_x + idx * cell_w
+            x1 = x0 + cell_w
+            selected = value == current_tier
+            hovered = hover == ("tier", value) and not selected and seg_enabled
+            fill = T.BLACK if selected else (T.WHITE if not hovered else T.BLACK)
+            fg = T.WHITE if selected or hovered else T.BLACK
+            self.create_rectangle(x0, seg_y, x1, seg_y + cell_h, fill=fill, outline=fill)
+            self.create_text(
+                x0 + cell_w / 2.0, seg_y + cell_h / 2.0, text=value,
+                font=self._font_str(T.Fonts.button), fill=fg, anchor="center",
+            )
+            self._add_region(
+                x0, seg_y, x1, seg_y + cell_h, ("tier", value),
+                lambda v=value: self._select_tier(v), seg_enabled,
+            )
+        hint_x = seg_x + len(values) * cell_w + 16
+        hint_text = self.tier_hint.text
+        if hint_text and hint_x < cw - 20:
+            self.create_text(
+                hint_x, cy, text=hint_text, font=self._font_str(T.Fonts.small),
+                fill=T.BLACK, anchor="w",
+                width=max(40, cw - 16 - hint_x),
+            )
+        if overtone:
+            check_font = T.Fonts.small
+            check_lh = self._lh(check_font)
+            check_top = opts_top + row_h + 1
+            for row, (proxy, which) in enumerate(
+                ((self.follow_tier_check, "follow"), (self.auto_fallback_check, "auto"))
+            ):
+                row_y = check_top + row * 38
+                box_x = 20
+                box_y = row_y + max(0, (check_lh - 20) // 2)
+                checked = bool(proxy.variable.get())
+                enabled = proxy.state != "disabled"
+                hovered = hover == ("check", which) and enabled
+                fill = T.BLACK if checked else T.WHITE
+                outline = T.PINK if hovered else T.BLACK
+                self.create_rectangle(
+                    box_x, box_y, box_x + 20, box_y + 20,
+                    fill=fill, outline=outline, width=T.BORDER_W,
+                )
+                if checked:
+                    self.create_text(
+                        box_x + 10, box_y + 10, text="✓",
+                        font=self._font_str(self._check_font), fill=T.WHITE, anchor="center",
+                    )
+                self.create_text(
+                    box_x + 30, row_y + check_lh / 2.0,
+                    text=proxy.text, font=self._font_str(check_font), fill=T.BLACK, anchor="w",
+                )
+                self._add_region(
+                    box_x, row_y, cw - 16, row_y + check_lh + 4,
+                    ("check", which),
+                    lambda w=which: self._toggle_check(w), enabled,
+                )
+        y = opts_bottom
+
+        # ---------------- primary button
+        btn_top = y + 18
+        btn_h = 64
+        enabled = self.primary.state != "disabled" and self.primary.visible
+        hovered = hover == "primary" and enabled
+        bg = T.WHITE if hovered else T.BLACK
+        fg = T.BLACK if hovered else T.WHITE
+        self.create_rectangle(
+            0, btn_top, cw, btn_top + btn_h, fill=bg, outline=T.BLACK, width=T.BORDER_W
+        )
+        self.create_text(
+            cw / 2.0, btn_top + btn_h / 2.0, text=self.primary.text,
+            font=self._font_str(T.Fonts.hero_button), fill=fg, anchor="center",
+        )
+        self._add_region(
+            0, btn_top, cw, btn_top + btn_h, "primary",
+            self.primary.invoke, enabled,
+        )
+        y = btn_top + btn_h
+
+        # ---------------- status / progress / download
+        if self.status.text:
+            y += 12
+            item = self.create_text(
+                0, y, text=self.status.text, font=self._font_str(T.Fonts.body),
+                fill=T.BLACK, anchor="nw", width=cw, justify="left",
+            )
+            bb = self.bbox(item)
+            if bb:
+                y = bb[3]
+            else:
+                y += self._lh(T.Fonts.body)
+        if self.progress.visible:
+            y += 8
+            bar_h = 6
+            self.create_rectangle(0, y, cw, y + bar_h, fill=T.WHITE, outline=T.BLACK, width=1)
+            if self.progress.mode == "determinate":
+                frac = max(0.0, min(1.0, self.progress.value))
+                if frac > 0:
+                    self.create_rectangle(0, y, int(cw * frac), y + bar_h, fill=T.BLACK, outline=T.BLACK)
+            else:
+                self.create_rectangle(0, y, int(cw * 0.35), y + bar_h, fill=T.BLACK, outline=T.BLACK)
+            y += bar_h
+        if self.download.visible:
+            y += 10
+            dh = 46
+            enabled = self.download.state != "disabled"
+            hovered = hover == "download" and enabled
+            bg = T.BLACK if hovered else T.WHITE
+            fg = T.WHITE if hovered else T.BLACK
+            self.create_rectangle(
+                0, y, cw, y + dh, fill=bg, outline=T.BLACK, width=T.BORDER_W
+            )
+            self.create_text(
+                cw / 2.0, y + dh / 2.0, text=self.download.text,
+                font=self._font_str(T.Fonts.button), fill=fg, anchor="center",
+            )
+            self._add_region(0, y, cw, y + dh, "download", self.download.invoke, enabled)
+            y += dh
+
+        # ---------------- quick actions
+        y += 16
+        qh = 48
+        qgap = 8
+        qw = int((cw - 3 * qgap) / 4)
+        quick = [
+            ("✦  一键修复", self.repair),
+            ("◷  一键回退", self.rollback),
+            ("↓  导出诊断", self.export_diagnostics),
+            ("›_  打开日志", self.open_logs),
+        ]
+        for idx, (text, command) in enumerate(quick):
+            x0 = idx * (qw + qgap)
+            x1 = x0 + qw
+            hovered = hover == ("quick", idx)
+            bg = T.BLACK if hovered else T.WHITE
+            fg = T.WHITE if hovered else T.BLACK
+            self.create_rectangle(
+                x0, y, x1, y + qh, fill=bg, outline=T.BLACK, width=T.BORDER_W
+            )
+            self.create_text(
+                (x0 + x1) / 2.0, y + qh / 2.0, text=text,
+                font=self._font_str(T.Fonts.button), fill=fg, anchor="center",
+            )
+            self._add_region(x0, y, x1, y + qh, ("quick", idx), command, True)
+        y += qh
+
+        # ---------------- environment section
+        y += 22
+        header_font = T.Fonts.section
+        header_lh = self._lh(header_font)
+        ready_count = sum(1 for card in self._cards if card.ok is True)
+        self.create_text(0, y, text="运行环境", font=self._font_str(header_font), fill=T.BLACK, anchor="nw")
+        self.create_text(
+            cw, y + header_lh / 2.0, text=f"{ready_count} / 4 项就绪",
+            font=self._font_str(T.Fonts.small), fill=T.BLACK, anchor="e",
+        )
+        line_y = y + header_lh + 8
+        self.create_rectangle(0, line_y, cw, line_y + T.BORDER_W, fill=T.BLACK, outline=T.BLACK)
+        y = line_y + T.BORDER_W + 14
+
+        gap = 10
+        col_w = int((cw - gap) / 2)
+        title_font = T.Fonts.label
+        detail_font = T.Fonts.small
+        title_lh = self._lh(title_font)
+        detail_lh = self._lh(detail_font)
+        fix_w, fix_h = 64, 30
+        for row_idx in range(2):
+            row_cards = self._cards[row_idx * 2: row_idx * 2 + 2]
+            heights = []
+            for card in row_cards:
+                has_fix = bool(card.fix_text and card.fix_command)
+                detail_w = col_w - 40 - 14 - (fix_w + 14 if has_fix else 0)
+                detail_h = self._wrap_height(card.detail, detail_font, max(40, detail_w))
+                ch = 12 + title_lh + 2 + detail_h + 12
+                heights.append(max(54, ch))
+            row_h_actual = max(heights) if heights else 54
+            for col_idx, card in enumerate(row_cards):
+                x0 = col_idx * (col_w + gap)
+                x1 = x0 + col_w
+                y0 = y
+                y1 = y0 + row_h_actual
+                self.create_rectangle(
+                    x0, y0, x1, y1, outline=T.BLACK, width=T.BORDER_W, fill=T.WHITE
+                )
+                if card.ok is True:
+                    dot_color = T.MINT
+                elif card.ok is False:
+                    dot_color = T.OCHRE if card.warn else T.PINK
+                else:
+                    dot_color = T.BLACK
+                self.create_text(
+                    x0 + 16, y0 + 14, text="■", font=self._font_str(self._dot_font),
+                    fill=dot_color, anchor="nw",
+                )
+                self.create_text(
+                    x0 + 40, y0 + 12, text=card.title, font=self._font_str(title_font),
+                    fill=T.BLACK, anchor="nw",
+                )
+                has_fix = bool(card.fix_text and card.fix_command)
+                detail_w = col_w - 40 - 14 - (fix_w + 14 if has_fix else 0)
+                self.create_text(
+                    x0 + 40, y0 + 12 + title_lh + 2, text=card.detail,
+                    font=self._font_str(detail_font), fill=T.BLACK, anchor="nw",
+                    width=max(40, detail_w), justify="left",
+                )
+                if has_fix:
+                    fx1 = x1 - 14
+                    fx0 = fx1 - fix_w
+                    fy0 = y0 + (row_h_actual - fix_h) / 2.0
+                    fy1 = fy0 + fix_h
+                    key = ("card_fix", row_idx * 2 + col_idx)
+                    hovered = hover == key
+                    fbg = T.BLACK if hovered else T.WHITE
+                    ffg = T.WHITE if hovered else T.BLACK
+                    self.create_rectangle(
+                        fx0, fy0, fx1, fy1, fill=fbg, outline=T.BLACK, width=T.BORDER_W
+                    )
+                    self.create_text(
+                        (fx0 + fx1) / 2.0, (fy0 + fy1) / 2.0,
+                        text=card.fix_text, font=self._font_str(T.Fonts.small),
+                        fill=ffg, anchor="center",
+                    )
+                    cb = card.fix_command
+                    self._add_region(fx0, fy0, fx1, fy1, key, cb, True)
+            y += row_h_actual + gap
+        content_h = y + 16
+        self._content_height = content_h
+        max_scroll = max(0, content_h - height)
+        self._scroll = max(0, min(self._scroll, max_scroll))
+        if self._scroll:
+            # shift all content items up by scroll offset
+            self.move("all", 0, -self._scroll)
+        # ---------------- scrollbar
+        if content_h > height:
+            track_x0 = width - 10
+            track_x1 = width - 4
+            thumb_h = max(32, int(height * height / content_h))
+            max_thumb_top = max(0, height - thumb_h)
+            thumb_top = int(self._scroll / max_scroll * max_thumb_top) if max_scroll else 0
+            self._scroll_thumb = (thumb_top, thumb_top + thumb_h)
+            color = "#8a8a8a" if self._scroll_dragging or hover == "scrollbar" else "#c4c4c4"
+            self.create_rectangle(
+                track_x0, thumb_top, track_x1, thumb_top + thumb_h,
+                fill=color, outline=color,
+            )
+        else:
+            self._scroll_thumb = (0.0, 0.0)
+
+    # ------------------------------------------------------------- events
+    def _hit_region(self, event):
+        y_content = event.y + self._scroll
+        for x0, y0, x1, y1, key, callback, enabled in reversed(self._regions):
+            if x0 <= event.x <= x1 and y0 <= y_content <= y1:
+                if enabled:
+                    return key, callback
+                return None
+        return None
+
+    def _on_motion(self, event) -> None:
+        width = int(self.winfo_width())
+        height = int(self.winfo_height())
+        if self._content_height > height and event.x >= width - 12:
+            if self._hover_key != "scrollbar":
+                self._hover_key = "scrollbar"
+                self._request_redraw()
+            try:
+                self.configure(cursor="hand2")
             except Exception:
                 pass
+            return
+        key = None
+        y_content = event.y + self._scroll
+        for x0, y0, x1, y1, rkey, callback, enabled in reversed(self._regions):
+            if x0 <= event.x <= x1 and y0 <= y_content <= y1:
+                key = rkey if enabled else None
+                break
+        if key != self._hover_key:
+            self._hover_key = key
+            self._request_redraw()
+        try:
+            self.configure(cursor="hand2" if key is not None else "arrow")
+        except Exception:
+            pass
+
+    def _on_leave(self, _event=None) -> None:
+        if self._hover_key is not None and not self._scroll_dragging:
+            self._hover_key = None
+            self._request_redraw()
+
+    def _scroll_to_thumb_top(self, thumb_top: float) -> None:
+        height = max(1, int(self.winfo_height()))
+        content_h = max(height, self._content_height)
+        max_scroll = max(0, content_h - height)
+        thumb_top_s, thumb_bottom_s = self._scroll_thumb
+        thumb_h = max(1.0, thumb_bottom_s - thumb_top_s)
+        max_thumb_top = max(1.0, height - thumb_h)
+        frac = max(0.0, min(1.0, thumb_top / max_thumb_top))
+        self._scroll = int(round(frac * max_scroll))
+        self._redraw()
+
+    def _on_mouse_down(self, event):
+        width = int(self.winfo_width())
+        height = int(self.winfo_height())
+        if self._content_height > height and event.x >= width - 12:
+            top, bottom = self._scroll_thumb
+            if top <= event.y <= bottom:
+                self._scroll_drag_offset = event.y - top
+            else:
+                thumb_h = max(1.0, bottom - top)
+                self._scroll_drag_offset = thumb_h / 2.0
+            self._scroll_dragging = True
+            self._hover_key = "scrollbar"
+            self._scroll_to_thumb_top(event.y - self._scroll_drag_offset)
+            return "break"
+        hit = self._hit_region(event)
+        if hit is not None:
+            _key, callback = hit
+            try:
+                callback()
+            except Exception:
+                log_error("启动页控件回调失败", None)
+            return "break"
+        return None
+
+    def _on_mouse_drag(self, event):
+        if not self._scroll_dragging:
+            return None
+        self._scroll_to_thumb_top(event.y - self._scroll_drag_offset)
+        return "break"
+
+    def _on_mouse_up(self, _event=None):
+        if self._scroll_dragging:
+            self._scroll_dragging = False
+            self._request_redraw()
+        return None
+
+    def _on_global_wheel(self, event):
+        try:
+            if not self.winfo_exists() or not self.winfo_ismapped():
+                return None
+            if getattr(self.window, "_current", None) != "launch":
+                return None
+            widget = self.winfo_containing(event.x_root, event.y_root)
+            if widget is None:
+                return None
+            path = str(widget)
+            own = str(self)
+            if path != own and not path.startswith(own + "."):
+                return None
+            return self._on_wheel(event)
+        except Exception:
+            return None
+
+    def _on_wheel(self, event):
+        height = int(self.winfo_height())
+        if self._content_height <= height:
+            return None
+        delta = getattr(event, "delta", 0)
+        steps = int(-delta / 120) if delta else 0
+        if steps == 0:
+            steps = -1 if delta > 0 else 1
+        max_scroll = max(0, self._content_height - height)
+        new_scroll = max(0, min(max_scroll, self._scroll + steps * 48))
+        if new_scroll != self._scroll:
+            self._scroll = new_scroll
+            self._redraw()
+            return "break"
+        return None
 
     # ------------------------------------------------------------------ modes
     def _start_text(self, key: str) -> str:
