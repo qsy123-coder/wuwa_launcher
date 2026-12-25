@@ -74,7 +74,7 @@ def _first_issue(report: "EnvironmentReport", code: str):
 
 class LaunchPage(ctk.CTkFrame):
     def __init__(self, master, window: "AppWindow") -> None:
-        super().__init__(master, fg_color="transparent")
+        super().__init__(master, fg_color=T.WHITE)
         self.window = window
         self.app: "Application" = window.app
         self.title = "启动"
@@ -153,7 +153,7 @@ class LaunchPage(ctk.CTkFrame):
         chip.label.configure(text=text, fg_color=bg, text_color=fg)
 
     def _build(self) -> None:
-        self.body = ctk.CTkScrollableFrame(self, fg_color="transparent")
+        self.body = ctk.CTkScrollableFrame(self, fg_color=T.WHITE)
         self.body.grid(row=0, column=0, sticky="nsew")
         self.body.grid_columnconfigure(0, weight=1)
         body = self.body

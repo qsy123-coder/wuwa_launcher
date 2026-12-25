@@ -19,7 +19,7 @@ class BackupPage(ctk.CTkFrame):
     title = "备份与回退"
 
     def __init__(self, master, window: "AppWindow") -> None:
-        super().__init__(master, fg_color="transparent")
+        super().__init__(master, fg_color=T.WHITE)
         self.window = window
         self.app: "Application" = window.app
         self.grid_columnconfigure(0, weight=1)
@@ -69,6 +69,11 @@ class BackupPage(ctk.CTkFrame):
             return self.app.paths.backups.stat().st_mtime_ns
         except OSError:
             return None
+
+    def prefetch(self) -> None:
+        """Start loading the backup list in the background while hidden."""
+        if not self._populated and not self._loading:
+            self._refresh_list()
 
     def on_show(self) -> None:
         signature = self._backup_signature()

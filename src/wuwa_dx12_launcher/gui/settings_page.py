@@ -50,7 +50,7 @@ class SettingsPage(ctk.CTkFrame):
     title = "设置"
 
     def __init__(self, master, window: "AppWindow") -> None:
-        super().__init__(master, fg_color="transparent")
+        super().__init__(master, fg_color=T.WHITE)
         self.window = window
         self.app: "Application" = window.app
         self.grid_columnconfigure(0, weight=1)
@@ -135,6 +135,7 @@ class SettingsPage(ctk.CTkFrame):
             "维护": self._build_maintenance_tab,
         }
         self.tab_frames: dict[str, ctk.CTkScrollableFrame] = {}
+        self._current_tab = self._tab_names[0]
         self._switch_tab(self._tab_names[0])
 
         footer = ctk.CTkFrame(self, fg_color="transparent")
@@ -168,22 +169,29 @@ class SettingsPage(ctk.CTkFrame):
         self._update_proxy_state()
 
     def warm_tab(self, name: str) -> None:
-        """Build one tab's widgets while hidden (used by idle preloading)."""
+        """Build one tab's widgets and keep it mapped (opaque white)."""
         if name in self.tab_frames:
             return
-        frame = ctk.CTkScrollableFrame(self.tab_body, fg_color="transparent")
+        frame = ctk.CTkScrollableFrame(self.tab_body, fg_color=T.WHITE)
+        frame.grid(row=0, column=0, sticky="nsew")
         self.tab_frames[name] = frame
         builder = self._tab_builders.get(name)
         if builder is not None:
             builder(frame)
+        if name != getattr(self, "_current_tab", name):
+            frame.lower()
 
     def _switch_tab(self, name: str) -> None:
         self.warm_tab(name)
-        for key, frame in self.tab_frames.items():
-            if key == name:
-                frame.grid(row=0, column=0, sticky="nsew")
-            else:
-                frame.grid_remove()
+        self._current_tab = name
+        frame = self.tab_frames[name]
+        # CTkScrollableFrame.grid() 管理的是内部 _parent_frame；升降层必须作用在它上面。
+        parent = getattr(frame, "_parent_frame", frame)
+        parent.tkraise()
+        try:
+            self.update_idletasks()
+        except Exception:
+            pass
 
     def _reload_values(self) -> None:
         config = self.app.config

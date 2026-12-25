@@ -373,9 +373,13 @@ class StatusCard(ctk.CTkFrame):
 
 
 class InlineBanner(ctk.CTkFrame):
-    """Flat notification banner inside the window (no dialog)."""
+    """Flat notification banner inside the window (no dialog).
 
-    def __init__(self, master, **kwargs) -> None:
+    With ``overlay=True`` the banner is placed on top of the page area instead
+    of occupying a grid row, so showing/hiding it never reflows the pages.
+    """
+
+    def __init__(self, master, overlay: bool = False, **kwargs) -> None:
         kwargs.setdefault("corner_radius", 0)
         kwargs.setdefault("fg_color", T.WHITE)
         kwargs.setdefault("border_width", T.BORDER_W)
@@ -384,6 +388,8 @@ class InlineBanner(ctk.CTkFrame):
         self.grid_columnconfigure(1, weight=1)
         self._hide_job: str | None = None
         self._text = ""
+        self._overlay = overlay
+        self._overlay_geometry = (0, 0, 400)
 
         self.dot = ctk.CTkLabel(
             self,
@@ -415,7 +421,19 @@ class InlineBanner(ctk.CTkFrame):
         )
         self.close_button.grid(row=0, column=2, padx=(6, 10), pady=6)
         self.bind("<Configure>", self._on_resize)
-        self.grid_remove()
+        if self._overlay:
+            self.place_forget()
+        else:
+            self.grid_remove()
+
+    def set_overlay_geometry(self, x: int, y: int, width: int) -> None:
+        self._overlay_geometry = (x, y, max(200, width))
+        if self._overlay:
+            try:
+                if self.winfo_manager() == "place":
+                    self.place_configure(x=x, y=y, width=max(200, width))
+            except Exception:
+                pass
 
     def _on_resize(self, event) -> None:
         self._layout()
@@ -464,7 +482,12 @@ class InlineBanner(ctk.CTkFrame):
         self._text = text
         self.dot.configure(text_color=_TONES.get(tone, T.BLACK))
         self.label.configure(text=text)
-        self.grid()
+        if self._overlay:
+            x, y, width = self._overlay_geometry
+            self.place(x=x, y=y, width=max(200, width))
+            self.lift()
+        else:
+            self.grid()
         self.after_idle(self._layout)
         if auto_hide_ms:
             self._hide_job = self.after(auto_hide_ms, self.hide)
@@ -472,7 +495,10 @@ class InlineBanner(ctk.CTkFrame):
     def hide(self) -> None:
         self._hide_job = None
         try:
-            self.grid_remove()
+            if self._overlay:
+                self.place_forget()
+            else:
+                self.grid_remove()
         except Exception:
             pass
 

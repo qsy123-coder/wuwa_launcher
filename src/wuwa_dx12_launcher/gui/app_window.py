@@ -136,35 +136,33 @@ class Sidebar(ctk.CTkFrame):
 
 class PageStack(ctk.CTkFrame):
     def __init__(self, master, window: "AppWindow") -> None:
-        super().__init__(master, fg_color="transparent")
+        super().__init__(master, fg_color=T.WHITE)
         self._window = window
         self._pages: dict[str, ctk.CTkFrame] = {}
+        self._shown_key = ""
         self.grid_rowconfigure(0, weight=1)
         self.grid_columnconfigure(0, weight=1)
 
     def get(self, key: str):
         return self._pages.get(key)
 
-    def warm(self, key: str):
-        """Create a page without raising or firing on_show."""
+    def warm(self, key: str, under: bool = False):
+        """Create a page and keep it mapped underneath the stack."""
         if key in self._pages:
             return self._pages[key]
         page = self._create(key)
         page.grid(row=0, column=0, sticky="nsew")
-        page.lower()
+        if under:
+            page.lower()
         self._pages[key] = page
         return page
 
     def show(self, key: str):
         if key not in self._pages:
-            page = self._create(key)
-            page.grid(row=0, column=0, sticky="nsew")
-            self._pages[key] = page
+            self.warm(key)
         page = self._pages[key]
         page.tkraise()
-        on_show = getattr(page, "on_show", None)
-        if callable(on_show):
-            on_show()
+        self._shown_key = key
         return page
 
     def _create(self, key: str):
@@ -198,6 +196,8 @@ class AppWindow(ctk.CTk):
 
     def __init__(self, app: "Application") -> None:
         super().__init__()
+        # mainloop 之前不调用 update/update_idletasks，窗口会在完整构建后一次性显示。
+        self._ui_ready = False
         self.app = app
         self._log = get_logger()
         ctk.set_appearance_mode("light")
@@ -205,9 +205,9 @@ class AppWindow(ctk.CTk):
         T.Fonts.init()
 
         self.title(f"{APP_NAME}  v{__version__}")
-        self.geometry("1120x760")
-        self.minsize(900, 600)
         self.configure(fg_color=T.WHITE)
+        self._initial_width = self._apply_initial_geometry()
+        self.minsize(900, 600)
         self.grid_columnconfigure(0, weight=0)
         self.grid_columnconfigure(1, weight=1)
         self.grid_rowconfigure(3, weight=1)
@@ -262,11 +262,12 @@ class AppWindow(ctk.CTk):
             row=1, column=1, sticky="ew"
         )
 
-        self.banner = InlineBanner(self)
-        self.banner.grid(
-            row=2, column=1, sticky="ew", padx=T.PAD_PAGE, pady=(16, 0)
+        self.banner = InlineBanner(self, overlay=True)
+        self.banner.set_overlay_geometry(
+            T.SIDEBAR_W + T.PAD_PAGE,
+            T.TOPBAR_H + T.BORDER_W + 8,
+            self._initial_width - T.SIDEBAR_W - 2 * T.PAD_PAGE,
         )
-        self.banner.grid_remove()
 
         self.stack = PageStack(self, self)
         self.stack.grid(
@@ -276,12 +277,24 @@ class AppWindow(ctk.CTk):
 
         self._setup_drop()
         self.protocol("WM_DELETE_WINDOW", self._close)
+        self.bind("<Configure>", self._on_window_configure)
         self._current = "launch"
+        # 先只创建启动页，窗口即可立即显示；其余页面在首帧绘制后按小步
+        # 预热成常驻映射页面，切换时仅 tkraise，无创建、无重排、无残影。
+        self.stack.warm("launch")
         self.navigate("launch")
-        self.after(500, lambda: self._preload_pages(("mods", "settings", "backup"), 0))
+        self._ui_ready = True
+        self._warm_tasks = [
+            ("page", "mods"),
+            ("page", "settings"),
+            ("tab", "滤镜"),
+            ("tab", "网络与高级"),
+            ("tab", "维护"),
+            ("page", "backup"),
+        ]
         if app.startup_error:
             self.after(400, lambda: show_error(self, app.startup_error))
-        self.after(60, self._fit_to_screen)
+        self.after(30, self._warm_next)
 
     def set_env_state(self, text: str, tone: str = "info") -> None:
         colors = {
@@ -296,55 +309,71 @@ class AppWindow(ctk.CTk):
         except Exception:
             pass
 
-    def _preload_pages(self, keys: tuple[str, ...], index: int) -> None:
-        """Build other pages during idle time so tab switches are instant."""
-        try:
-            if not self.winfo_exists():
-                return
-            if index < len(keys):
-                self.stack.warm(keys[index])
-                self.after(60, lambda: self._preload_pages(keys, index + 1))
-                return
-            self._preload_settings_tabs(("滤镜", "网络与高级", "维护"), 0)
-        except Exception:
-            pass
+    def _on_window_configure(self, event) -> None:
+        if event.widget is not self:
+            return
+        width = self.winfo_width() - T.SIDEBAR_W - 2 * T.PAD_PAGE
+        self.banner.set_overlay_geometry(
+            T.SIDEBAR_W + T.PAD_PAGE,
+            T.TOPBAR_H + T.BORDER_W + 8,
+            width,
+        )
 
-    def _preload_settings_tabs(self, tabs: tuple[str, ...], index: int) -> None:
-        try:
-            if not self.winfo_exists():
-                return
-            if index >= len(tabs):
-                return
-            page = self.stack.get("settings")
-            if page is not None:
-                page.warm_tab(tabs[index])
-        except Exception:
-            pass
-        self.after(60, lambda: self._preload_settings_tabs(tabs, index + 1))
+    def _apply_initial_geometry(self) -> int:
+        """Set the final physical geometry once, before the window is mapped.
 
-    def _fit_to_screen(self) -> None:
-        """Clamp the physical window size to the screen work area (high DPI)."""
+        Doing this up front avoids the visible resize + full repaint that made
+        startup look laggy/ghosted when geometry was adjusted after showing.
+        """
         try:
-            self.update_idletasks()
             scale = ctk.ScalingTracker.get_widget_scaling(self) or 1.0
             screen_w = self.winfo_screenwidth()
             screen_h = self.winfo_screenheight()
-            width = min(max(self.winfo_reqwidth(), int(1080 * scale)), screen_w - 60)
-            height = min(max(self.winfo_reqheight(), int(680 * scale)), screen_h - 100)
+            width = min(int(1120 * scale), screen_w - 60)
+            height = min(int(760 * scale), screen_h - 100)
+            width = max(width, min(int(900 * scale), screen_w - 60))
+            height = max(height, min(int(600 * scale), screen_h - 100))
             self.tk.call("wm", "geometry", self._w, f"{width}x{height}+30+30")
+            return width
+        except Exception:
+            return 1120
+
+    def _warm_next(self) -> None:
+        """Build hidden pages/tabs in tiny main-thread steps after first paint."""
+        try:
+            if not self.winfo_exists() or not self._warm_tasks:
+                return
+            kind, name = self._warm_tasks.pop(0)
+            if kind == "page":
+                page = self.stack.warm(name, under=True)
+                if name == "backup" and hasattr(page, "prefetch"):
+                    page.prefetch()
+            else:
+                settings_page = self.stack.get("settings")
+                if settings_page is not None:
+                    settings_page.warm_tab(name)
         except Exception:
             pass
+        if getattr(self, "_warm_tasks", None):
+            self.after(12, self._warm_next)
 
     # ------------------------------------------------------------------ nav
     def _start_text(self, key: str) -> str:
         return f"用 {self._START_LABELS.get(key, key.upper())} 开始游戏"
 
     def navigate(self, key: str) -> None:
-        self.banner.hide()
+        if self.banner.winfo_manager():
+            self.banner.hide()
         page = self.stack.show(key)
         self._current = key
         self.sidebar.set_active(key)
         self.page_title.configure(text=f"鸣潮启动器  /  {getattr(page, 'title', '')}")
+        on_show = getattr(page, "on_show", None)
+        if callable(on_show) and getattr(self, "_ui_ready", False):
+            # 让新页面先完成一次绘制，再执行数据刷新，避免切换瞬间阻塞/闪烁。
+            self.after(15, on_show)
+        elif callable(on_show):
+            on_show()
 
     @property
     def launch_page(self):

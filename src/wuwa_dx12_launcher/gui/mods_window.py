@@ -31,7 +31,7 @@ class ModsPage(ctk.CTkFrame):
     title = "Mod 管理"
 
     def __init__(self, master, window: "AppWindow") -> None:
-        super().__init__(master, fg_color="transparent")
+        super().__init__(master, fg_color=T.WHITE)
         self.window = window
         self.app: "Application" = window.app
         self._log = get_logger()
@@ -895,6 +895,14 @@ class ModsPage(ctk.CTkFrame):
             ).grid(row=0, column=0, padx=16, pady=24, sticky="w")
         except Exception:
             pass
+        visible = True
+        if hasattr(self, "winfo_ismapped"):
+            try:
+                visible = bool(self.winfo_ismapped())
+            except Exception:
+                visible = False
+        if not visible:
+            return
         if isinstance(exc, AppError):
             show_error(self, exc)
         else:
