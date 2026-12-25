@@ -68,14 +68,14 @@ class Fonts:
     def init(cls) -> None:
         if cls._ready:
             return
-        cls.display = _font(36, "bold")
-        cls.title = _font(24, "bold")
-        cls.section = _font(15, "bold")
-        cls.body = _font(13)
-        cls.small = _font(11)
-        cls.label = _font(11, "bold")
-        cls.button = _font(13, "bold")
-        cls.hero_button = _font(14, "bold")
+        cls.display = _font(42, "bold")
+        cls.title = _font(28, "bold")
+        cls.section = _font(18, "bold")
+        cls.body = _font(15)
+        cls.small = _font(13)
+        cls.label = _font(13, "bold")
+        cls.button = _font(15, "bold")
+        cls.hero_button = _font(18, "bold")
         cls._ready = True
 
 

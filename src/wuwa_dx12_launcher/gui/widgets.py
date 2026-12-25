@@ -529,8 +529,8 @@ class FlatSegmented(ctk.CTkFrame):
                 self,
                 text=value,
                 variant="segment",
-                height=34,
-                width=72,
+                height=40,
+                width=88,
                 font=getattr(T.Fonts, "button", None),
                 command=lambda v=value: self._select(v),
             )
