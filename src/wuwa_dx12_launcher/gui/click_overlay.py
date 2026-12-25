@@ -88,6 +88,8 @@ class ClickAtomicOverlay:
         self._old_bmp = 0
         self._width = 0
         self._height = 0
+        self._src_width = 0
+        self._src_height = 0
         self._proc = None
         self._visible = False
         self._ready = False
@@ -183,6 +185,11 @@ class ClickAtomicOverlay:
             ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
             ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_uint32,
         ]
+        g.StretchBlt.argtypes = [
+            ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+            ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+            ctypes.c_uint32,
+        ]
 
         _kernel32.GetModuleHandleW.restype = ctypes.c_void_p
         _kernel32.GetModuleHandleW.argtypes = [ctypes.c_wchar_p]
@@ -193,10 +200,21 @@ class ClickAtomicOverlay:
                 ps = _PAINTSTRUCT()
                 hdc = _user32.BeginPaint(hwnd, ctypes.byref(ps))
                 if hdc and self._mem_dc and self._width and self._height:
-                    _gdi32.BitBlt(
-                        hdc, 0, 0, self._width, self._height,
-                        self._mem_dc, 0, 0, 0x00CC0020,
-                    )
+                    if (
+                        self._src_width == self._width
+                        and self._src_height == self._height
+                    ):
+                        _gdi32.BitBlt(
+                            hdc, 0, 0, self._width, self._height,
+                            self._mem_dc, 0, 0, 0x00CC0020,
+                        )
+                    else:
+                        _gdi32.StretchBlt(
+                            hdc, 0, 0, self._width, self._height,
+                            self._mem_dc, 0, 0,
+                            self._src_width, self._src_height,
+                            0x00CC0020,
+                        )
                 _user32.EndPaint(hwnd, ctypes.byref(ps))
                 return 0
             if msg == 0x0014:  # WM_ERASEBKGND
@@ -225,10 +243,20 @@ class ClickAtomicOverlay:
         except Exception:
             return 0
 
+    @property
+    def has_snapshot(self) -> bool:
+        return bool(self._mem_dc and self._src_width and self._src_height)
+
     def _ensure_surface(self, width: int, height: int) -> bool:
         if width <= 0 or height <= 0:
             return False
-        if self._mem_dc and self._width == width and self._height == height:
+        if (
+            self._mem_dc
+            and self._src_width == width
+            and self._src_height == height
+        ):
+            self._width = width
+            self._height = height
             return True
         if self._mem_dc:
             if self._old_bmp:
@@ -260,32 +288,34 @@ class ClickAtomicOverlay:
             self._mem_dc = 0
             return False
         self._old_bmp = _gdi32.SelectObject(self._mem_dc, self._bmp)
+        self._src_width = width
+        self._src_height = height
         self._width = width
         self._height = height
         return True
 
-    def capture_and_show(self, top_widget) -> bool:
-        """Capture the surface, cover it with the snapshot, and show it."""
+    def capture_snapshot(self, top_widget):
+        """Capture the surface pixels into the reusable bitmap (no show)."""
         if not self._ready:
-            return False
+            return None
         try:
             hwnd = self.top_hwnd(top_widget)
             if not hwnd:
-                return False
+                return None
             cr = wintypes.RECT()
             pt = wintypes.POINT(0, 0)
             if not _user32.GetClientRect(ctypes.c_void_p(hwnd), ctypes.byref(cr)):
-                return False
+                return None
             if not _user32.ClientToScreen(ctypes.c_void_p(hwnd), ctypes.byref(pt)):
-                return False
+                return None
             width, height = cr.right, cr.bottom
             if width <= 0 or height <= 0:
-                return False
+                return None
             if not self._ensure_surface(width, height):
-                return False
+                return None
             screen_dc = _user32.GetDC(None)
             if not screen_dc:
-                return False
+                return None
             try:
                 _gdi32.BitBlt(
                     self._mem_dc, 0, 0, width, height,
@@ -293,8 +323,25 @@ class ClickAtomicOverlay:
                 )
             finally:
                 _user32.ReleaseDC(None, screen_dc)
+            return (pt.x, pt.y, width, height)
+        except Exception:
+            return None
+
+    def capture_and_show(self, top_widget) -> bool:
+        """Capture the surface, cover it with the snapshot, and show it."""
+        rect = self.capture_snapshot(top_widget)
+        if rect is None:
+            return False
+        return self.show_window_at(*rect)
+
+    def show_window_at(self, x: int, y: int, width: int, height: int) -> bool:
+        if not self._ready or not self.has_snapshot:
+            return False
+        try:
+            self._width = max(1, int(width))
+            self._height = max(1, int(height))
             _user32.SetWindowPos(
-                self._hwnd, -1, pt.x, pt.y, width, height,
+                self._hwnd, -1, int(x), int(y), self._width, self._height,
                 0x0010 | 0x0040,  # HWND_TOPMOST | NOACTIVATE | SHOWWINDOW
             )
             _user32.InvalidateRect(self._hwnd, None, True)
@@ -303,6 +350,21 @@ class ClickAtomicOverlay:
             return True
         except Exception:
             return False
+
+    def resize_to(self, x: int, y: int, width: int, height: int) -> None:
+        if not self._ready or not self._visible:
+            return
+        try:
+            self._width = max(1, int(width))
+            self._height = max(1, int(height))
+            _user32.SetWindowPos(
+                self._hwnd, -1, int(x), int(y), self._width, self._height,
+                0x0010 | 0x0040,
+            )
+            _user32.InvalidateRect(self._hwnd, None, True)
+            _user32.UpdateWindow(self._hwnd)
+        except Exception:
+            pass
 
     def hide(self) -> None:
         if not self._ready or not self._visible:

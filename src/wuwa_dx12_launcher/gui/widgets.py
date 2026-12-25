@@ -1480,13 +1480,118 @@ class FlatOptionMenu(tk.Canvas):
             return ""
 
 
-class FlatScrollFrame(tk.Frame):
-    """Lightweight vertical scroll area: one Canvas + classic Scrollbar.
+class FlatScrollbar(tk.Canvas):
+    """Slim flat overlay scrollbar drawn on a single Canvas."""
 
-    Replaces CTkScrollableFrame (canvas + inner frames + custom scrollbar)
-    which is a major source of redraw cost in the launcher pages.
-    Content should be placed in ``.inner``.
-    """
+    def __init__(self, master) -> None:
+        super().__init__(
+            master,
+            width=12,
+            bg=T.WHITE,
+            bd=0,
+            highlightthickness=0,
+            cursor="arrow",
+        )
+        self._first = 0.0
+        self._last = 1.0
+        self._dragging = False
+        self._drag_offset = 0.0
+        self._hover = False
+        self._command = None
+        self.bind("<Configure>", lambda _e: self._draw())
+        self.bind("<Button-1>", self._on_press)
+        self.bind("<B1-Motion>", self._on_drag)
+        self.bind("<ButtonRelease-1>", self._on_release)
+        self.bind("<Enter>", lambda _e: self._set_hover(True))
+        self.bind("<Leave>", lambda _e: self._set_hover(False))
+
+    def attach(self, command) -> None:
+        self._command = command
+
+    def _set_hover(self, value: bool) -> None:
+        self._hover = bool(value)
+        self._draw()
+
+    def set(self, first, last) -> None:
+        try:
+            self._first = max(0.0, min(1.0, float(first)))
+            self._last = max(self._first, min(1.0, float(last)))
+        except Exception:
+            self._first, self._last = 0.0, 1.0
+        if self._last - self._first >= 0.999:
+            try:
+                self.place_forget()
+            except Exception:
+                pass
+            return
+        try:
+            self.place(relx=1.0, y=0, relheight=1.0, anchor="ne", width=12)
+        except Exception:
+            return
+        self._draw()
+
+    def _draw(self) -> None:
+        try:
+            width = int(self.winfo_width())
+            height = int(self.winfo_height())
+            if width <= 1 or height <= 1:
+                return
+            self.delete("all")
+            span = max(0.0, min(1.0, self._last - self._first))
+            if span >= 0.999:
+                return
+            top = int(self._first * height)
+            bottom = int(self._last * height)
+            if bottom - top < 30:
+                bottom = min(height, top + 30)
+            color = "#8a8a8a" if self._hover or self._dragging else "#c4c4c4"
+            self.create_rectangle(3, top + 2, width - 3, bottom - 2, fill=color, outline="")
+        except Exception:
+            pass
+
+    def _on_press(self, event) -> None:
+        try:
+            height = max(1, int(self.winfo_height()))
+            if self._last - self._first >= 0.999 or self._command is None:
+                return
+            click = event.y / float(height)
+            if self._first <= click <= self._last:
+                self._drag_offset = self._first - click
+            else:
+                span = self._last - self._first
+                self._drag_offset = -span / 2.0
+            self._dragging = True
+            self._move_to(click)
+        except Exception:
+            pass
+
+    def _on_drag(self, event) -> None:
+        if not self._dragging:
+            return
+        try:
+            height = max(1, int(self.winfo_height()))
+            self._move_to(event.y / float(height))
+        except Exception:
+            pass
+
+    def _on_release(self, _event=None) -> None:
+        self._dragging = False
+        self._draw()
+
+    def _move_to(self, click: float) -> None:
+        try:
+            if self._command is None:
+                return
+            span = self._last - self._first
+            target = self._drag_offset + click
+            target = max(0.0, min(1.0 - span, target))
+            self._command("moveto", target)
+        except Exception:
+            pass
+
+
+class FlatScrollFrame(tk.Frame):
+    """Lightweight vertical scroll area: one Canvas + slim overlay scrollbar."""
 
     def __init__(
         self,
@@ -1504,7 +1609,9 @@ class FlatScrollFrame(tk.Frame):
             kwargs.setdefault("highlightbackground", border_color)
             kwargs.setdefault("highlightcolor", border_color)
         super().__init__(
-            master, bg=fg_color, bd=0,
+            master,
+            bg=fg_color,
+            bd=0,
             highlightthickness=kwargs.pop("highlightthickness", 0),
             highlightbackground=kwargs.pop("highlightbackground", fg_color),
             highlightcolor=kwargs.pop("highlightcolor", fg_color),
@@ -1512,29 +1619,20 @@ class FlatScrollFrame(tk.Frame):
         )
         self._fg = fg_color
         self.canvas = tk.Canvas(
-            self, bg=fg_color, bd=0, highlightthickness=0,
+            self,
+            bg=fg_color,
+            bd=0,
+            highlightthickness=0,
             yscrollincrement=24,
         )
         if width is not None:
             self.canvas.configure(width=width)
         if height is not None:
             self.canvas.configure(height=height)
-        self.scrollbar = tk.Scrollbar(
-            self,
-            orient="vertical",
-            command=self.canvas.yview,
-            width=12,
-            bd=0,
-            relief="flat",
-            highlightthickness=0,
-            elementborderwidth=0,
-            bg="#b8b8b8",
-            activebackground="#808080",
-            troughcolor=fg_color,
-        )
+        self.scrollbar = FlatScrollbar(self)
+        self.scrollbar.attach(self.canvas.yview)
         self.canvas.configure(yscrollcommand=self._on_yscroll)
         self.canvas.grid(row=0, column=0, sticky="nsew")
-        self.scrollbar.grid(row=0, column=1, sticky="ns")
         self.grid_rowconfigure(0, weight=1)
         self.grid_columnconfigure(0, weight=1)
         self.inner = tk.Frame(
@@ -1551,20 +1649,22 @@ class FlatScrollFrame(tk.Frame):
             pass
 
     def _on_yscroll(self, first: str, last: str) -> None:
-        try:
-            self.scrollbar.set(first, last)
-        except Exception:
-            pass
+        self.scrollbar.set(first, last)
 
     def _on_inner_configure(self, _event=None) -> None:
         try:
             self.canvas.configure(scrollregion=self.canvas.bbox("all"))
+            self.scrollbar.set(*self.canvas.yview())
         except Exception:
             pass
 
     def _on_canvas_configure(self, event) -> None:
         try:
-            self.canvas.itemconfigure(self._window, width=event.width)
+            # Always reserve the slim right gutter so show/hide of the
+            # scrollbar never changes content width or triggers layout loops.
+            self.canvas.itemconfigure(
+                self._window, width=max(1, int(event.width) - 12)
+            )
         except Exception:
             pass
 
@@ -1576,10 +1676,12 @@ class FlatScrollFrame(tk.Frame):
             path = str(widget)
             inner_path = str(self.inner)
             canvas_path = str(self.canvas)
+            bar_path = str(self.scrollbar)
             if (
                 path == inner_path
                 or path.startswith(inner_path + ".")
                 or path == canvas_path
+                or path == bar_path
             ):
                 steps = int(-event.delta / 120) * 3
                 if steps:

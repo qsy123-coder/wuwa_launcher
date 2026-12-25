@@ -203,6 +203,10 @@ class AppWindow(ctk.CTk):
         self._revealed = False
         self._click_overlay = None
         self._atomic_job = None
+        self._resize_preview_active = False
+        self._resize_end_job = None
+        self._resize_snapshot_job = None
+        self._last_window_size = (0, 0)
         try:
             self.attributes("-alpha", 0.0)
         except Exception:
@@ -228,6 +232,7 @@ class AppWindow(ctk.CTk):
         topbar.grid(row=0, column=1, sticky="ew", padx=T.PAD_PAGE, pady=(0, 0))
         topbar.grid_columnconfigure(0, weight=1)
         topbar.grid_propagate(False)
+        self._topbar = topbar
         self.page_title = FlatLabel(
             topbar,
             text="",
@@ -267,9 +272,8 @@ class AppWindow(ctk.CTk):
             command=self.refresh,
         ).grid(row=0, column=3, padx=(8, 0))
 
-        FlatFrame(self, height=T.BORDER_W, fg_color=T.BLACK).grid(
-            row=1, column=1, sticky="ew"
-        )
+        self._topbar_rule = FlatFrame(self, height=T.BORDER_W, fg_color=T.BLACK)
+        self._topbar_rule.grid(row=1, column=1, sticky="ew")
 
         self.banner = InlineBanner(self, overlay=True)
         self.banner.set_overlay_geometry(
@@ -322,6 +326,8 @@ class AppWindow(ctk.CTk):
             pass
         if getattr(self.app, "startup_error", None):
             self.after(80, lambda: show_error(self, self.app.startup_error))
+        self._last_window_size = (self.winfo_width(), self.winfo_height())
+        self._schedule_resize_snapshot_refresh(260)
 
     def _install_click_overlay(self) -> None:
         if sys.platform != "win32":
@@ -419,6 +425,7 @@ class AppWindow(ctk.CTk):
                     pass
                 self.update_idletasks()
                 overlay.hide()
+                self._schedule_resize_snapshot_refresh(220)
         except Exception:
             pass
 
@@ -444,6 +451,161 @@ class AppWindow(ctk.CTk):
             T.TOPBAR_H + T.BORDER_W + 8,
             width,
         )
+        self._handle_resize_configure(event)
+
+    def _client_screen_rect(self):
+        try:
+            overlay = self._click_overlay
+            hwnd = overlay.top_hwnd(self) if overlay is not None else 0
+            if hwnd:
+                from ctypes import wintypes
+
+                u = ctypes.windll.user32
+                u.GetClientRect.argtypes = [
+                    ctypes.c_void_p, ctypes.POINTER(wintypes.RECT),
+                ]
+                u.ClientToScreen.argtypes = [
+                    ctypes.c_void_p, ctypes.POINTER(wintypes.POINT),
+                ]
+                cr = wintypes.RECT()
+                pt = wintypes.POINT(0, 0)
+                if u.GetClientRect(ctypes.c_void_p(hwnd), ctypes.byref(cr)):
+                    if u.ClientToScreen(ctypes.c_void_p(hwnd), ctypes.byref(pt)):
+                        if cr.right > 0 and cr.bottom > 0:
+                            return (pt.x, pt.y, cr.right, cr.bottom)
+        except Exception:
+            pass
+        try:
+            return (
+                self.winfo_rootx(), self.winfo_rooty(),
+                max(1, self.winfo_width()), max(1, self.winfo_height()),
+            )
+        except Exception:
+            return None
+
+    def _handle_resize_configure(self, event) -> None:
+        try:
+            if not getattr(self, "_revealed", False):
+                return
+            if not self.winfo_exists() or self.state() == "iconic":
+                return
+            size = (int(event.width), int(event.height))
+            if size[0] <= 50 or size[1] <= 50:
+                return
+            if self._resize_preview_active:
+                self._update_resize_preview()
+                self._schedule_finish_resize()
+                self._last_window_size = size
+                return
+            last = getattr(self, "_last_window_size", (0, 0))
+            if last[0] > 0 and size != last:
+                self._last_window_size = size
+                self._begin_resize_preview()
+            else:
+                self._last_window_size = size
+        except Exception:
+            pass
+
+    def _begin_resize_preview(self) -> None:
+        if self._resize_preview_active:
+            return
+        self._resize_preview_active = True
+        overlay = self._click_overlay
+        try:
+            if overlay is not None:
+                if overlay.visible:
+                    overlay.hide()
+                rect = self._client_screen_rect()
+                if rect is not None and overlay.has_snapshot:
+                    overlay.show_window_at(*rect)
+        except Exception:
+            pass
+        for widget in (self.sidebar, self._topbar, self._topbar_rule, self.stack):
+            try:
+                widget.grid_remove()
+            except Exception:
+                pass
+        self._schedule_finish_resize()
+
+    def _update_resize_preview(self) -> None:
+        overlay = self._click_overlay
+        if overlay is None or not overlay.visible:
+            return
+        rect = self._client_screen_rect()
+        if rect is not None:
+            try:
+                overlay.resize_to(*rect)
+            except Exception:
+                pass
+
+    def _schedule_finish_resize(self) -> None:
+        try:
+            if self._resize_end_job:
+                self.after_cancel(self._resize_end_job)
+        except Exception:
+            pass
+        try:
+            self._resize_end_job = self.after(180, self._finish_resize_preview)
+        except Exception:
+            self._finish_resize_preview()
+
+    def _finish_resize_preview(self) -> None:
+        self._resize_end_job = None
+        if not self._resize_preview_active:
+            return
+        try:
+            self.sidebar.grid(
+                row=0, column=0, rowspan=4, sticky="nsw"
+            )
+            self._topbar.grid(
+                row=0, column=1, sticky="ew",
+                padx=T.PAD_PAGE, pady=(0, 0),
+            )
+            self._topbar_rule.grid(row=1, column=1, sticky="ew")
+            self.stack.grid(
+                row=3, column=1, sticky="nsew",
+                padx=T.PAD_PAGE, pady=(16, 16),
+            )
+            self._last_window_size = (
+                self.winfo_width(), self.winfo_height()
+            )
+            self.update_idletasks()
+            self.update()
+        except Exception:
+            pass
+        self._resize_preview_active = False
+        overlay = self._click_overlay
+        if overlay is not None and overlay.visible:
+            try:
+                overlay.hide()
+            except Exception:
+                pass
+        self._schedule_resize_snapshot_refresh(220)
+
+    def _schedule_resize_snapshot_refresh(self, delay_ms: int = 220) -> None:
+        try:
+            if self._resize_snapshot_job:
+                self.after_cancel(self._resize_snapshot_job)
+        except Exception:
+            pass
+        try:
+            self._resize_snapshot_job = self.after(
+                delay_ms, self._refresh_resize_snapshot
+            )
+        except Exception:
+            pass
+
+    def _refresh_resize_snapshot(self) -> None:
+        self._resize_snapshot_job = None
+        try:
+            overlay = self._click_overlay
+            if overlay is None or overlay.visible or self._resize_preview_active:
+                return
+            if not self.winfo_exists() or self.state() == "iconic":
+                return
+            overlay.capture_snapshot(self)
+        except Exception:
+            pass
 
     def _apply_initial_geometry(self) -> int:
         """Set the final physical geometry once, before the window is mapped.
@@ -477,10 +639,11 @@ class AppWindow(ctk.CTk):
         self.page_title.configure(text=f"鸣潮启动器  /  {getattr(page, 'title', '')}")
         on_show = getattr(page, "on_show", None)
         if callable(on_show) and getattr(self, "_ui_ready", False):
-            # 让新页面先完成一次绘制，再执行数据刷新，避免切换瞬间阻塞/闪烁。
             self.after(15, on_show)
         elif callable(on_show):
             on_show()
+        if getattr(self, "_ui_ready", False):
+            self._schedule_resize_snapshot_refresh(260)
 
     @property
     def launch_page(self):
@@ -633,11 +796,14 @@ class AppWindow(ctk.CTk):
     # ------------------------------------------------------------------ close
     def _close(self) -> None:
         try:
-            if self._atomic_job:
-                try:
-                    self.after_cancel(self._atomic_job)
-                except Exception:
-                    pass
+            for job_attr in ("_atomic_job", "_resize_end_job", "_resize_snapshot_job"):
+                job = getattr(self, job_attr, None)
+                if job:
+                    try:
+                        self.after_cancel(job)
+                    except Exception:
+                        pass
+                    setattr(self, job_attr, None)
             if self._click_overlay is not None:
                 self._click_overlay.hide()
             self.app.save_config()
