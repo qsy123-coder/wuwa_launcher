@@ -128,15 +128,13 @@ class SettingsPage(ctk.CTkFrame):
         self.tab_body.grid(row=2, column=0, sticky="nsew")
         self.tab_body.grid_columnconfigure(0, weight=1)
         self.tab_body.grid_rowconfigure(0, weight=1)
+        self._tab_builders = {
+            "路径": self._build_paths_tab,
+            "滤镜": self._build_filters_tab,
+            "网络与高级": self._build_network_tab,
+            "维护": self._build_maintenance_tab,
+        }
         self.tab_frames: dict[str, ctk.CTkScrollableFrame] = {}
-        for name in self._tab_names:
-            frame = ctk.CTkScrollableFrame(self.tab_body, fg_color="transparent")
-            frame.grid(row=0, column=0, sticky="nsew")
-            self.tab_frames[name] = frame
-        self._build_paths_tab(self.tab_frames["路径"])
-        self._build_filters_tab(self.tab_frames["滤镜"])
-        self._build_network_tab(self.tab_frames["网络与高级"])
-        self._build_maintenance_tab(self.tab_frames["维护"])
         self._switch_tab(self._tab_names[0])
 
         footer = ctk.CTkFrame(self, fg_color="transparent")
@@ -169,7 +167,18 @@ class SettingsPage(ctk.CTkFrame):
 
         self._update_proxy_state()
 
+    def warm_tab(self, name: str) -> None:
+        """Build one tab's widgets while hidden (used by idle preloading)."""
+        if name in self.tab_frames:
+            return
+        frame = ctk.CTkScrollableFrame(self.tab_body, fg_color="transparent")
+        self.tab_frames[name] = frame
+        builder = self._tab_builders.get(name)
+        if builder is not None:
+            builder(frame)
+
     def _switch_tab(self, name: str) -> None:
+        self.warm_tab(name)
         for key, frame in self.tab_frames.items():
             if key == name:
                 frame.grid(row=0, column=0, sticky="nsew")
@@ -351,13 +360,11 @@ class SettingsPage(ctk.CTkFrame):
             reshade = Path(wwmi) / "reshade"
             roots.append(reshade / "presets")
             roots.append(reshade)
-        try:
-            report = check_environment(self.app.config)
-            if report.game is not None:
-                roots.append(report.game.win64 / "presets")
-                roots.append(report.game.win64)
-        except Exception:
-            pass
+        game_root = self.app.config.game_root
+        if game_root:
+            win64 = Path(game_root) / "Client" / "Binaries" / "Win64"
+            roots.append(win64 / "presets")
+            roots.append(win64)
         unique: dict[str, Path] = {}
         for root in roots:
             unique.setdefault(str(root).lower(), root)
@@ -380,6 +387,8 @@ class SettingsPage(ctk.CTkFrame):
         return presets
 
     def _refresh_preset_menu(self) -> None:
+        if not hasattr(self, "preset_menu"):
+            return
         presets = self._collect_presets()
         labels = ["（沿用 ReShade.ini 当前预设）"] + [p.stem for p in presets]
         self._preset_map = {p.stem: p for p in presets}
@@ -717,6 +726,8 @@ class SettingsPage(ctk.CTkFrame):
         return wrapped
 
     def _update_proxy_state(self) -> None:
+        if not hasattr(self, "proxy_entry"):
+            return
         manual = self.proxy_mode_var.get() == "手动"
         self.proxy_entry.configure(state="normal" if manual else "disabled")
         self.proxy_test_button.configure(state="normal")

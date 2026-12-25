@@ -61,14 +61,68 @@ class BackupPage(ctk.CTkFrame):
         self.scroll.grid(row=1, column=0, sticky="nsew")
         self.scroll.grid_columnconfigure(0, weight=1)
         self._populated = False
+        self._loading = False
+        self._signature: int | None = None
+
+    def _backup_signature(self) -> int | None:
+        try:
+            return self.app.paths.backups.stat().st_mtime_ns
+        except OSError:
+            return None
 
     def on_show(self) -> None:
-        self._populate()
+        signature = self._backup_signature()
+        if self._populated and signature == self._signature:
+            return
+        self._refresh_list()
 
-    def _populate(self) -> None:
+    def _post(self, callback) -> None:
+        try:
+            if self.winfo_exists():
+                self.after(0, callback)
+        except Exception:
+            pass
+
+    def _show_placeholder(self, text: str) -> None:
         for child in self.scroll.winfo_children():
             child.destroy()
-        backups = self.app.backup.list()
+        ctk.CTkLabel(
+            self.scroll,
+            text=text,
+            font=T.Fonts.body,
+            text_color=T.BLACK,
+        ).grid(row=0, column=0, padx=16, pady=24, sticky="w")
+
+    def _refresh_list(self) -> None:
+        if self._loading:
+            return
+        self._loading = True
+        if not self._populated:
+            self._show_placeholder("正在读取备份 ...")
+
+        def worker() -> None:
+            try:
+                backups = self.app.backup.list()
+            except Exception as exc:  # noqa: BLE001 - 交回主线程显示
+                self._post(lambda exc=exc: self._list_failed(exc))
+            else:
+                self._post(lambda: self._list_loaded(backups))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _list_loaded(self, backups) -> None:
+        self._loading = False
+        self._populate(backups)
+
+    def _list_failed(self, exc: Exception) -> None:
+        self._loading = False
+        self._show_placeholder(f"读取备份失败：{exc}")
+
+    def _populate(self, backups=None) -> None:
+        if backups is None:
+            backups = self.app.backup.list()
+        for child in self.scroll.winfo_children():
+            child.destroy()
         if not backups:
             ctk.CTkLabel(
                 self.scroll,
@@ -76,6 +130,8 @@ class BackupPage(ctk.CTkFrame):
                 font=T.Fonts.body,
                 text_color=T.BLACK,
             ).grid(row=0, column=0, padx=16, pady=24, sticky="w")
+            self._populated = True
+            self._signature = self._backup_signature()
             return
 
         for index, info in enumerate(backups):
@@ -149,6 +205,8 @@ class BackupPage(ctk.CTkFrame):
                 variant="secondary",
                 command=lambda item=info, widget=row: self._restore(item, widget),
             ).grid(row=0, column=2, rowspan=2, padx=16)
+        self._populated = True
+        self._signature = self._backup_signature()
 
     def _restore(self, info, row) -> None:
         if not ask_confirm(
@@ -175,7 +233,8 @@ class BackupPage(ctk.CTkFrame):
 
     def _finish_restore(self, restored: list[str]) -> None:
         self.window.notify(f"已恢复 {len(restored)} 项文件", "success", 5000)
-        self._populate()
+        self._populated = False
+        self._refresh_list()
         self.window.refresh()
 
 

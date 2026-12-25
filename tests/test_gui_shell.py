@@ -157,6 +157,51 @@ class ShellStyleTests(unittest.TestCase):
         segment._flat_selected = False
         self.assertEqual(segment._flat_colors("normal"), (theme.WHITE, theme.BLACK, theme.WHITE))
 
+    def test_mods_page_on_show_refreshes_only_once(self) -> None:
+        from wuwa_dx12_launcher.gui.mods_window import ModsPage
+
+        class _Fake:
+            _busy = False
+            _needs_refresh = True
+
+            def __init__(self) -> None:
+                self.calls = 0
+
+            def refresh(self) -> None:
+                self.calls += 1
+
+        fake = _Fake()
+        ModsPage.on_show(fake)
+        ModsPage.on_show(fake)
+        self.assertEqual(fake.calls, 1)
+        fake._needs_refresh = True
+        ModsPage.on_show(fake)
+        self.assertEqual(fake.calls, 2)
+
+    def test_backup_page_on_show_skips_when_signature_unchanged(self) -> None:
+        from wuwa_dx12_launcher.gui.backup_page import BackupPage
+
+        class _Fake:
+            _populated = True
+            _signature = 42
+
+            def __init__(self) -> None:
+                self.calls = 0
+                self.signature = 42
+
+            def _backup_signature(self):
+                return self.signature
+
+            def _refresh_list(self) -> None:
+                self.calls += 1
+
+        fake = _Fake()
+        BackupPage.on_show(fake)
+        self.assertEqual(fake.calls, 0)
+        fake.signature = 43
+        BackupPage.on_show(fake)
+        self.assertEqual(fake.calls, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

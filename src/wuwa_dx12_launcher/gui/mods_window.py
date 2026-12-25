@@ -39,6 +39,7 @@ class ModsPage(ctk.CTkFrame):
         self._mods: list[dict[str, object]] = []
         self._busy = False
         self._loaded = False
+        self._needs_refresh = True
         self._native_mode = bool(
             getattr(self.app.config, "overtone_native_backend", True)
             and hasattr(
@@ -55,8 +56,10 @@ class ModsPage(ctk.CTkFrame):
         self._build()
 
     def on_show(self) -> None:
-        if not self._busy:
-            self.refresh()
+        if self._busy or not self._needs_refresh:
+            return
+        self._needs_refresh = False
+        self.refresh()
 
     # ------------------------------------------------------------------ ui
     def _build(self) -> None:

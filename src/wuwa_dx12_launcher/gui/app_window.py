@@ -145,6 +145,16 @@ class PageStack(ctk.CTkFrame):
     def get(self, key: str):
         return self._pages.get(key)
 
+    def warm(self, key: str):
+        """Create a page without raising or firing on_show."""
+        if key in self._pages:
+            return self._pages[key]
+        page = self._create(key)
+        page.grid(row=0, column=0, sticky="nsew")
+        page.lower()
+        self._pages[key] = page
+        return page
+
     def show(self, key: str):
         if key not in self._pages:
             page = self._create(key)
@@ -268,6 +278,7 @@ class AppWindow(ctk.CTk):
         self.protocol("WM_DELETE_WINDOW", self._close)
         self._current = "launch"
         self.navigate("launch")
+        self.after(500, lambda: self._preload_pages(("mods", "settings", "backup"), 0))
         if app.startup_error:
             self.after(400, lambda: show_error(self, app.startup_error))
         self.after(60, self._fit_to_screen)
@@ -284,6 +295,32 @@ class AppWindow(ctk.CTk):
             self.sidebar.set_status(text, tone)
         except Exception:
             pass
+
+    def _preload_pages(self, keys: tuple[str, ...], index: int) -> None:
+        """Build other pages during idle time so tab switches are instant."""
+        try:
+            if not self.winfo_exists():
+                return
+            if index < len(keys):
+                self.stack.warm(keys[index])
+                self.after(60, lambda: self._preload_pages(keys, index + 1))
+                return
+            self._preload_settings_tabs(("滤镜", "网络与高级", "维护"), 0)
+        except Exception:
+            pass
+
+    def _preload_settings_tabs(self, tabs: tuple[str, ...], index: int) -> None:
+        try:
+            if not self.winfo_exists():
+                return
+            if index >= len(tabs):
+                return
+            page = self.stack.get("settings")
+            if page is not None:
+                page.warm_tab(tabs[index])
+        except Exception:
+            pass
+        self.after(60, lambda: self._preload_settings_tabs(tabs, index + 1))
 
     def _fit_to_screen(self) -> None:
         """Clamp the physical window size to the screen work area (high DPI)."""
