@@ -142,6 +142,7 @@ class PageStack(ctk.CTkFrame):
         self._window = window
         self._pages: dict[str, ctk.CTkFrame] = {}
         self._shown_key = ""
+        self._detached = False
         self.grid_rowconfigure(0, weight=1)
         self.grid_columnconfigure(0, weight=1)
 
@@ -163,9 +164,47 @@ class PageStack(ctk.CTkFrame):
         if key not in self._pages:
             self.warm(key)
         page = self._pages[key]
+        try:
+            if not page.winfo_manager():
+                page.grid(row=0, column=0, sticky="nsew")
+        except Exception:
+            pass
         page.tkraise()
         self._shown_key = key
         return page
+
+    def detach_inactive(self, active_key: str) -> None:
+        """Unmap every page except the active one (used after resize preview)."""
+        for key, page in self._pages.items():
+            try:
+                if key == active_key:
+                    page.grid(row=0, column=0, sticky="nsew")
+                    page.tkraise()
+                else:
+                    page.grid_remove()
+            except Exception:
+                continue
+        self._shown_key = active_key
+        self._detached = True
+
+    def remap_all(self, active_key: str | None = None) -> None:
+        key = active_key or self._shown_key
+        for name in ("launch", "mods", "settings", "backup"):
+            page = self._pages.get(name)
+            if page is None:
+                continue
+            try:
+                page.grid(row=0, column=0, sticky="nsew")
+            except Exception:
+                pass
+        page = self._pages.get(key)
+        if page is not None:
+            try:
+                page.tkraise()
+            except Exception:
+                pass
+        self._shown_key = key
+        self._detached = False
 
     def _create(self, key: str):
         if key == "launch":
@@ -206,6 +245,7 @@ class AppWindow(ctk.CTk):
         self._resize_preview_active = False
         self._resize_end_job = None
         self._resize_snapshot_job = None
+        self._remap_pages_job = None
         self._last_window_size = (0, 0)
         try:
             self.attributes("-alpha", 0.0)
@@ -545,7 +585,7 @@ class AppWindow(ctk.CTk):
         except Exception:
             pass
         try:
-            self._resize_end_job = self.after(180, self._finish_resize_preview)
+            self._resize_end_job = self.after(90, self._finish_resize_preview)
         except Exception:
             self._finish_resize_preview()
 
@@ -562,6 +602,10 @@ class AppWindow(ctk.CTk):
                 padx=T.PAD_PAGE, pady=(0, 0),
             )
             self._topbar_rule.grid(row=1, column=1, sticky="ew")
+            try:
+                self.stack.detach_inactive(getattr(self, "_current", "launch"))
+            except Exception:
+                pass
             self.stack.grid(
                 row=3, column=1, sticky="nsew",
                 padx=T.PAD_PAGE, pady=(16, 16),
@@ -580,7 +624,33 @@ class AppWindow(ctk.CTk):
                 overlay.hide()
             except Exception:
                 pass
+        self._schedule_remap_pages(700)
         self._schedule_resize_snapshot_refresh(220)
+
+    def _schedule_remap_pages(self, delay_ms: int = 700) -> None:
+        try:
+            if self._remap_pages_job:
+                self.after_cancel(self._remap_pages_job)
+        except Exception:
+            pass
+        try:
+            self._remap_pages_job = self.after(delay_ms, self._remap_pages_later)
+        except Exception:
+            pass
+
+    def _remap_pages_later(self) -> None:
+        self._remap_pages_job = None
+        try:
+            if self._resize_preview_active:
+                self._schedule_remap_pages(350)
+                return
+            if not self.stack._detached:
+                return
+            self.stack.remap_all(getattr(self, "_current", "launch"))
+            self.update_idletasks()
+            self._schedule_resize_snapshot_refresh(200)
+        except Exception:
+            pass
 
     def _schedule_resize_snapshot_refresh(self, delay_ms: int = 220) -> None:
         try:
@@ -796,7 +866,10 @@ class AppWindow(ctk.CTk):
     # ------------------------------------------------------------------ close
     def _close(self) -> None:
         try:
-            for job_attr in ("_atomic_job", "_resize_end_job", "_resize_snapshot_job"):
+            for job_attr in (
+                "_atomic_job", "_resize_end_job",
+                "_resize_snapshot_job", "_remap_pages_job",
+            ):
                 job = getattr(self, job_attr, None)
                 if job:
                     try:
