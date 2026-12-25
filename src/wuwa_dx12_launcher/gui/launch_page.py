@@ -335,6 +335,9 @@ class _StatusCardProxy:
 class LaunchPage(tk.Canvas):
     """Whole launch page drawn in a single Canvas (no child widgets)."""
 
+    # 单 Canvas 重绘足够快，窗口缩放时可直接实时重排，不必走拉伸快照预览。
+    fast_live_resize = True
+
     def tkraise(self, aboveThis=None):
         # Canvas.tkraise raises canvas items; the page stack needs window raise.
         return tk.Misc.tkraise(self, aboveThis)

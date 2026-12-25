@@ -89,7 +89,7 @@
    - 页面和设置子标签**保持构建并常驻映射**，切换只用 `tkraise()`（不要反复 `grid_remove/grid` 重新触发布局，单页映射会让启动页切换从 40ms 退化到 250ms）。启动方式切换热路径不要做全量刷新/尺寸变化：`_select_mode` 不扫磁盘（不调用 `_refresh_values`），hero 名称/描述/标签固定尺寸，模式卡状态未变时跳过重绘，Overtone 专属复选框用 `state=disabled` 而非隐藏/显示（避免整页布局回流）。
    - 启动页保持精简：Hero 只保留大标题 + 状态/Mod/游戏 chips（不要恢复重复的「当前启动方式」黑块、长副标题、模式卡多行描述和标签墙）；模式卡只留图标/标题/徽标/一行副标题；Overtone 专属复选框仅在 Overtone 模式显示。字体比例见 `theme.Fonts`（display 42 / title 28 / section 18 / body 15 / small 13 / button 15），修改布局时不要挤压成小字号多行堆叠。
    - `LaunchPage` 整页只用一个 `tk.Canvas` 自绘（无子控件）：`_redraw()` 按当前尺寸/模式/悬停/滚动偏移绘制全部 Hero、模式卡、画质选项、主按钮、快捷操作、运行环境卡和右侧 12px 细滚动条（内容溢出才显示，支持滚轮/拖动）；点击用 `_regions` 命中区回调，悬停用 `_hover_key`，状态变化通过 `_request_redraw()` 合并到 `after_idle` 后整页 Canvas 重绘，缩放/滚动/模式切换不再递归创建子窗口。绘制文本使用 `_font_str()`（Tk 字体名，比直接传 `CTkFont` 快约 3 倍）并缓存 `_tw()` 字宽与 `_wrap_height()`；Canvas 需覆盖 `tkraise()/lower()` 转发给 `tk.Misc`（`Canvas.tkraise` 是 item 操作，会被 PageStack 调用）。保留 `primary/download/status/progress/tier_segment/follow_tier_check/auto_fallback_check/hero_*_chip/card_*` 代理接口和 `mode_var` 等业务字段，保持 `mode_cards` 只做 key 集合校验；窄窗口下模式卡标题/副标题用 `_ellipsis()` 截断加省略号。
-   - 窗口缩放使用快照预览：主窗口 `<Configure>` 尺寸变化时，把缓存的 sharp 快照通过 `ClickAtomicOverlay` 拉伸覆盖客户区，临时 `grid_remove` 侧栏/顶栏/页面栈让 Tk 只缩放空窗口（每步约 5–30ms，避免 Tk 逐控件重排导致 600–1300ms/步）；停手 50ms 后先只恢复 shell + 当前页面并在快照遮挡下 `update_idletasks()`，隐藏快照后约 700ms 再后台 `remap_all` 映射其余页面（避免一次恢复全部页面时卡 300–500ms）；快照缓存在 reveal、点击结算和页面导航后异步刷新；移动窗口（尺寸不变）不触发预览。
+   - 窗口缩放分两种：当前页是 `fast_live_resize=True` 的单 Canvas 页（`LaunchPage`）时**不走快照预览**，`<Configure>` 尺寸变化立即 `stack.detach_inactive(current)` 只保留侧栏/顶栏/当前 Canvas，让 Canvas 实时重排（每步约 20–35ms，画面清晰、松手即最终画面），停手 700ms 后再 `remap_all` 映射其余页面并刷新快照缓存；其余页面（设置/Mod/备份）仍走快照预览：把缓存的 sharp 快照通过 `ClickAtomicOverlay` 拉伸覆盖客户区，临时 `grid_remove` 侧栏/顶栏/页面栈让 Tk 只缩放空窗口（每步约 5–30ms，避免 Tk 逐控件重排导致 600–1300ms/步），停手 50ms 后先只恢复 shell + 当前页面并在快照遮挡下 `update_idletasks()`，隐藏快照后约 700ms 再后台 `remap_all`；快照缓存在 reveal、点击结算和页面导航后异步刷新；移动窗口（尺寸不变）不触发预览。
    - `FlatScrollFrame` 使用单 Canvas + 自绘 `FlatScrollbar` 细滚动条（覆盖在右侧 12px 预留槽，内容放不下时才显示，可用滚轮/拖动）；内容宽度始终减去 12px 槽宽，绝不能让滚动条显示/隐藏改变内容宽度（会引起布局振荡）。
    - 热路径统一使用 `widgets.py` 的轻量自绘控件：`FlatLabel`（单 Canvas 文本，按 bbox 自适应/固定像素尺寸）、`FlatFrame`、`FlatButton`（单 Canvas 按钮，`_canvas` 指向自身）、`FlatEntry`、`FlatCheckBox`、`FlatOptionMenu`、`FlatScrollFrame`（单 Canvas + 经典 Scrollbar）；不要在这些页面重新引入 CTk 的 Label/Frame/Button/Entry/CheckBox/OptionMenu/ScrollableFrame（每个 CTk 控件内部多层子窗口，曾导致 300+ 节点和 100–250ms 切换耗时）。`widgets.py` 中修补了 CTkScrollbar `_draw` 递归 `update_idletasks` 和线程安全 `make_threadsafe_post`。
    - 后台线程不直接操作 Tk 控件，**也不要从后台线程调用 `after()` / `winfo_exists()` 等任何 Tk API**（会静默丢失回调、卡死准备流程）；页面统一用 `widgets.make_threadsafe_post(widget)` 返回的投递函数把回调放进队列，由主线程定时 drain，窗口销毁后 drain 自动退出。窗口销毁后回调必须通过 `winfo_exists()` 守卫跳过控件更新。
@@ -142,7 +142,7 @@ wuwa_launcher/
 │   │   ├── mods_window.py    # Mod 管理页（原生命令驱动；兼容别名 ModsWindow）
 │   │   ├── settings_page.py / backup_page.py / key_menu.py / widgets.py
 │   │   ├── simple_window.py / main_window.py  # 旧入口兼容别名
-├── tests/                    # 单元测试（当前 458 个，py -3.12 run_tests.py）
+├── tests/                    # 单元测试（当前 459 个，py -3.12 run_tests.py）
 ├── tools/                    # build_payload.py、timbre_probe.py、e2e_dual_mode.py 等
 ├── docs/                     # 计划/PRD/契约/发布说明
 ├── assets/                   # DLSS5 运行时等大文件（部分被 .gitignore 排除）
@@ -164,7 +164,7 @@ py -3.12 run.py --status
 py -3.12 run.py --switch overtone --no-launch
 py -3.12 run.py --diagnose
 
-# 单元测试（当前 458 个）
+# 单元测试（当前 459 个）
 py -3.12 run_tests.py
 
 # 发布打包（同一天重打包用 -Stamp 区分，别覆盖已发出的 zip）

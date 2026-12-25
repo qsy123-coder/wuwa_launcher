@@ -80,6 +80,11 @@ class ProxyTests(unittest.TestCase):
         self.assertEqual((chip.text, chip.bg, chip.fg), ("环境就绪", "#222222", "#333333"))
 
 
+class ContractTests(unittest.TestCase):
+    def test_launch_page_opts_into_live_resize(self) -> None:
+        self.assertTrue(LaunchPage.fast_live_resize)
+
+
 class EllipsisTests(unittest.TestCase):
     def test_ellipsis_clips_to_width(self) -> None:
         page = object.__new__(LaunchPage)

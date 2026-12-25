@@ -99,11 +99,11 @@ Python 复刻 Timbre 的部署、启动、档位、Mod 导入/开关/库管理�
 
 - 修复启动页滚动条并优化窗口缩放：`FlatScrollFrame` 改为单 Canvas + 自绘细滚动条，内容不溢出时自动隐藏，可用滚轮和拖动，右侧固定 12px 槽避免显隐引起布局振荡。窗口缩放增加快照预览：拖拽边框时隐藏重控件并用缓存的拉伸快照覆盖客户区，实测每步缩放从约 600–1300ms 降到约 5–30ms（首步约 37ms），停止 50ms 后先恢复侧栏/顶栏和当前页面并隐藏快照（实测松手到清晰画面约 0.10s），其余页面延迟 700ms 再后台重新映射；移动窗口不受影响。
 
-- 启动页改为单 Canvas 自绘：`LaunchPage` 从 CTkFrame + 约 97 个轻量控件重写为整页一个 `tk.Canvas`（Hero、模式卡、画质分段、Overtone 选项、主按钮、快捷操作、运行环境卡、右侧细滚动条全部自绘），保留原业务逻辑与控件代理接口；文本使用 Tk 字体名并缓存字宽/换行高度，窄窗口标题与副标题自动省略截断。启动页控件节点降到 1 个，模式切换只重绘 Canvas（约 16–20ms）；点击快照覆盖层、滚轮滚动、滚动条拖动与缩放预览均正常，松手恢复时只重建 Canvas；`LaunchPage` 覆盖 `tkraise()/lower()` 以兼容 PageStack。新增 `tests/test_launch_canvas.py` 覆盖代理接口与省略截断（测试数 458）。
+- 启动页改为单 Canvas 自绘：`LaunchPage` 从 CTkFrame + 约 97 个轻量控件重写为整页一个 `tk.Canvas`（Hero、模式卡、画质分段、Overtone 选项、主按钮、快捷操作、运行环境卡、右侧细滚动条全部自绘），保留原业务逻辑与控件代理接口；文本使用 Tk 字体名并缓存字宽/换行高度，窄窗口标题与副标题自动省略截断。启动页控件节点降到 1 个，模式切换只重绘 Canvas（约 16–20ms）；点击快照覆盖层、滚轮滚动、滚动条拖动均正常；`LaunchPage` 覆盖 `tkraise()/lower()` 以兼容 PageStack。启动页缩放改为快速实时模式（`fast_live_resize`）：缩放开始时只保留侧栏/顶栏和当前 Canvas，Canvas 每步实时重排（约 20–35ms，画面不再被拉伸快照模糊），松手即为最终清晰画面，700ms 后后台重映射其余页面；设置/Mod/备份页仍使用快照预览。新增 `tests/test_launch_canvas.py` 覆盖代理接口、省略截断与实时缩放标记（测试数 459）。
 
 ## 五、验证
 
-- 458 个单元测试通过（`py -3.12 run_tests.py`）。
+- 459 个单元测试通过（`py -3.12 run_tests.py`）。
 - 隔离环境实测（假游戏目录、临时 APPDATA）：隐藏 Timbre 启动 → `runtime_standing`
   → `deploy_runtime`（五件套）→ `set_tier` → `remove_runtime` → `check_updates`
   → `rescan` / `describe_library` / `set_mod_states` 全链路通过。

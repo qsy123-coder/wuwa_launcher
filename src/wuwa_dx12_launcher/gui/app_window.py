@@ -243,6 +243,8 @@ class AppWindow(ctk.CTk):
         self._click_overlay = None
         self._atomic_job = None
         self._resize_preview_active = False
+        self._live_resize_active = False
+        self._live_resize_job = None
         self._resize_end_job = None
         self._resize_snapshot_job = None
         self._remap_pages_job = None
@@ -532,6 +534,10 @@ class AppWindow(ctk.CTk):
             size = (int(event.width), int(event.height))
             if size[0] <= 50 or size[1] <= 50:
                 return
+            if self._live_resize_active:
+                self._last_window_size = size
+                self._schedule_live_resize_end()
+                return
             if self._resize_preview_active:
                 self._update_resize_preview()
                 self._schedule_finish_resize()
@@ -540,11 +546,55 @@ class AppWindow(ctk.CTk):
             last = getattr(self, "_last_window_size", (0, 0))
             if last[0] > 0 and size != last:
                 self._last_window_size = size
-                self._begin_resize_preview()
+                page = self.stack.get(getattr(self, "_current", ""))
+                if getattr(page, "fast_live_resize", False):
+                    self._begin_live_resize()
+                else:
+                    self._begin_resize_preview()
             else:
                 self._last_window_size = size
         except Exception:
             pass
+
+    def _begin_live_resize(self) -> None:
+        if self._live_resize_active:
+            return
+        self._live_resize_active = True
+        overlay = self._click_overlay
+        try:
+            if overlay is not None and overlay.visible:
+                overlay.hide()
+        except Exception:
+            pass
+        try:
+            self.stack.detach_inactive(getattr(self, "_current", "launch"))
+        except Exception:
+            pass
+        self._schedule_live_resize_end()
+
+    def _schedule_live_resize_end(self) -> None:
+        try:
+            if self._live_resize_job:
+                self.after_cancel(self._live_resize_job)
+        except Exception:
+            pass
+        try:
+            self._live_resize_job = self.after(700, self._finish_live_resize)
+        except Exception:
+            self._finish_live_resize()
+
+    def _finish_live_resize(self) -> None:
+        self._live_resize_job = None
+        if not self._live_resize_active:
+            return
+        self._live_resize_active = False
+        try:
+            if self.stack._detached:
+                self.stack.remap_all(getattr(self, "_current", "launch"))
+                self.update_idletasks()
+        except Exception:
+            pass
+        self._schedule_resize_snapshot_refresh(200)
 
     def _begin_resize_preview(self) -> None:
         if self._resize_preview_active:
@@ -640,7 +690,7 @@ class AppWindow(ctk.CTk):
     def _remap_pages_later(self) -> None:
         self._remap_pages_job = None
         try:
-            if self._resize_preview_active:
+            if self._resize_preview_active or self._live_resize_active:
                 self._schedule_remap_pages(350)
                 return
             if not self.stack._detached:
@@ -668,7 +718,12 @@ class AppWindow(ctk.CTk):
         self._resize_snapshot_job = None
         try:
             overlay = self._click_overlay
-            if overlay is None or overlay.visible or self._resize_preview_active:
+            if (
+                overlay is None
+                or overlay.visible
+                or self._resize_preview_active
+                or self._live_resize_active
+            ):
                 return
             if not self.winfo_exists() or self.state() == "iconic":
                 return
@@ -866,7 +921,7 @@ class AppWindow(ctk.CTk):
     def _close(self) -> None:
         try:
             for job_attr in (
-                "_atomic_job", "_resize_end_job",
+                "_atomic_job", "_resize_end_job", "_live_resize_job",
                 "_resize_snapshot_job", "_remap_pages_job",
             ):
                 job = getattr(self, job_attr, None)
