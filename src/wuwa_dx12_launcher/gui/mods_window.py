@@ -55,11 +55,24 @@ class ModsPage(ctk.CTkFrame):
         self.grid_rowconfigure(3, weight=1)
         self._build()
 
+    def prefetch(self) -> None:
+        """Start the first load in the background before the page is opened."""
+        if self._busy or self._loaded:
+            return
+        self._needs_refresh = False
+        self.refresh()
+
     def on_show(self) -> None:
         if self._busy or not self._needs_refresh:
             return
         self._needs_refresh = False
         self.refresh()
+
+    def _is_active_page(self) -> bool:
+        window = getattr(self, "window", None)
+        if window is None:
+            return True
+        return getattr(window, "_current", "") == "mods"
 
     # ------------------------------------------------------------------ ui
     def _build(self) -> None:
@@ -895,13 +908,8 @@ class ModsPage(ctk.CTkFrame):
             ).grid(row=0, column=0, padx=16, pady=24, sticky="w")
         except Exception:
             pass
-        visible = True
-        if hasattr(self, "winfo_ismapped"):
-            try:
-                visible = bool(self.winfo_ismapped())
-            except Exception:
-                visible = False
-        if not visible:
+        checker = getattr(self, "_is_active_page", None)
+        if callable(checker) and not checker():
             return
         if isinstance(exc, AppError):
             show_error(self, exc)

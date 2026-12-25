@@ -149,6 +149,10 @@ class LaunchPage(ctk.CTkFrame):
         return frame
 
     def _set_chip(self, chip: ctk.CTkFrame, text: str, bg: str, fg: str) -> None:
+        state = (text, bg, fg)
+        if getattr(chip, "_flat_chip_state", None) == state:
+            return
+        chip._flat_chip_state = state
         chip.configure(fg_color=bg)
         chip.label.configure(text=text, fg_color=bg, text_color=fg)
 
@@ -563,6 +567,9 @@ class LaunchPage(ctk.CTkFrame):
 
     def _update_hero_mode(self) -> None:
         key = self.mode_var.get()
+        if getattr(self, "_hero_mode_key", None) == key:
+            return
+        self._hero_mode_key = key
         glyphs = {"dx11": "▤", "overtone": "✦", "dx12": "▣"}
         tags_map = {
             "dx11": ("3DMigoto", "ReShade", "DLSS5"),

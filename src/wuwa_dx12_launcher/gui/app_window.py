@@ -279,22 +279,25 @@ class AppWindow(ctk.CTk):
         self.protocol("WM_DELETE_WINDOW", self._close)
         self.bind("<Configure>", self._on_window_configure)
         self._current = "launch"
-        # 先只创建启动页，窗口即可立即显示；其余页面在首帧绘制后按小步
-        # 预热成常驻映射页面，切换时仅 tkraise，无创建、无重排、无残影。
+        # 在窗口首次映射前同步构建全部页面与设置子标签并保持常驻映射；
+        # 显示后不再有构建/预热卡顿，切换仅 tkraise 不透明顶层。
         self.stack.warm("launch")
+        for key in ("mods", "settings", "backup"):
+            self.stack.warm(key)
+        settings_page = self.stack.get("settings")
+        if settings_page is not None:
+            for tab in ("滤镜", "网络与高级", "维护"):
+                settings_page.warm_tab(tab)
+        backup_page = self.stack.get("backup")
+        if backup_page is not None:
+            backup_page.prefetch()
+        mods_page = self.stack.get("mods")
+        if mods_page is not None and hasattr(mods_page, "prefetch"):
+            mods_page.prefetch()
         self.navigate("launch")
         self._ui_ready = True
-        self._warm_tasks = [
-            ("page", "mods"),
-            ("page", "settings"),
-            ("tab", "滤镜"),
-            ("tab", "网络与高级"),
-            ("tab", "维护"),
-            ("page", "backup"),
-        ]
         if app.startup_error:
             self.after(400, lambda: show_error(self, app.startup_error))
-        self.after(30, self._warm_next)
 
     def set_env_state(self, text: str, tone: str = "info") -> None:
         colors = {
@@ -337,25 +340,6 @@ class AppWindow(ctk.CTk):
             return width
         except Exception:
             return 1120
-
-    def _warm_next(self) -> None:
-        """Build hidden pages/tabs in tiny main-thread steps after first paint."""
-        try:
-            if not self.winfo_exists() or not self._warm_tasks:
-                return
-            kind, name = self._warm_tasks.pop(0)
-            if kind == "page":
-                page = self.stack.warm(name, under=True)
-                if name == "backup" and hasattr(page, "prefetch"):
-                    page.prefetch()
-            else:
-                settings_page = self.stack.get("settings")
-                if settings_page is not None:
-                    settings_page.warm_tab(name)
-        except Exception:
-            pass
-        if getattr(self, "_warm_tasks", None):
-            self.after(12, self._warm_next)
 
     # ------------------------------------------------------------------ nav
     def _start_text(self, key: str) -> str:

@@ -266,22 +266,30 @@ class FlatSegmented(ctk.CTkFrame):
     def _sync(self) -> None:
         current = self._var.get()
         for value, button in self._buttons.items():
-            button.set_selected(value == current)
+            selected = value == current
+            if getattr(button, "_flat_selected", None) != selected:
+                button.set_selected(selected)
 
     def set(self, value: str) -> None:
         self._var.set(value)
         self._sync()
 
     def configure(self, values=None, state=None, **kwargs) -> None:
+        rebuild = False
         if values is not None:
-            self._values = list(values)
-            self._rebuild()
+            new_values = list(values)
+            if new_values != self._values:
+                self._values = new_values
+                rebuild = True
         if state is not None:
-            self._state = state
-            for button in self._buttons.values():
-                button.configure(state=state)
+            if state != self._state:
+                self._state = state
+                for button in self._buttons.values():
+                    button.configure(state=state)
         if kwargs:
             super().configure(**kwargs)
+        if rebuild:
+            self._rebuild()
         self._sync()
 
 
