@@ -114,7 +114,7 @@ class LaunchPage(ctk.CTkFrame):
         self.grid_columnconfigure(0, weight=1)
         self.grid_rowconfigure(0, weight=1)
         self._build()
-        self.after(200, self._prepare)
+        self.after(1, self._prepare)
         self.after(1400, self._check_updates_async)
 
     # ------------------------------------------------------------------ ui
@@ -965,6 +965,10 @@ class LaunchPage(ctk.CTkFrame):
             )
             self._set_status("未检测到 WWMI 目录，请在设置里选择。")
         self.after(400, self._check_updates_async)
+        try:
+            self.window.reveal()
+        except Exception:
+            pass
 
     def _ask_wwmi(self, hint: str) -> None:
         if ask_confirm(
@@ -995,12 +999,20 @@ class LaunchPage(ctk.CTkFrame):
                 self.download.grid()
                 self._set_status("第一次使用：先告诉我鸣潮装在哪里。")
                 self._set_banner(str(exc), "error")
+                try:
+                    self.window.reveal()
+                except Exception:
+                    pass
                 return
             if code == ErrorCode.ASSET_PREPARE_FAILED:
                 self._offer_payload_skip()
         self._set_status(f"准备失败：{exc}")
         self._set_banner(f"准备失败：{exc}", "error")
         self.primary.configure(text="一键修复", state="normal", command=self.repair)
+        try:
+            self.window.reveal()
+        except Exception:
+            pass
 
     def _offer_payload_skip(self) -> None:
         """E039: the payload has files the launcher cannot read or hash."""

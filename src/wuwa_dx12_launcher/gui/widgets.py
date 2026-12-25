@@ -114,14 +114,21 @@ class FlatButton(ctk.CTkButton):
         self._apply_flat("normal")
 
     def _clicked(self, event=None) -> None:
-        if self._state != "disabled":
-            self._apply_flat("active")
-            try:
-                self.after(140, self._flat_after_click)
-            except Exception:
-                pass
+        if self._state == "disabled":
+            return
+        if self._flat_variant == "nav":
+            # Sidebar navigation swaps the whole surface immediately; flashing
+            # the old surface's button would delay the swap by a frame.
             if self._command is not None:
                 self._command()
+            return
+        self._apply_flat("active")
+        try:
+            self.after(140, self._flat_after_click)
+        except Exception:
+            pass
+        if self._command is not None:
+            self._command()
 
     def _flat_after_click(self) -> None:
         try:
@@ -398,6 +405,8 @@ class InlineBanner(ctk.CTkFrame):
         self._text = ""
         self._overlay = overlay
         self._overlay_geometry = (0, 0, 400)
+        self.managed_externally = False
+        self.on_hide = None
 
         self.dot = ctk.CTkLabel(
             self,
@@ -490,7 +499,9 @@ class InlineBanner(ctk.CTkFrame):
         self._text = text
         self.dot.configure(text_color=_TONES.get(tone, T.BLACK))
         self.label.configure(text=text)
-        if self._overlay:
+        if self.managed_externally:
+            pass
+        elif self._overlay:
             x, y, width = self._overlay_geometry
             self.place(x=x, y=y, width=max(200, width))
             self.lift()
@@ -503,12 +514,19 @@ class InlineBanner(ctk.CTkFrame):
     def hide(self) -> None:
         self._hide_job = None
         try:
-            if self._overlay:
-                self.place_forget()
-            else:
-                self.grid_remove()
+            if not self.managed_externally:
+                if self._overlay:
+                    self.place_forget()
+                else:
+                    self.grid_remove()
         except Exception:
             pass
+        hook = getattr(self, "on_hide", None)
+        if callable(hook):
+            try:
+                hook()
+            except Exception:
+                pass
 
 
 def _find_host(parent):
@@ -616,21 +634,61 @@ def choose_from_list(
     if len(choices) == 1:
         return choices[0]
 
-    host = parent.winfo_toplevel()
-    overlay = ctk.CTkFrame(host, fg_color=T.BLACK, corner_radius=0)
-    overlay.place(relx=0, rely=0, relwidth=1, relheight=1)
-    overlay.lift()
-    overlay.grid_rowconfigure(1, weight=1)
-    overlay.grid_columnconfigure(1, weight=1)
+    app = getattr(parent, "app", None)
+    host = getattr(app, "gui_window", None) or parent.winfo_toplevel()
+    try:
+        from ctypes import wintypes
+
+        user32 = ctypes.windll.user32
+        user32.SetWindowPos.argtypes = [
+            ctypes.c_void_p, ctypes.c_void_p,
+            ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+            ctypes.c_uint,
+        ]
+        user32.SetWindowLongPtrW.restype = ctypes.c_ssize_t
+        user32.SetWindowLongPtrW.argtypes = [
+            wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t,
+        ]
+    except Exception:
+        user32 = None
+
+    def _fh(widget):
+        try:
+            value = widget.tk.call("wm", "frame", widget._w)
+            return int(value, 0) if isinstance(value, str) else int(value)
+        except Exception:
+            return 0
+
+    top = tk.Toplevel(host)
+    top.withdraw()
+    top.title("")
+    top.overrideredirect(True)
+    top.configure(bg=T.BLACK)
+    try:
+        if user32 is not None:
+            owner = _fh(host)
+            own = _fh(top)
+            if owner and own:
+                user32.SetWindowLongPtrW(own, -8, owner)
+    except Exception:
+        pass
+    try:
+        x, y = host.winfo_rootx(), host.winfo_rooty()
+        w, h = host.winfo_width(), host.winfo_height()
+    except Exception:
+        x = y = 0
+        w, h = 800, 600
+    top.geometry(f"{w}x{h}+{x}+{y}")
 
     card = ctk.CTkFrame(
-        overlay,
+        top,
+        width=640,
         fg_color=T.WHITE,
         border_width=T.BORDER_W,
         border_color=T.WHITE,
         corner_radius=0,
     )
-    card.grid(row=1, column=1, padx=40, pady=40, sticky="nsew")
+    card.place(relx=0.5, rely=0.5, anchor="center")
     card.grid_rowconfigure(1, weight=1)
     card.grid_columnconfigure(0, weight=1)
 
@@ -642,12 +700,12 @@ def choose_from_list(
         text_color=T.BLACK,
     ).grid(row=0, column=0, padx=20, pady=(18, 8), sticky="ew")
 
-    list_frame = ctk.CTkScrollableFrame(card, fg_color=T.WHITE)
+    list_frame = ctk.CTkScrollableFrame(card, fg_color=T.WHITE, width=600, height=320)
     list_frame.grid(row=1, column=0, padx=14, pady=4, sticky="nsew")
     list_frame.grid_columnconfigure(0, weight=1)
 
-    selected = tk.IntVar(master=host, value=1)
-    done = tk.IntVar(master=host, value=0)
+    selected = tk.IntVar(master=top, value=1)
+    done = tk.IntVar(master=top, value=0)
     for index, item in enumerate(choices, start=1):
         ctk.CTkRadioButton(
             list_frame,
@@ -684,15 +742,22 @@ def choose_from_list(
         footer, text="选择", width=96, height=38, variant="primary", command=accept,
     ).grid(row=0, column=2, padx=(8, 0))
 
+    top.deiconify()
+    try:
+        if user32 is not None:
+            user32.SetWindowPos(_fh(top), 0, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010)
+    except Exception:
+        pass
+
     result: object | None = None
     try:
-        host.wait_variable(done)
+        top.wait_variable(done)
         picked = int(done.get())
         if picked > 0:
             result = choices[picked - 1]
     finally:
         try:
-            overlay.destroy()
+            top.destroy()
         except Exception:
             pass
     return result

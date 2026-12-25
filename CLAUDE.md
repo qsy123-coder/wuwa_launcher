@@ -83,6 +83,9 @@
 4. **Timbre 前端不可见**：隐藏 `timbre.exe` 的窗口/托盘/任务栏；窗口守卫由
    `timbre_window.py` 负责；不要引导用户去安装或打开官方 Timbre。
 5. **Tk / 线程安全**：
+   - 界面采用「每页一个 owned 全窗 Toplevel 表面」：每个表面内含自己的侧栏、顶栏、2px 黑分隔线与页面内容；切换页面只把目标表面 `SetWindowPos(HWND_TOP)` 提升，**不要**把侧栏/顶栏/页面拆回主窗口或不同顶层窗口（DWM 会分帧合成导致残影）。主窗口仅负责标题栏、任务栏、所有者、移动/缩放同步；消息横幅、确认框、列表选择框也用 owned 遮罩顶层。
+   - 启动时主窗口、所有页面表面和设置子标签先 `attributes("-alpha", 0.0)` 完整构建/绘制，`LaunchPage` 准备完成后由 `AppWindow.reveal()` 一次性把 alpha 设为 1.0 并提升当前页面；不要用 `withdraw()` 隐藏 CTk 主窗口。
+   - 设置子标签（滤镜/网络与高级/维护/路径）同样各用一个 owned 滚动顶层表面，由 `SettingsPage` 跟随 `tab_body` 矩形同步。
    - 后台线程不直接操作 Tk 控件；窗口销毁后回调必须通过 `winfo_exists()` 守卫跳过控件更新。
    - **禁止在 ctypes 窗口过程（`drop_target.py` 的 `WM_DROPFILES`）里调用 `widget.after` 或任何
      Tk/Tcl API**：Tk mainloop 的 C 事件循环可能已释放 GIL，重入会触发
@@ -127,7 +130,7 @@ wuwa_launcher/
 │   │   ├── drop_target.py / mod_installer.py
 │   │   ├── backup.py / rollback.py / diag_bundle.py / startup_log.py / ...
 │   ├── gui/
-│   │   ├── app_window.py     # 单窗口 SPA 壳子（侧栏 + 页面栈）
+│   │   ├── app_window.py     # 单窗口 SPA 壳子（每页一个含侧栏/顶栏的 owned 全窗表面）
 │   │   ├── theme.py          # 设计 token（颜色/字体/间距）
 │   │   ├── launch_page.py    # 启动页（模式、画质、状态、启动）
 │   │   ├── mods_window.py    # Mod 管理页（原生命令驱动；兼容别名 ModsWindow）

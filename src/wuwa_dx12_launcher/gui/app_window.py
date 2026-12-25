@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import ctypes
+import sys
 import tkinter as tk
 from typing import TYPE_CHECKING, Callable
 
@@ -11,6 +13,8 @@ from .. import APP_NAME, __version__
 from ..core.diagnostics import get_logger
 from . import theme as T
 from .widgets import FlatButton, InlineBanner, show_error
+
+
 
 if TYPE_CHECKING:
     from ..app import Application
@@ -134,111 +138,75 @@ class Sidebar(ctk.CTkFrame):
             pass
 
 
-class PageStack(ctk.CTkFrame):
-    def __init__(self, master, window: "AppWindow") -> None:
-        super().__init__(master, fg_color=T.WHITE)
-        self._window = window
-        self._pages: dict[str, ctk.CTkFrame] = {}
-        self._shown_key = ""
-        self.grid_rowconfigure(0, weight=1)
-        self.grid_columnconfigure(0, weight=1)
-
-    def get(self, key: str):
-        return self._pages.get(key)
-
-    def warm(self, key: str, under: bool = False):
-        """Create a page and keep it mapped underneath the stack."""
-        if key in self._pages:
-            return self._pages[key]
-        page = self._create(key)
-        page.grid(row=0, column=0, sticky="nsew")
-        if under:
-            page.lower()
-        self._pages[key] = page
-        return page
-
-    def show(self, key: str):
-        if key not in self._pages:
-            self.warm(key)
-        page = self._pages[key]
-        page.tkraise()
-        self._shown_key = key
-        return page
-
-    def _create(self, key: str):
-        if key == "launch":
-            from .launch_page import LaunchPage
-
-            return LaunchPage(self, self._window)
-        if key == "mods":
-            from .mods_window import ModsPage
-
-            return ModsPage(self, self._window)
-        if key == "settings":
-            from .settings_page import SettingsPage
-
-            return SettingsPage(self, self._window)
-        if key == "backup":
-            from .backup_page import BackupPage
-
-            return BackupPage(self, self._window)
-        raise KeyError(key)
+PAGE_TITLES = {
+    "launch": "启动",
+    "mods": "Mod 管理",
+    "settings": "设置",
+    "backup": "备份与回退",
+}
 
 
-class AppWindow(ctk.CTk):
-    """The one and only launcher window."""
+class PageSurface:
+    """One complete app surface (sidebar + topbar + page) in an owned top-level."""
 
-    _START_LABELS = {
-        "dx11": "DX11",
-        "dx12": "DX12 WWMI",
-        "overtone": "DX12 Overtone",
-    }
+    def __init__(self, window: "AppWindow", key: str, factory) -> None:
+        self.window = window
+        self.key = key
+        self.top = tk.Toplevel(window, bg=T.WHITE)
+        self.top.withdraw()
+        self.top.title("")
+        self.top.overrideredirect(True)
+        self.top.configure(bg=T.WHITE)
+        if not getattr(window, "_revealed", False):
+            try:
+                self.top.attributes("-alpha", 0.0)
+            except Exception:
+                pass
+        try:
+            window._adopt_top(self.top)
+        except Exception:
+            pass
 
-    def __init__(self, app: "Application") -> None:
-        super().__init__()
-        # mainloop 之前不调用 update/update_idletasks，窗口会在完整构建后一次性显示。
-        self._ui_ready = False
-        self.app = app
-        self._log = get_logger()
-        ctk.set_appearance_mode("light")
-        ctk.set_default_color_theme("blue")
-        T.Fonts.init()
+        root = ctk.CTkFrame(self.top, fg_color=T.WHITE)
+        root.pack(fill="both", expand=True)
+        root.grid_columnconfigure(0, weight=0)
+        root.grid_columnconfigure(1, weight=1)
+        root.grid_rowconfigure(3, weight=1)
 
-        self.title(f"{APP_NAME}  v{__version__}")
-        self.configure(fg_color=T.WHITE)
-        self._initial_width = self._apply_initial_geometry()
-        self.minsize(900, 600)
-        self.grid_columnconfigure(0, weight=0)
-        self.grid_columnconfigure(1, weight=1)
-        self.grid_rowconfigure(3, weight=1)
-
-        self.sidebar = Sidebar(self, NAV_ITEMS, on_select=self.navigate)
+        self.sidebar = Sidebar(root, NAV_ITEMS, on_select=window.navigate)
         self.sidebar.grid(row=0, column=0, rowspan=4, sticky="nsw")
+        self.sidebar.set_active(key)
+        state = getattr(window, "_env_state", ("环境检测中", "info"))
+        self.sidebar.set_status(state[0], state[1])
 
-        topbar = ctk.CTkFrame(self, height=T.TOPBAR_H, fg_color=T.WHITE)
+        topbar = ctk.CTkFrame(root, height=T.TOPBAR_H, fg_color=T.WHITE)
         topbar.grid(row=0, column=1, sticky="ew", padx=T.PAD_PAGE, pady=(0, 0))
         topbar.grid_columnconfigure(0, weight=1)
         topbar.grid_propagate(False)
-        self.page_title = ctk.CTkLabel(
+        ctk.CTkLabel(
             topbar,
-            text="",
+            text=f"鸣潮启动器  /  {PAGE_TITLES.get(key, key)}",
             anchor="w",
             font=T.Fonts.body,
             text_color=T.BLACK,
-        )
-        self.page_title.grid(row=0, column=0, sticky="w")
+        ).grid(row=0, column=0, sticky="w")
 
         self.env_chip = ctk.CTkLabel(
             topbar,
-            text="环境检测中",
+            text=state[0],
             font=T.Fonts.label,
-            fg_color=T.BLACK,
+            fg_color=T.BLACK if state[1] == "info" else (
+                T.MINT if state[1] == "success" else (
+                    T.OCHRE if state[1] == "warning" else T.PINK
+                )
+            ),
             text_color=T.WHITE,
             corner_radius=0,
             height=30,
             width=88,
         )
         self.env_chip.grid(row=0, column=1, padx=(8, 0))
+
         self.update_button = FlatButton(
             topbar,
             text="更新",
@@ -255,34 +223,268 @@ class AppWindow(ctk.CTk):
             width=40,
             height=34,
             variant="secondary",
-            command=self.refresh,
+            command=window.refresh,
         ).grid(row=0, column=3, padx=(8, 0))
 
-        ctk.CTkFrame(self, height=T.BORDER_W, fg_color=T.BLACK).grid(
+        ctk.CTkFrame(root, height=T.BORDER_W, fg_color=T.BLACK).grid(
             row=1, column=1, sticky="ew"
         )
 
-        self.banner = InlineBanner(self, overlay=True)
-        self.banner.set_overlay_geometry(
-            T.SIDEBAR_W + T.PAD_PAGE,
-            T.TOPBAR_H + T.BORDER_W + 8,
-            self._initial_width - T.SIDEBAR_W - 2 * T.PAD_PAGE,
+        self.content = ctk.CTkFrame(root, fg_color=T.WHITE)
+        self.content.grid(
+            row=3, column=1, sticky="nsew", padx=T.PAD_PAGE, pady=(16, 16)
         )
+        self.content.grid_rowconfigure(0, weight=1)
+        self.content.grid_columnconfigure(0, weight=1)
+        self.page = factory(self.content)
+        self.page.grid(row=0, column=0, sticky="nsew")
 
-        self.stack = PageStack(self, self)
-        self.stack.grid(
-            row=3, column=1, sticky="nsew",
-            padx=T.PAD_PAGE, pady=(16, 16),
+
+class PageStack:
+    """Manages one owned full-window surface per page."""
+
+    def __init__(self, window: "AppWindow") -> None:
+        self._window = window
+        self._pages: dict[str, ctk.CTkFrame] = {}
+        self._surfaces: dict[str, PageSurface] = {}
+        self._shown_key = ""
+        self._activated = False
+        self._sync_job = None
+
+    @staticmethod
+    def _hwnd(widget) -> int:
+        if sys.platform != "win32":
+            return 0
+        try:
+            value = widget.tk.call("wm", "frame", widget._w)
+            return int(value, 0) if isinstance(value, str) else int(value)
+        except Exception:
+            try:
+                return int(widget.winfo_id())
+            except Exception:
+                return 0
+
+    def _sync_geometry(self) -> None:
+        self._sync_job = None
+        try:
+            w = self._window.winfo_width()
+            h = self._window.winfo_height()
+            if w <= 50 or h <= 50:
+                return
+            x = self._window.winfo_rootx()
+            y = self._window.winfo_rooty()
+            if sys.platform == "win32":
+                u = ctypes.windll.user32
+                u.SetWindowPos.argtypes = [
+                    ctypes.c_void_p, ctypes.c_void_p,
+                    ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                    ctypes.c_uint,
+                ]
+                flags = 0x0004 | 0x0010  # SWP_NOZORDER | SWP_NOACTIVATE
+                for surface in self._surfaces.values():
+                    hwnd = self._hwnd(surface.top)
+                    if hwnd:
+                        u.SetWindowPos(hwnd, 0, x, y, w, h, flags)
+            else:
+                for surface in self._surfaces.values():
+                    surface.top.geometry(f"{w}x{h}+{x}+{y}")
+        except Exception:
+            pass
+
+    def _schedule_sync(self) -> None:
+        try:
+            if self._sync_job:
+                self._window.after_cancel(self._sync_job)
+        except Exception:
+            pass
+        try:
+            self._sync_job = self._window.after(10, self._sync_geometry)
+        except Exception:
+            self._sync_geometry()
+
+    def _raise_top(self, key: str) -> None:
+        surface = self._surfaces.get(key)
+        if surface is None:
+            return
+        if sys.platform == "win32":
+            try:
+                hwnd = self._hwnd(surface.top)
+                if hwnd:
+                    u = ctypes.windll.user32
+                    u.SetWindowPos.argtypes = [
+                        ctypes.c_void_p, ctypes.c_void_p,
+                        ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                        ctypes.c_uint,
+                    ]
+                    u.SetWindowPos(
+                        hwnd, 0, 0, 0, 0, 0,
+                        0x0001 | 0x0002 | 0x0010,  # NOSIZE|NOMOVE|NOACTIVATE
+                    )
+            except Exception:
+                pass
+        else:
+            try:
+                surface.top.lift()
+            except Exception:
+                pass
+
+    def get(self, key: str):
+        return self._pages.get(key)
+
+    def current_surface(self):
+        return self._surfaces.get(self._shown_key)
+
+    def warm(self, key: str, under: bool = False):
+        if key in self._pages:
+            return self._pages[key]
+        surface = PageSurface(
+            self._window, key, lambda master, k=key: self._create_page(k, master)
         )
+        self._pages[key] = surface.page
+        self._surfaces[key] = surface
+        try:
+            from ..core.drop_target import enable_drop
+
+            enable_drop(surface.top, self._window._on_drop_paths)
+        except Exception:
+            pass
+        return surface.page
+
+    def _create_page(self, key: str, master):
+        if key == "launch":
+            from .launch_page import LaunchPage
+
+            return LaunchPage(master, self._window)
+        if key == "mods":
+            from .mods_window import ModsPage
+
+            return ModsPage(master, self._window)
+        if key == "settings":
+            from .settings_page import SettingsPage
+
+            return SettingsPage(master, self._window)
+        if key == "backup":
+            from .backup_page import BackupPage
+
+            return BackupPage(master, self._window)
+        raise KeyError(key)
+
+    def activate(self, initial_key: str = "launch") -> None:
+        if self._activated:
+            self._raise_top(initial_key)
+            return
+        try:
+            w = self._window.winfo_width()
+            h = self._window.winfo_height()
+            if w <= 50 or h <= 50:
+                self._window.after(20, lambda: self.activate(initial_key))
+                return
+            x = self._window.winfo_rootx()
+            y = self._window.winfo_rooty()
+            for key in ("launch", "mods", "settings", "backup"):
+                surface = self._surfaces.get(key)
+                if surface is None:
+                    continue
+                surface.top.geometry(f"{w}x{h}+{x}+{y}")
+                surface.top.deiconify()
+            try:
+                self._window.update_idletasks()
+            except Exception:
+                pass
+            for page in self._pages.values():
+                hook = getattr(page, "activate_surfaces", None)
+                if callable(hook):
+                    try:
+                        hook()
+                    except Exception:
+                        pass
+            self._activated = True
+            self._raise_top(initial_key)
+            page = self._pages.get(initial_key)
+            hook = getattr(page, "raise_active_tab", None)
+            if callable(hook):
+                try:
+                    hook()
+                except Exception:
+                    pass
+            self._shown_key = initial_key
+        except Exception:
+            self._activated = True
+
+    def show(self, key: str):
+        if key not in self._pages:
+            self.warm(key)
+        if not self._activated:
+            self.activate(key)
+            self._shown_key = key
+            return self._pages[key]
+        self._raise_top(key)
+        page = self._pages[key]
+        hook = getattr(page, "raise_active_tab", None)
+        if callable(hook):
+            try:
+                hook()
+            except Exception:
+                pass
+        self._shown_key = key
+        return page
+
+
+class AppWindow(ctk.CTk):
+    """The one and only launcher window."""
+
+    _START_LABELS = {
+        "dx11": "DX11",
+        "dx12": "DX12 WWMI",
+        "overtone": "DX12 Overtone",
+    }
+
+    def __init__(self, app: "Application") -> None:
+        super().__init__()
+        self._revealed = False
+        self._ui_ready = False
+        self._env_state = ("环境检测中", "info")
+        self._update_label = None
+        self._update_command = None
+        try:
+            self.attributes("-alpha", 0.0)
+        except Exception:
+            pass
+        self.app = app
+        self._log = get_logger()
+        ctk.set_appearance_mode("light")
+        ctk.set_default_color_theme("blue")
+        T.Fonts.init()
+
+        self.title(f"{APP_NAME}  v{__version__}")
+        self.configure(fg_color=T.WHITE)
+        self._initial_width = self._apply_initial_geometry()
+        self.minsize(900, 600)
+        self.grid_rowconfigure(0, weight=1)
+        self.grid_columnconfigure(0, weight=1)
+
+        self._banner_top = tk.Toplevel(self)
+        self._banner_top.withdraw()
+        self._banner_top.title("")
+        self._banner_top.overrideredirect(True)
+        self._banner_top.configure(bg=T.WHITE)
+        try:
+            self._banner_top.attributes("-alpha", 0.0)
+        except Exception:
+            pass
+        self._adopt_top(self._banner_top)
+        self.banner = InlineBanner(self._banner_top)
+        self.banner.managed_externally = True
+        self.banner.on_hide = self._hide_banner_top
+        self.banner.pack(fill="x")
+
+        self.stack = PageStack(self)
 
         self._setup_drop()
         self.protocol("WM_DELETE_WINDOW", self._close)
         self.bind("<Configure>", self._on_window_configure)
         self._current = "launch"
-        # 在窗口首次映射前同步构建全部页面与设置子标签并保持常驻映射；
-        # 显示后不再有构建/预热卡顿，切换仅 tkraise 不透明顶层。
-        self.stack.warm("launch")
-        for key in ("mods", "settings", "backup"):
+        for key in ("launch", "mods", "settings", "backup"):
             self.stack.warm(key)
         settings_page = self.stack.get("settings")
         if settings_page is not None:
@@ -296,10 +498,76 @@ class AppWindow(ctk.CTk):
             mods_page.prefetch()
         self.navigate("launch")
         self._ui_ready = True
-        if app.startup_error:
-            self.after(400, lambda: show_error(self, app.startup_error))
+        self.after(1, self._activate_pages)
+        self.after(4000, self.reveal)
+
+    def _activate_pages(self) -> None:
+        try:
+            if not self.winfo_exists():
+                return
+            self.update_idletasks()
+            self.stack.activate("launch")
+        except Exception:
+            pass
+
+    def reveal(self) -> None:
+        """Show the fully rendered main window and page surfaces in one step."""
+        if getattr(self, "_revealed", False):
+            return
+        self._revealed = True
+        try:
+            self.update_idletasks()
+            self.update()
+        except Exception:
+            pass
+        targets = [self, self._banner_top]
+        try:
+            targets.extend(surface.top for surface in self.stack._surfaces.values())
+        except Exception:
+            pass
+        settings = self.stack.get("settings")
+        if settings is not None:
+            try:
+                targets.extend(settings._tab_tops.values())
+            except Exception:
+                pass
+        for widget in targets:
+            try:
+                widget.attributes("-alpha", 1.0)
+            except Exception:
+                pass
+        try:
+            current = getattr(self.stack, "_shown_key", "launch") or "launch"
+            self.stack._raise_top(current)
+            page = self.stack.get(current)
+            hook = getattr(page, "raise_active_tab", None)
+            if callable(hook):
+                hook()
+        except Exception:
+            pass
+        if getattr(self.app, "startup_error", None):
+            self.after(80, lambda: show_error(self, self.app.startup_error))
+
+    @property
+    def sidebar(self):
+        surface = self.stack.current_surface()
+        if surface is not None:
+            return surface.sidebar
+        for s in getattr(self.stack, "_surfaces", {}).values():
+            return s.sidebar
+        return None
+
+    @property
+    def update_button(self):
+        surface = self.stack.current_surface()
+        if surface is not None:
+            return surface.update_button
+        for s in getattr(self.stack, "_surfaces", {}).values():
+            return s.update_button
+        return None
 
     def set_env_state(self, text: str, tone: str = "info") -> None:
+        self._env_state = (text, tone)
         colors = {
             "success": (T.MINT, T.WHITE),
             "warning": (T.OCHRE, T.WHITE),
@@ -307,41 +575,86 @@ class AppWindow(ctk.CTk):
         }
         bg, fg = colors.get(tone, (T.BLACK, T.WHITE))
         try:
-            self.env_chip.configure(text=text, fg_color=bg, text_color=fg)
-            self.sidebar.set_status(text, tone)
+            for surface in getattr(self.stack, "_surfaces", {}).values():
+                try:
+                    surface.env_chip.configure(text=text, fg_color=bg, text_color=fg)
+                    surface.sidebar.set_status(text, tone)
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+    def _frame_hwnd(self, widget) -> int:
+        return PageStack._hwnd(widget)
+
+    def _adopt_top(self, top: tk.Toplevel) -> None:
+        if sys.platform != "win32":
+            return
+        try:
+            from ctypes import wintypes
+
+            u = ctypes.windll.user32
+            owner = self._frame_hwnd(self)
+            hwnd = self._frame_hwnd(top)
+            if not owner or not hwnd or hwnd == owner:
+                return
+            u.SetWindowLongPtrW.restype = ctypes.c_ssize_t
+            u.SetWindowLongPtrW.argtypes = [
+                wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t,
+            ]
+            u.SetWindowLongPtrW(hwnd, -8, owner)  # GWLP_HWNDPARENT
+        except Exception:
+            pass
+
+    def _raise_top_level_window(self, top: tk.Toplevel) -> None:
+        if sys.platform != "win32":
+            try:
+                top.lift()
+            except Exception:
+                pass
+            return
+        try:
+            u = ctypes.windll.user32
+            u.SetWindowPos.argtypes = [
+                ctypes.c_void_p, ctypes.c_void_p,
+                ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                ctypes.c_uint,
+            ]
+            hwnd = self._frame_hwnd(top)
+            if hwnd:
+                u.SetWindowPos(hwnd, 0, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010)
+        except Exception:
+            pass
+
+    def _hide_banner_top(self) -> None:
+        try:
+            self._banner_top.withdraw()
         except Exception:
             pass
 
     def _on_window_configure(self, event) -> None:
         if event.widget is not self:
             return
-        width = self.winfo_width() - T.SIDEBAR_W - 2 * T.PAD_PAGE
-        self.banner.set_overlay_geometry(
-            T.SIDEBAR_W + T.PAD_PAGE,
-            T.TOPBAR_H + T.BORDER_W + 8,
-            width,
-        )
+        try:
+            self.stack._schedule_sync()
+        except Exception:
+            pass
+        self._reposition_banner()
 
     def _apply_initial_geometry(self) -> int:
-        """Set the final physical geometry once, before the window is mapped.
-
-        Doing this up front avoids the visible resize + full repaint that made
-        startup look laggy/ghosted when geometry was adjusted after showing.
-        """
         try:
             scale = ctk.ScalingTracker.get_widget_scaling(self) or 1.0
             screen_w = self.winfo_screenwidth()
             screen_h = self.winfo_screenheight()
-            width = min(int(1120 * scale), screen_w - 60)
-            height = min(int(760 * scale), screen_h - 100)
-            width = max(width, min(int(900 * scale), screen_w - 60))
-            height = max(height, min(int(600 * scale), screen_h - 100))
-            self.tk.call("wm", "geometry", self._w, f"{width}x{height}+30+30")
-            return width
+            max_w = max(600, int((screen_w - 60) / scale))
+            max_h = max(500, int((screen_h - 100) / scale))
+            logical_w = min(1120, max_w)
+            logical_h = min(760, max_h)
+            self.geometry(f"{logical_w}x{logical_h}+20+20")
+            return int(logical_w * scale)
         except Exception:
             return 1120
 
-    # ------------------------------------------------------------------ nav
     def _start_text(self, key: str) -> str:
         return f"用 {self._START_LABELS.get(key, key.upper())} 开始游戏"
 
@@ -350,11 +663,8 @@ class AppWindow(ctk.CTk):
             self.banner.hide()
         page = self.stack.show(key)
         self._current = key
-        self.sidebar.set_active(key)
-        self.page_title.configure(text=f"鸣潮启动器  /  {getattr(page, 'title', '')}")
         on_show = getattr(page, "on_show", None)
         if callable(on_show) and getattr(self, "_ui_ready", False):
-            # 让新页面先完成一次绘制，再执行数据刷新，避免切换瞬间阻塞/闪烁。
             self.after(15, on_show)
         elif callable(on_show):
             on_show()
@@ -379,13 +689,55 @@ class AppWindow(ctk.CTk):
             launch.set_pending_intake(names)
 
     # ------------------------------------------------------------- dialogs
+    def _banner_rect(self) -> tuple[int, int, int, int]:
+        surface = self.stack.current_surface()
+        if surface is not None:
+            try:
+                c = surface.content
+                w = c.winfo_width()
+                h = c.winfo_height()
+                if w > 50 and h > 50:
+                    return c.winfo_rootx(), c.winfo_rooty() + 8, w, h
+            except Exception:
+                pass
+        w = self.winfo_width() - T.SIDEBAR_W - 2 * T.PAD_PAGE
+        x = self.winfo_rootx() + T.SIDEBAR_W + T.PAD_PAGE
+        y = self.winfo_rooty() + T.TOPBAR_H + T.BORDER_W + 24
+        if w <= 50:
+            w = 600
+        return x, y, w, max(100, self.winfo_height() - T.TOPBAR_H)
+
+    def _reposition_banner(self) -> None:
+        try:
+            if not self._banner_top.winfo_ismapped():
+                return
+        except Exception:
+            return
+        try:
+            x, y, w, _h = self._banner_rect()
+            cur_h = max(54, self._banner_top.winfo_height())
+            self._banner_top.geometry(f"{w}x{cur_h}+{x}+{y}")
+            self._raise_top_level_window(self._banner_top)
+        except Exception:
+            pass
+
     def notify(
         self,
         text: str,
         tone: str = "info",
         auto_hide_ms: int | None = None,
     ) -> None:
-        self.banner.show(text, tone, auto_hide_ms=auto_hide_ms)
+        try:
+            x, y, w, _h = self._banner_rect()
+            self._banner_top.geometry(f"{w}x90+{x}+{y}")
+            self._banner_top.deiconify()
+            self.banner.show(text, tone, auto_hide_ms=auto_hide_ms)
+            self._banner_top.update_idletasks()
+            need = max(54, self.banner.winfo_reqheight() + 4)
+            self._banner_top.geometry(f"{w}x{need}+{x}+{y}")
+            self._raise_top_level_window(self._banner_top)
+        except Exception:
+            pass
 
     def confirm_dialog(
         self,
@@ -396,14 +748,23 @@ class AppWindow(ctk.CTk):
         cancel_text: str = "取消",
         danger: bool = False,
     ) -> bool:
-        """In-window modal confirmation (replaces messagebox.askyesno)."""
-        overlay = ctk.CTkFrame(self, fg_color=T.BLACK, corner_radius=0)
-        overlay.place(relx=0, rely=0, relwidth=1, relheight=1)
-        overlay.lift()
-        overlay.bind("<Button-1>", lambda _e: None)
+        """In-window modal confirmation hosted in a borderless owned window."""
+        top = tk.Toplevel(self)
+        top.withdraw()
+        top.title("")
+        top.overrideredirect(True)
+        top.configure(bg=T.BLACK)
+        self._adopt_top(top)
+        try:
+            x, y = self.winfo_rootx(), self.winfo_rooty()
+            w, h = self.winfo_width(), self.winfo_height()
+        except Exception:
+            x = y = 0
+            w, h = 800, 600
+        top.geometry(f"{w}x{h}+{x}+{y}")
 
         card = ctk.CTkFrame(
-            overlay,
+            top,
             width=520,
             fg_color=T.WHITE,
             border_width=T.BORDER_W,
@@ -436,8 +797,8 @@ class AppWindow(ctk.CTk):
 
         buttons = ctk.CTkFrame(card, fg_color="transparent")
         buttons.grid(row=row, column=0, padx=24, pady=(0, 22), sticky="e")
-        result = tk.BooleanVar(master=self, value=False)
-        decided = tk.IntVar(master=self, value=0)
+        result = tk.BooleanVar(master=top, value=False)
+        decided = tk.IntVar(master=top, value=0)
 
         def finish(ok: bool) -> None:
             result.set(ok)
@@ -460,12 +821,14 @@ class AppWindow(ctk.CTk):
             command=lambda: finish(True),
         ).grid(row=0, column=1)
 
+        top.deiconify()
+        self._raise_top_level_window(top)
         try:
-            self.wait_variable(decided)
+            top.wait_variable(decided)
             return bool(result.get())
         finally:
             try:
-                overlay.destroy()
+                top.destroy()
             except Exception:
                 pass
 
@@ -495,15 +858,44 @@ class AppWindow(ctk.CTk):
 
     # ------------------------------------------------------------------ update
     def show_update_button(self, label: str, command: Callable[[], None]) -> None:
-        self.update_button.configure(text=label, command=command, state="normal")
-        self.update_button.grid()
+        self._update_label = label
+        self._update_command = command
+        for surface in getattr(self.stack, "_surfaces", {}).values():
+            try:
+                surface.update_button.configure(
+                    text=label, command=command, state="normal"
+                )
+                surface.update_button.grid()
+            except Exception:
+                pass
 
     def hide_update_button(self) -> None:
-        self.update_button.grid_remove()
+        self._update_label = None
+        self._update_command = None
+        for surface in getattr(self.stack, "_surfaces", {}).values():
+            try:
+                surface.update_button.grid_remove()
+            except Exception:
+                pass
 
-    # ------------------------------------------------------------------ close
+    def set_update_button_state(self, state: str, text: str) -> None:
+        for surface in getattr(self.stack, "_surfaces", {}).values():
+            try:
+                surface.update_button.configure(state=state, text=text)
+            except Exception:
+                pass
+
     def _close(self) -> None:
         try:
+            for surface in list(getattr(self.stack, "_surfaces", {}).values()):
+                try:
+                    surface.top.destroy()
+                except Exception:
+                    pass
+            try:
+                self._banner_top.destroy()
+            except Exception:
+                pass
             self.app.save_config()
         except Exception:
             pass
