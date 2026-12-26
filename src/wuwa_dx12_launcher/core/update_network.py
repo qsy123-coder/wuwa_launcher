@@ -599,10 +599,11 @@ def download_file(
 
     errors: list[str] = []
     for target_url in urls:
-        # The official CDN is normally reachable directly even in China;
-        # try direct before a possibly slow/stalling proxy for mirror URLs.
+        # Mirror URLs prefer direct only when the preflight proved direct
+        # works; otherwise a working user proxy is tried first and direct is
+        # the fallback.  First-chunk stalls switch routes immediately below.
         target_routes = list(routes)
-        if "dl.tonewright.dev" in target_url:
+        if "dl.tonewright.dev" in target_url and route.direct_ok:
             target_routes.sort(key=lambda item: 0 if item[0] == "direct" else 1)
         for label, proxy_url in target_routes:
             session = requests.Session()
@@ -699,6 +700,10 @@ def download_file(
                                     # Streamed without ranges: partial bytes
                                     # cannot be rolled back safely.
                                     raise
+                                if offset == 0 and received == 0:
+                                    # This route stalled before any byte:
+                                    # fail over to the next route promptly.
+                                    break
                                 # No partial bytes were committed for this
                                 # ranged chunk; retry the same offset.
                                 if attempt < 3:
