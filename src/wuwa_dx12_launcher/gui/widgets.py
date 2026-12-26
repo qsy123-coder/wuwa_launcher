@@ -171,6 +171,7 @@ class FlatButton(tk.Canvas):
         self._font = kwargs.pop("font", getattr(T.Fonts, "button", None))
         self._anchor = kwargs.pop("anchor", "center")
         self._dot = bool(kwargs.pop("dot", False))
+        self._atomic = bool(kwargs.pop("atomic", True))
         self._border_width = int(kwargs.pop("border_width", T.BORDER_W) or 0)
         if variant == "segment":
             self._border_width = 0
@@ -456,8 +457,8 @@ class FlatButton(tk.Canvas):
             return 0
 
 
-class FlatSwitch(ctk.CTkFrame):
-    """Square flat toggle switch (white track / black knob, on = black track)."""
+class FlatSwitch(tk.Canvas):
+    """Square flat toggle switch drawn in one Canvas (no CTk child windows)."""
 
     def __init__(
         self,
@@ -466,26 +467,34 @@ class FlatSwitch(ctk.CTkFrame):
         command: Callable[[], None] | None = None,
         **kwargs,
     ) -> None:
-        kwargs.setdefault("width", 44)
-        kwargs.setdefault("height", 24)
-        kwargs.setdefault("fg_color", T.WHITE)
-        kwargs.setdefault("border_width", T.BORDER_W)
-        kwargs.setdefault("border_color", T.BLACK)
-        kwargs.setdefault("corner_radius", 0)
-        super().__init__(master, **kwargs)
-        self.grid_propagate(False)
+        width = int(kwargs.pop("width", 44) or 44)
+        height = int(kwargs.pop("height", 24) or 24)
         self._var = variable if variable is not None else ctk.BooleanVar(value=False)
         self._command = command
-        self._knob = ctk.CTkFrame(
-            self, width=12, height=12, fg_color=T.BLACK,
-            corner_radius=0, border_width=0,
+        self._fg_color = kwargs.pop("fg_color", T.WHITE) or T.WHITE
+        self._border_color = kwargs.pop("border_color", T.BLACK) or T.BLACK
+        self._border_width = int(kwargs.pop("border_width", T.BORDER_W) or 0)
+        self._state = kwargs.pop("state", "normal")
+        self._hover = False
+        kwargs.pop("corner_radius", None)
+        kwargs.pop("bg_color", None)
+        parent_bg = _resolve_bg(master, None)
+        super().__init__(
+            master,
+            width=width,
+            height=height,
+            bg=parent_bg,
+            bd=0,
+            highlightthickness=0,
+            cursor="hand2",
+            takefocus=0,
         )
-        self._knob.place(relx=0.18, rely=0.5, anchor="center", relwidth=0.30, relheight=0.56)
-        for widget in (self, self._knob):
-            widget.configure(cursor="hand2")
-            widget.bind("<Button-1>", self._toggle)
-            widget.bind("<Enter>", self._on_enter)
-            widget.bind("<Leave>", self._on_leave)
+        self._track_item = self.create_rectangle(0, 0, width, height)
+        self._knob_item = self.create_rectangle(0, 0, 0, 0)
+        self.bind("<Configure>", lambda _e: self._refresh())
+        self.bind("<Button-1>", self._toggle)
+        self.bind("<Enter>", self._on_enter)
+        self.bind("<Leave>", self._on_leave)
         try:
             self._var.trace_add("write", lambda *_: self._refresh())
         except Exception:
@@ -493,18 +502,17 @@ class FlatSwitch(ctk.CTkFrame):
         self._refresh()
 
     def _on_enter(self, _event=None) -> None:
-        try:
-            self.configure(border_color=T.PINK)
-        except Exception:
-            pass
+        if self._state != "disabled":
+            self._hover = True
+            self._refresh()
 
     def _on_leave(self, _event=None) -> None:
-        try:
-            self.configure(border_color=T.BLACK)
-        except Exception:
-            pass
+        self._hover = False
+        self._refresh()
 
     def _toggle(self, _event=None) -> None:
+        if self._state == "disabled":
+            return
         self._var.set(not bool(self._var.get()))
         self._refresh()
         if self._command is not None:
@@ -512,12 +520,74 @@ class FlatSwitch(ctk.CTkFrame):
 
     def _refresh(self) -> None:
         try:
+            width = int(self.winfo_width())
+            height = int(self.winfo_height())
+            if width <= 1 or height <= 1:
+                width = int(self.cget("width"))
+                height = int(self.cget("height"))
             on = bool(self._var.get())
-            self.configure(fg_color=T.BLACK if on else T.WHITE)
-            self._knob.configure(fg_color=T.WHITE if on else T.BLACK)
-            self._knob.place_configure(relx=0.82 if on else 0.18)
+            border = T.PINK if self._hover else self._border_color
+            inset = max(1, self._border_width // 2)
+            self.coords(self._track_item, inset, inset, width - inset, height - inset)
+            self.itemconfigure(
+                self._track_item,
+                fill=T.BLACK if on else self._fg_color,
+                outline=border,
+                width=max(0, self._border_width),
+            )
+            knob_w = max(4, round(width * 0.30))
+            knob_h = max(4, round(height * 0.56))
+            center_x = width * (0.82 if on else 0.18)
+            center_y = height / 2.0
+            self.coords(
+                self._knob_item,
+                round(center_x - knob_w / 2),
+                round(center_y - knob_h / 2),
+                round(center_x + knob_w / 2),
+                round(center_y + knob_h / 2),
+            )
+            self.itemconfigure(
+                self._knob_item,
+                fill=T.WHITE if on else T.BLACK,
+                outline=T.WHITE if on else T.BLACK,
+            )
         except Exception:
             pass
+
+    def configure(self, cnf=None, **kwargs):
+        if isinstance(cnf, dict):
+            merged = dict(cnf)
+            merged.update(kwargs)
+            kwargs = merged
+            cnf = None
+        dirty = False
+        if "fg_color" in kwargs:
+            value = kwargs.pop("fg_color")
+            if value:
+                self._fg_color = value
+                dirty = True
+        if "border_color" in kwargs:
+            value = kwargs.pop("border_color")
+            if value:
+                self._border_color = value
+                dirty = True
+        if "border_width" in kwargs:
+            self._border_width = int(kwargs.pop("border_width") or 0)
+            dirty = True
+        if "state" in kwargs:
+            self._state = kwargs.pop("state")
+            dirty = True
+        kwargs.pop("corner_radius", None)
+        if kwargs:
+            try:
+                super().configure(cnf, **kwargs)
+            except Exception:
+                pass
+        if dirty:
+            self._refresh()
+        return None
+
+    config = configure
 
     def set(self, value: bool) -> None:
         self._var.set(bool(value))

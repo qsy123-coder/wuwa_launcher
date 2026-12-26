@@ -117,9 +117,11 @@ Python 复刻 Timbre 的部署、启动、档位、Mod 导入/开关/库管理�
 
 - Mod 管理删除与外部目录即时同步：每行新增「删除」按钮，确认后调用 Timbre 原生 `delete_mods` 将文件夹移入 Windows 回收站并同步更新 Overtone profile/loadout（旧后端回退使用 `SHFileOperationW` + `FOF_ALLOWUNDO`）；新增 `core/mod_watch.py` 监视 Mod 库根集合（0.3s 轮询 + 0.25s 稳定），在资源管理器 / JASM 等外部新增、删除、改名 Mod 文件夹后自动刷新 Mod 管理列表，无需手动点刷新。真实 GUI 验收（隔离 Mod 库 + 真实 Timbre）：外部新增 `ExternalAdd` 0.64s、外部删除 0.54s 自动同步；两 Mod 外部加入 0.54s 后点击「删除」→ 确认框「移到回收站」→ 列表 1.76s 更新且保留另一个 Mod，`DeleteMe` 已进入回收站；另验证启用中的 Mod 调用 `delete_mods` 后 loadout 归零、文件夹进入回收站；新增 `tests/test_mods_watch.py`（测试数 536）。
 
+- 拖影与性能优化（Phase 1–5）：`FlatSwitch` 重写为单 Canvas 控件并移除 Mod 页根/搜索框/旧复选框的 CTk 多层子窗口；Mod 列表改为按 mod id 行 diff（复用行与缩略图，仅创建新增行、销毁删除行），开关成功只更新目标行、删除成功只移除单行，不再全量 `refresh()`；状态徽标/开关/删除按钮统一垂直居中（72×32 徽标，详情列不再覆盖徽标列）。点击快照覆盖窗改为 owned window，并在模态对话框/原生文件框/最小化期间通过 `suspend/resume_click_overlay` 隐藏与抑制；Mod 页按钮设为 `atomic=False` 走单帧局部更新。新增 `<Unmap>/<Map>` 生命周期：最小化隐藏覆盖层、取消 remap/snapshot 定时器、只保留当前页；还原延迟 220ms/300ms 恢复与刷新快照。真实 GUI 验收：开关 0.55s 同行更新、删除 1.32s 只移除目标行、对齐误差 0px、选择卡/Folder/zip 流程无覆盖层残留、iconify 最小化/还原状态恢复；新增 `tests/test_widgets_switch.py`、`tests/test_window_lifecycle.py`、`tests/test_mods_ui_diff.py`（测试数 553）。
+
 ## 五、验证
 
-- 536 个单元测试通过（`py -3.12 run_tests.py`）。
+- 553 个单元测试通过（`py -3.12 run_tests.py`）。
 - 隔离环境实测（假游戏目录、临时 APPDATA）：隐藏 Timbre 启动 → `runtime_standing`
   → `deploy_runtime`（五件套）→ `set_tier` → `remove_runtime` → `check_updates`
   → `rescan` / `describe_library` / `set_mod_states` 全链路通过。

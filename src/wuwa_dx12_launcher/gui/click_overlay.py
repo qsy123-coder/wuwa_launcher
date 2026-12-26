@@ -334,6 +334,15 @@ class ClickAtomicOverlay:
             return False
         return self.show_window_at(*rect)
 
+    def set_owner(self, owner_hwnd: int) -> None:
+        """Tie the snapshot window to the launcher so minimize hides it."""
+        if not self._ready or not owner_hwnd:
+            return
+        try:
+            _user32.SetWindowLongPtrW(self._hwnd, -8, int(owner_hwnd))
+        except Exception:
+            pass
+
     def show_window_at(self, x: int, y: int, width: int, height: int) -> bool:
         if not self._ready or not self.has_snapshot:
             return False

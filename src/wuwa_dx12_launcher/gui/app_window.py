@@ -253,6 +253,8 @@ class AppWindow(ctk.CTk):
         self._resize_snapshot_job = None
         self._remap_pages_job = None
         self._last_window_size = (0, 0)
+        self._modal_depth = 0
+        self._minimized = False
         try:
             self.attributes("-alpha", 0.0)
         except Exception:
@@ -337,6 +339,8 @@ class AppWindow(ctk.CTk):
         self._setup_drop()
         self.protocol("WM_DELETE_WINDOW", self._close)
         self.bind("<Configure>", self._on_window_configure)
+        self.bind("<Unmap>", self._on_window_unmap, add="+")
+        self.bind("<Map>", self._on_window_map, add="+")
         self._current = "launch"
         # 在窗口首次映射前同步构建全部页面与设置子标签并保持常驻映射；
         # 显示后不再有构建/预热卡顿，切换仅 tkraise 不透明顶层。
@@ -382,6 +386,12 @@ class AppWindow(ctk.CTk):
             from .click_overlay import ClickAtomicOverlay
 
             self._click_overlay = ClickAtomicOverlay()
+            try:
+                self._click_overlay.set_owner(
+                    ClickAtomicOverlay.top_hwnd(self)
+                )
+            except Exception:
+                pass
             self.bind_class(
                 "WuWaAtomic", "<ButtonPress-1>", self._atomic_press, add="+"
             )
@@ -417,13 +427,48 @@ class AppWindow(ctk.CTk):
         except Exception:
             pass
 
+    def _hide_click_overlay(self) -> None:
+        try:
+            job = self._atomic_job
+            self._atomic_job = None
+            if job:
+                try:
+                    self.after_cancel(job)
+                except Exception:
+                    pass
+            if self._click_overlay is not None:
+                self._click_overlay.hide()
+        except Exception:
+            pass
+
+    def suspend_click_overlay(self) -> None:
+        """Hide/suppress the click snapshot while a modal dialog is open."""
+        self._modal_depth = int(getattr(self, "_modal_depth", 0)) + 1
+        self._hide_click_overlay()
+
+    def resume_click_overlay(self) -> None:
+        self._modal_depth = max(0, int(getattr(self, "_modal_depth", 0)) - 1)
+        if self._modal_depth == 0:
+            self._schedule_resize_snapshot_refresh(220)
+
     def _atomic_press(self, event) -> None:
         try:
             overlay = self._click_overlay
             if overlay is None:
                 return
+            if getattr(self, "_modal_depth", 0) > 0:
+                return
+            if getattr(self, "_minimized", False):
+                return
+            try:
+                if self.state() == "iconic":
+                    return
+            except Exception:
+                pass
             widget = event.widget
             if widget is None:
+                return
+            if getattr(widget, "_atomic", True) is False:
                 return
             try:
                 cls_name = widget.winfo_class()
@@ -463,17 +508,29 @@ class AppWindow(ctk.CTk):
         self._atomic_job = None
         try:
             overlay = self._click_overlay
-            if overlay is not None and overlay.visible:
-                self.update_idletasks()
-                try:
-                    self.update()
-                except Exception:
-                    pass
-                self.update_idletasks()
+            if overlay is None or not overlay.visible:
+                return
+            try:
+                iconic = self.state() == "iconic" or not self.winfo_viewable()
+            except Exception:
+                iconic = True
+            if iconic or getattr(self, "_modal_depth", 0) > 0:
                 overlay.hide()
-                self._schedule_resize_snapshot_refresh(220)
+                return
+            self.update_idletasks()
+            try:
+                self.update()
+            except Exception:
+                pass
+            self.update_idletasks()
+            overlay.hide()
+            self._schedule_resize_snapshot_refresh(220)
         except Exception:
-            pass
+            try:
+                if self._click_overlay is not None:
+                    self._click_overlay.hide()
+            except Exception:
+                pass
 
     def set_env_state(self, text: str, tone: str = "info") -> None:
         colors = {
@@ -487,6 +544,55 @@ class AppWindow(ctk.CTk):
             self.sidebar.set_status(text, tone)
         except Exception:
             pass
+
+    def _on_window_unmap(self, event) -> None:
+        if event.widget is not self or not getattr(self, "_revealed", False):
+            return
+        try:
+            if self.state() != "iconic":
+                return
+        except Exception:
+            return
+        self._minimized = True
+        self._hide_click_overlay()
+        for attr in ("_resize_snapshot_job", "_remap_pages_job"):
+            job = getattr(self, attr, None)
+            if job:
+                try:
+                    self.after_cancel(job)
+                except Exception:
+                    pass
+                setattr(self, attr, None)
+        try:
+            self.stack.detach_inactive(getattr(self, "_current", "launch"))
+        except Exception:
+            pass
+
+    def _on_window_map(self, event) -> None:
+        if (
+            event.widget is not self
+            or not getattr(self, "_revealed", False)
+            or not getattr(self, "_minimized", False)
+        ):
+            return
+        self._minimized = False
+        self._hide_click_overlay()
+        try:
+            if self.stack._detached:
+                self.stack.detach_inactive(
+                    getattr(self, "_current", "launch")
+                )
+            self.update_idletasks()
+        except Exception:
+            pass
+        try:
+            self._last_window_size = (
+                self.winfo_width(), self.winfo_height()
+            )
+        except Exception:
+            pass
+        self._schedule_remap_pages(220)
+        self._schedule_resize_snapshot_refresh(300)
 
     def _on_window_configure(self, event) -> None:
         if event.widget is not self:
@@ -532,6 +638,8 @@ class AppWindow(ctk.CTk):
     def _handle_resize_configure(self, event) -> None:
         try:
             if not getattr(self, "_revealed", False):
+                return
+            if getattr(self, "_minimized", False):
                 return
             if not self.winfo_exists() or self.state() == "iconic":
                 return
@@ -697,6 +805,13 @@ class AppWindow(ctk.CTk):
             if self._resize_preview_active or self._live_resize_active:
                 self._schedule_remap_pages(350)
                 return
+            if getattr(self, "_minimized", False):
+                return
+            try:
+                if self.state() == "iconic":
+                    return
+            except Exception:
+                pass
             if not self.stack._detached:
                 return
             self.stack.remap_all(getattr(self, "_current", "launch"))
@@ -728,6 +843,8 @@ class AppWindow(ctk.CTk):
                 or self._resize_preview_active
                 or self._live_resize_active
             ):
+                return
+            if getattr(self, "_minimized", False):
                 return
             if not self.winfo_exists() or self.state() == "iconic":
                 return
@@ -811,6 +928,7 @@ class AppWindow(ctk.CTk):
         danger: bool = False,
     ) -> bool:
         """In-window modal confirmation (replaces messagebox.askyesno)."""
+        self.suspend_click_overlay()
         overlay = FlatFrame(self, fg_color=T.BLACK, corner_radius=0)
         overlay.place(relx=0, rely=0, relwidth=1, relheight=1)
         overlay.lift()
@@ -882,9 +1000,11 @@ class AppWindow(ctk.CTk):
                 overlay.destroy()
             except Exception:
                 pass
+            self.resume_click_overlay()
 
     def choose_add_source(self) -> str | None:
         """In-window chooser for Mod intake: files (+archives/exe) or folder."""
+        self.suspend_click_overlay()
         overlay = FlatFrame(self, fg_color=T.BLACK, corner_radius=0)
         overlay.place(relx=0, rely=0, relwidth=1, relheight=1)
         overlay.lift()
@@ -963,6 +1083,7 @@ class AppWindow(ctk.CTk):
                 overlay.destroy()
             except Exception:
                 pass
+            self.resume_click_overlay()
 
     # ------------------------------------------------------------------ drop
     def _setup_drop(self) -> None:

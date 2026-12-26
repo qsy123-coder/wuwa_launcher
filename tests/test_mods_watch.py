@@ -113,16 +113,26 @@ class _FakeDeletePage:
     _legacy_delete_mod = ModsPage._legacy_delete_mod
     _legacy_delete_done = ModsPage._legacy_delete_done
     _inside_root = staticmethod(ModsPage._inside_root)
+    _native_row_key = staticmethod(ModsPage._native_row_key)
+    _thumb_widget_key = ModsPage._thumb_widget_key
 
     def __init__(self) -> None:
         self._busy = False
         self.banner = mock.Mock()
+        self.profile_label = mock.Mock()
         self.buttons = []
         self.refreshed = 0
+        self.rendered = 0
         self.service = mock.Mock()
         self.service.delete_mods.return_value = 1
         self._library = None
         self._log = mock.Mock()
+        self._native_mods = []
+        self._native_data = None
+        self._native_rows = {}
+        self._thumb_widgets = {}
+        self._native_row_key = ModsPage._native_row_key
+        self._thumb_widget_key = ModsPage._thumb_widget_key
 
     def winfo_exists(self) -> bool:
         return True
@@ -147,6 +157,9 @@ class _FakeDeletePage:
     def _action_failed(self, exc: Exception) -> None:
         self.failed = exc
 
+    def _render_native_list(self) -> None:
+        self.rendered += 1
+
     def refresh(self) -> None:
         self.refreshed += 1
 
@@ -163,7 +176,8 @@ class DeleteFlowTests(unittest.TestCase):
         self.assertEqual(ask.call_args.kwargs["confirm_text"], "移到回收站")
         page.service.delete_mods.assert_called_once_with([5])
         self.assertFalse(page._busy)
-        self.assertEqual(page.refreshed, 1)
+        self.assertEqual(page.rendered, 1)
+        self.assertEqual(page.refreshed, 0)
         texts = [
             call.kwargs.get("text")
             for call in page.banner.configure.call_args_list

@@ -1,9 +1,29 @@
 # 启动器拖影与性能优化计划
 
-- 状态：计划稿（待确认后实施）
+- 状态：Phase 1–5 已实施（2026-12-26），待后续真实录屏回归
 - 日期：2026-12-26
 - 适用版本：0.6.0（`feat/mods-delete-watch` 之后）
 - 目标平台：Windows 10/11 x64，Python 3.12 + CustomTkinter/Tk
+
+## 0. 实施记录（2026-12-26）
+
+已按 Phase 1–5 完成：
+- `ClickAtomicOverlay` 增加 owned-window 绑定；`AppWindow` 增加 `suspend/resume_click_overlay`
+  模态深度保护，点击快照在模态/原生文件框/最小化期间不显示；`FlatButton atomic=False`
+  用于 Mod 页操作按钮；`confirm_dialog`/`choose_add_source`/文件框调用前后正确隐藏/恢复。
+- `FlatSwitch` 改为单 Canvas 自绘（无 CTk 子窗口）；ModsPage 根、搜索框、旧复选框改用
+  `FlatFrame`/`FlatEntry`/`FlatCheckBox`；列表按 mod id 做行 diff，只创建新行、销毁删除行、
+  复用已有行与缩略图；开关/删除成功只更新目标行/单行移除，不再全量 `refresh()`；
+  `mod_watch` 对自身增删设置 1.5s 抑制避免重复刷新；状态徽标/开关/删除/缩略图统一 rowspan 居中，
+  徽标固定 72×32，详情不再跨徽标列遮挡。
+- 最小化/还原：新增 `<Unmap>/<Map>` 处理，最小化隐藏覆盖层、取消 remap/snapshot 定时器并
+  `detach_inactive` 只保留当前页；还原先保持当前页并 `update_idletasks`，延迟 220ms remap、
+  300ms 刷新快照；最小化期间禁止 remap/snapshot/atomic settle。
+- 真实 GUI 验收（隔离 Mod 库 + 真实 Timbre）：开关点击 0.55s 完成且行对象不变、无覆盖层；
+  三行徽标/开关/删除/缩略图中心线一致（误差 0px，全部完整显示）；删除 1.32s 完成、只移除
+  目标行（另一行对象保持不变）；添加模组选择卡显示时 `overlay_visible=False`、`modal_depth=1`；
+  `iconify/deiconify` 最小化后 `minimized=True/detached=True/overlay_visible=False`，还原后
+  状态恢复且 Mod 页映射；新增单测后总计 553 个测试通过。
 
 ## 1. 用户反馈的问题
 

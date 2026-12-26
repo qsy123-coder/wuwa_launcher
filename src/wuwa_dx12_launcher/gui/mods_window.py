@@ -22,6 +22,8 @@ from ..core.overtone_mods import OvertoneModLibrary
 from . import theme as T
 from .widgets import (
     FlatButton,
+    FlatCheckBox,
+    FlatEntry,
     FlatFrame,
     FlatLabel,
     FlatScrollFrame,
@@ -37,7 +39,7 @@ if TYPE_CHECKING:
     from .app_window import AppWindow
 
 
-class ModsPage(ctk.CTkFrame):
+class ModsPage(FlatFrame):
     """One switch per mod.  The folder prefix is authoritative.
 
     Toggling renames the folder (so 3DMigoto / JASM / XXMI see the state) and
@@ -74,6 +76,9 @@ class ModsPage(ctk.CTkFrame):
         self._photo_cache: dict[str, object] = {}
         self._thumb_failed: set[str] = set()
         self._thumb_generation = 0
+        self._native_rows: dict[str, dict[str, object]] = {}
+        self._native_summary_data: dict[str, object] = {}
+        self._watch_ignore_until = 0.0
         self._post = make_threadsafe_post(self)
         self._mods_watcher = ModsFolderWatcher(
             self._watch_root, self._external_mods_changed
@@ -134,6 +139,7 @@ class ModsPage(ctk.CTkFrame):
             width=132,
             height=42,
             variant="primary",
+            atomic=False,
             command=self.on_add_mods,
         )
         self.add_button.grid(
@@ -168,11 +174,10 @@ class ModsPage(ctk.CTkFrame):
         self.profile_label.grid(row=0, column=3, padx=(0, 14), pady=(10, 4), sticky="ew")
         self._search_hint = "搜索 Mod / 角色 / 作者 ..."
         self.search_var = ctk.StringVar(value=self._search_hint)
-        self.search_entry = ctk.CTkEntry(
+        self.search_entry = FlatEntry(
             info,
             textvariable=self.search_var,
             height=38,
-            corner_radius=0,
             border_width=T.BORDER_W,
             fg_color=T.WHITE,
             border_color=T.BLACK,
@@ -232,6 +237,7 @@ class ModsPage(ctk.CTkFrame):
                 text=text,
                 height=40,
                 variant="secondary",
+                atomic=False,
                 command=command,
             )
             button.grid(row=0, column=index, padx=(0 if index == 0 else 8, 0), sticky="ew")
@@ -241,7 +247,7 @@ class ModsPage(ctk.CTkFrame):
         self.sync_before_launch = ctk.BooleanVar(
             value=bool(getattr(self.app.config, "overtone_sync_mods", True))
         )
-        self.sync_checkbox = ctk.CTkCheckBox(
+        self.sync_checkbox = FlatCheckBox(
             self,
             text="启动前与运行期间自动按文件夹前缀同步 profile（JASM 浮窗勾选即生效）",
             variable=self.sync_before_launch,
@@ -254,7 +260,6 @@ class ModsPage(ctk.CTkFrame):
             hover_color=T.PINK,
             border_color=T.BLACK,
             border_width=T.BORDER_W,
-            corner_radius=0,
             checkmark_color=T.WHITE,
             checkbox_width=18,
             checkbox_height=18,
@@ -332,6 +337,13 @@ class ModsPage(ctk.CTkFrame):
             return
         from tkinter import filedialog
 
+        suspender = getattr(self.window, "suspend_click_overlay", None)
+        resumer = getattr(self.window, "resume_click_overlay", None)
+        if callable(suspender):
+            try:
+                suspender()
+            except Exception:
+                pass
         try:
             if choice == "files":
                 picked = filedialog.askopenfilenames(
@@ -352,7 +364,11 @@ class ModsPage(ctk.CTkFrame):
                 paths = [str(picked)] if picked else []
         except Exception as exc:
             self._log.warning("选择 Mod 路径失败: %s", exc)
+            if callable(resumer):
+                resumer()
             return
+        if callable(resumer):
+            resumer()
         self._install_paths(
             paths,
             label="所选",
@@ -366,6 +382,7 @@ class ModsPage(ctk.CTkFrame):
 
     def _drop_done(self, report) -> None:
         self._set_busy(False)
+        self._watch_ignore_until = time.monotonic() + 1.5
         text = report.summary() if hasattr(report, "summary") else str(report)
         errors = getattr(report, "errors", None) or []
         self.banner.configure(
@@ -501,8 +518,6 @@ class ModsPage(ctk.CTkFrame):
 
     def _render_native(self, data) -> None:
         self._set_busy(False)
-        for child in self.list_frame.winfo_children():
-            child.destroy()
         self._native_data = data if isinstance(data, dict) else {}
         data = self._native_data
         self._native_mods = list(data.get("mods") or [])
@@ -521,10 +536,16 @@ class ModsPage(ctk.CTkFrame):
         library = data.get("library") or []
         presets = data.get("presets") or []
         loadout = data.get("loadout") or {}
+        self._native_summary_data = {
+            "scan": scan,
+            "library": len(library),
+            "presets": len(presets),
+            "loadout": loadout.get("total", 0) if isinstance(loadout, dict) else 0,
+        }
         summary = (
             f"共 {len(self._native_mods)} 个 Mod · 已启用 {enabled} 个 · "
             f"角色/武器库 {len(library)} 项 · 预设 {len(presets)} 个 · "
-            f"当前搭配 {loadout.get('total', 0)} 项"
+            f"当前搭配 {self._native_summary_data['loadout']} 项"
         )
         if isinstance(scan, dict) and scan.get("found") is not None:
             summary += f" · 本次扫描 {scan.get('found')} 个"
@@ -532,17 +553,160 @@ class ModsPage(ctk.CTkFrame):
         self._loaded = True
         self._render_native_list()
 
+    @staticmethod
+    def _native_row_key(mod: dict[str, object]) -> str:
+        raw_id = mod.get("id")
+        if raw_id not in (None, ""):
+            return f"id:{raw_id}"
+        for field in ("path", "relative", "folder_name"):
+            value = mod.get(field)
+            if value not in (None, ""):
+                return f"{field}:{value}"
+        return f"object:{id(mod)}"
+
+    @staticmethod
+    def _native_detail_text(mod: dict[str, object]) -> str:
+        parts = []
+        if mod.get("object_name") or mod.get("object_slug"):
+            parts.append(str(mod.get("object_name") or mod.get("object_slug")))
+        if mod.get("folder_name"):
+            parts.append(str(mod.get("folder_name")))
+        if mod.get("author"):
+            parts.append(str(mod.get("author")))
+        return "  ·  ".join(parts)
+
+    def _apply_native_row(self, rowdata: dict[str, object], mod: dict[str, object]) -> None:
+        rowdata["mod"] = mod
+        name = str(mod.get("name") or mod.get("folder_name") or "")
+        detail = ModsPage._native_detail_text(mod)
+        enabled = bool(mod.get("enabled"))
+        try:
+            rowdata["name_label"].configure(text=name)
+            rowdata["detail_label"].configure(text=detail)
+            rowdata["state_label"].configure(
+                text="已启用" if enabled else "已停用",
+                fg_color=T.MINT if enabled else T.BLACK,
+                text_color=T.WHITE,
+            )
+        except Exception:
+            pass
+        variable = rowdata.get("variable")
+        if variable is not None:
+            try:
+                if bool(variable.get()) != enabled:
+                    variable.set(enabled)
+            except Exception:
+                pass
+
+    def _create_native_row(self, mod: dict[str, object]) -> dict[str, object]:
+        key = self._native_row_key(mod)
+        row = FlatFrame(
+            self.list_frame, corner_radius=0, fg_color=T.WHITE,
+            border_width=T.BORDER_W, border_color=T.BLACK,
+        )
+        row.grid_columnconfigure(2, weight=1)
+        thumb = self._make_thumbnail(row, mod)
+        thumb.grid(row=0, column=0, rowspan=2, padx=(12, 12), pady=10)
+        variable = ctk.BooleanVar(value=bool(mod.get("enabled")))
+        switch = FlatSwitch(
+            row,
+            variable=variable,
+            command=lambda key=key, variable=variable: self._native_toggle_key(
+                key, variable
+            ),
+        )
+        switch.grid(row=0, column=3, rowspan=2, padx=(12, 8), sticky="e")
+        delete_button = FlatButton(
+            row,
+            text="删除",
+            width=68,
+            height=32,
+            variant="secondary",
+            atomic=False,
+            command=lambda key=key: self._native_delete_key(key),
+        )
+        delete_button.grid(row=0, column=4, rowspan=2, padx=(0, 14))
+        name_label = FlatLabel(
+            row,
+            text=str(mod.get("name") or mod.get("folder_name")),
+            anchor="w",
+            font=T.Fonts.button,
+            text_color=T.TEXT,
+        )
+        name_label.grid(row=0, column=1, sticky="ew", pady=(10, 0))
+        state_label = FlatLabel(
+            row,
+            text="已启用" if bool(mod.get("enabled")) else "已停用",
+            width=72,
+            height=32,
+            font=T.Fonts.small,
+            fg_color=T.MINT if bool(mod.get("enabled")) else T.BLACK,
+            text_color=T.WHITE,
+            corner_radius=0,
+        )
+        state_label.grid(
+            row=0, column=2, rowspan=2, padx=(8, 12), pady=0, sticky="e"
+        )
+        detail_label = FlatLabel(
+            row,
+            text=self._native_detail_text(mod),
+            anchor="w",
+            font=T.Fonts.small,
+            text_color=T.BLACK,
+        )
+        detail_label.grid(
+            row=1, column=1, columnspan=1, sticky="ew",
+            pady=(0, 10), padx=(0, 12),
+        )
+        rowdata: dict[str, object] = {
+            "key": key,
+            "row": row,
+            "thumb": thumb,
+            "switch": switch,
+            "variable": variable,
+            "delete_button": delete_button,
+            "name_label": name_label,
+            "state_label": state_label,
+            "detail_label": detail_label,
+            "mod": mod,
+        }
+        self._native_rows[key] = rowdata
+        return rowdata
+
     def _render_native_list(self) -> None:
         if not self._alive() or not self._native_mode or self._native_data is None:
             return
-        for child in self.list_frame.winfo_children():
-            child.destroy()
-        self._thumb_generation += 1
-        self._thumb_widgets.clear()
         query = self.search_var.get().strip().lower()
         if query == self._search_hint.lower():
             query = ""
-        mods = self._native_mods
+        desired: dict[str, dict[str, object]] = {}
+        for mod in self._native_mods:
+            desired[self._native_row_key(mod)] = mod
+        for key in list(self._native_rows):
+            rowdata = self._native_rows[key]
+            if key in desired:
+                continue
+            try:
+                rowdata["row"].destroy()
+            except Exception:
+                pass
+            try:
+                old_mod = rowdata.get("mod")
+                if isinstance(old_mod, dict):
+                    self._thumb_widgets.pop(
+                        self._thumb_widget_key(old_mod), None
+                    )
+            except Exception:
+                pass
+            self._native_rows.pop(key, None)
+        for mod in self._native_mods:
+            key = self._native_row_key(mod)
+            rowdata = self._native_rows.get(key)
+            if rowdata is None or not rowdata.get("row").winfo_exists():
+                rowdata = self._create_native_row(mod)
+            else:
+                self._apply_native_row(rowdata, mod)
+            rowdata["mod"] = mod
         if query:
             def matches(mod: dict[str, object]) -> bool:
                 hay = " ".join(
@@ -558,87 +722,56 @@ class ModsPage(ctk.CTkFrame):
                 ).lower()
                 return query in hay
 
-            mods = [mod for mod in mods if matches(mod)]
-        if not mods:
-            FlatLabel(
-                self.list_frame,
-                text=(
-                    "库里还没有 Mod。把 Mod 放进 Mods 目录后点「重扫 Mod 库」。"
-                    if not self._native_mods
-                    else "没有匹配搜索条件的 Mod。"
-                ),
-                text_color=T.TEXT_MUTED,
-                font=T.Fonts.body,
-            ).grid(row=0, column=0, pady=24)
-            self._tag_atomic()
-            return
-        for index, mod in enumerate(mods):
-            self._add_native_row(index, mod)
-        self._start_thumb_loader(self._visible_thumb_items(mods))
-        self._tag_atomic()
-
-    def _add_native_row(self, index: int, mod: dict[str, object]) -> None:
-        row = FlatFrame(
-            self.list_frame, corner_radius=0, fg_color=T.WHITE,
-            border_width=T.BORDER_W, border_color=T.BLACK,
-        )
-        row.grid(row=index, column=0, sticky="ew", padx=8, pady=5)
-        row.grid_columnconfigure(2, weight=1)
-
-        thumb = self._make_thumbnail(row, mod)
-        thumb.grid(row=0, column=0, rowspan=2, padx=(12, 12), pady=10)
-
-        variable = ctk.BooleanVar(value=bool(mod.get("enabled")))
-        switch = FlatSwitch(
-            row,
-            variable=variable,
-            command=lambda mod=mod, variable=variable: self._native_toggle(
-                mod, variable
-            ),
-        )
-        switch.grid(row=0, column=3, rowspan=2, padx=(12, 8))
-        FlatButton(
-            row,
-            text="删除",
-            width=68,
-            height=32,
-            variant="secondary",
-            command=lambda mod=mod: self._native_delete_mod(mod),
-        ).grid(row=0, column=4, rowspan=2, padx=(0, 14))
-
-        FlatLabel(
-            row,
-            text=str(mod.get("name") or mod.get("folder_name")),
-            anchor="w",
-            font=T.Fonts.button,
-            text_color=T.TEXT,
-        ).grid(row=0, column=1, sticky="ew", pady=(10, 0))
-        enabled = bool(mod.get("enabled"))
-        state_label = FlatLabel(
-            row,
-            text="已启用" if enabled else "已停用",
-            height=22,
-            font=T.Fonts.small,
-            fg_color=T.MINT if enabled else T.BLACK,
-            text_color=T.WHITE,
-            corner_radius=0,
-        )
-        state_label.grid(row=0, column=2, padx=(8, 12), pady=(10, 0), sticky="e")
-
-        detail_parts = []
-        if mod.get("object_name") or mod.get("object_slug"):
-            detail_parts.append(str(mod.get("object_name") or mod.get("object_slug")))
-        if mod.get("folder_name"):
-            detail_parts.append(str(mod.get("folder_name")))
-        if mod.get("author"):
-            detail_parts.append(str(mod.get("author")))
-        FlatLabel(
-            row,
-            text="  ·  ".join(detail_parts),
-            anchor="w",
-            font=T.Fonts.small,
-            text_color=T.BLACK,
-        ).grid(row=1, column=1, columnspan=2, sticky="ew", pady=(0, 10), padx=(0, 12))
+            visible_mods = [mod for mod in self._native_mods if matches(mod)]
+        else:
+            visible_mods = list(self._native_mods)
+        visible_keys = set()
+        for index, mod in enumerate(visible_mods):
+            key = self._native_row_key(mod)
+            rowdata = self._native_rows.get(key)
+            if rowdata is None:
+                continue
+            try:
+                row = rowdata["row"]
+                row.grid(row=index, column=0, sticky="ew", padx=8, pady=5)
+            except Exception:
+                pass
+            visible_keys.add(key)
+        for key, rowdata in self._native_rows.items():
+            if key in visible_keys:
+                continue
+            try:
+                rowdata["row"].grid_remove()
+            except Exception:
+                pass
+        if hasattr(self, "empty_label"):
+            try:
+                if not self.empty_label.winfo_exists():
+                    self.empty_label = FlatLabel(
+                        self.list_frame, text="", text_color=T.TEXT_MUTED,
+                        font=T.Fonts.body,
+                    )
+            except Exception:
+                pass
+        if not visible_mods:
+            try:
+                self.empty_label.configure(
+                    text=(
+                        "库里还没有 Mod。把 Mod 放进 Mods 目录后点「重扫 Mod 库」。"
+                        if not self._native_mods
+                        else "没有匹配搜索条件的 Mod。"
+                    )
+                )
+                self.empty_label.grid(row=0, column=0, pady=24)
+            except Exception:
+                pass
+        else:
+            try:
+                self.empty_label.grid_remove()
+            except Exception:
+                pass
+        self._thumb_generation += 1
+        self._start_thumb_loader(self._visible_thumb_items(visible_mods))
 
     def _thumb_widget_key(self, mod: dict[str, object]) -> str:
         for field in ("path", "id", "relative", "folder_name"):
@@ -734,8 +867,20 @@ class ModsPage(ctk.CTkFrame):
             except Exception:
                 pass
 
-    def _native_toggle(self, mod: dict[str, object], variable) -> None:
+    def _native_toggle_key(self, key: str, variable) -> None:
+        rowdata = self._native_rows.get(key)
+        mod = rowdata.get("mod") if isinstance(rowdata, dict) else None
+        if isinstance(mod, dict):
+            self._native_toggle(mod, variable, key=key)
+
+    def _native_toggle(
+        self, mod: dict[str, object], variable, key: str | None = None
+    ) -> None:
         if self._busy:
+            try:
+                variable.set(bool(mod.get("enabled")))
+            except Exception:
+                pass
             return
         desired = bool(variable.get())
         if desired == bool(mod.get("enabled")):
@@ -743,7 +888,18 @@ class ModsPage(ctk.CTkFrame):
         name = str(mod.get("name") or mod.get("folder_name") or "")
         mod_id = int(mod.get("id") or 0)
         if mod_id <= 0:
+            try:
+                variable.set(bool(mod.get("enabled")))
+            except Exception:
+                pass
             return
+        self._pending_toggle = {
+            "key": key or self._native_row_key(mod),
+            "mod_id": mod_id,
+            "desired": desired,
+            "name": name,
+            "previous": bool(mod.get("enabled")),
+        }
         self._set_busy(True, f"正在{'启用' if desired else '停用'} {name} ...")
         self._thread(
             lambda: self._get_native_service().set_mod_states([mod_id], desired),
@@ -752,15 +908,30 @@ class ModsPage(ctk.CTkFrame):
         )
 
     def _native_toggle_done(self, result) -> None:
+        pending = getattr(self, "_pending_toggle", None)
+        self._pending_toggle = None
         self._set_busy(False)
         steps = []
         if isinstance(result, dict):
             steps = ((result.get("plan") or {}).get("steps")) or []
-        self.banner.configure(
-            text=f"已更新 {len(steps)} 个 Mod（Timbre 原生）",
-            text_color=T.SUCCESS,
-        )
-        self.refresh()
+            if not steps:
+                steps = (
+                    ((result.get("changed") or {}).get("rows")) or []
+                )
+        if isinstance(pending, dict):
+            rowdata = self._native_rows.get(str(pending.get("key") or ""))
+            if isinstance(rowdata, dict):
+                mod = rowdata.get("mod")
+                if isinstance(mod, dict):
+                    mod["enabled"] = bool(pending.get("desired"))
+                    self._apply_native_row(rowdata, mod)
+        try:
+            self.banner.configure(
+                text=f"已更新 {len(steps)} 个 Mod（Timbre 原生）",
+                text_color=T.SUCCESS,
+            )
+        except Exception:
+            pass
 
     def _native_sync(self) -> None:
         if self._busy:
@@ -1009,6 +1180,7 @@ class ModsPage(ctk.CTkFrame):
             width=68,
             height=32,
             variant="secondary",
+            atomic=False,
             command=lambda mod=mod: self._legacy_delete_mod(mod),
         ).grid(row=0, column=4, rowspan=2, padx=(0, 14))
 
@@ -1024,10 +1196,14 @@ class ModsPage(ctk.CTkFrame):
         FlatLabel(
             row,
             text=state_text,
-            anchor="e",
+            width=72,
+            height=32,
+            anchor="center",
             font=T.Fonts.small,
             text_color=state_color if state_color not in (T.TEXT_MUTED, T.BLACK) else T.BLACK,
-        ).grid(row=0, column=2, padx=(8, 12), pady=(10, 0), sticky="e")
+        ).grid(
+            row=0, column=2, rowspan=2, padx=(8, 12), pady=0, sticky="e"
+        )
 
         detail = str(mod.get("relative") or "")
         if mod.get("author"):
@@ -1038,7 +1214,7 @@ class ModsPage(ctk.CTkFrame):
             anchor="w",
             font=T.Fonts.small,
             text_color=T.BLACK,
-        ).grid(row=1, column=1, columnspan=2, sticky="ew", pady=(0, 10), padx=(0, 12))
+        ).grid(row=1, column=1, columnspan=1, sticky="ew", pady=(0, 10), padx=(0, 12))
 
     def _schedule_legacy_thumbs(self) -> None:
         mods = list(getattr(self, "_mods", []) or [])
@@ -1232,6 +1408,8 @@ class ModsPage(ctk.CTkFrame):
     def _handle_external_mods_change(self) -> None:
         if not self._alive():
             return
+        if time.monotonic() < getattr(self, "_watch_ignore_until", 0.0):
+            return
         if self._busy:
             try:
                 self.after(400, self._handle_external_mods_change)
@@ -1264,7 +1442,15 @@ class ModsPage(ctk.CTkFrame):
         except (OSError, ValueError):
             return False
 
-    def _native_delete_mod(self, mod: dict[str, object]) -> None:
+    def _native_delete_key(self, key: str) -> None:
+        rowdata = self._native_rows.get(key)
+        mod = rowdata.get("mod") if isinstance(rowdata, dict) else None
+        if isinstance(mod, dict):
+            self._native_delete_mod(mod, key=key)
+
+    def _native_delete_mod(
+        self, mod: dict[str, object], key: str | None = None
+    ) -> None:
         if self._busy:
             return
         raw_id = mod.get("id")
@@ -1310,15 +1496,23 @@ class ModsPage(ctk.CTkFrame):
             startup_log.log(
                 f"mod-delete: 已移到回收站 id={mod_id} name={name} removed={removed}"
             )
-            return {"name": name, "removed": removed}
+            return {
+                "name": name,
+                "removed": removed,
+                "mod_id": mod_id,
+                "key": key or self._native_row_key(mod),
+            }
 
         self._thread(work, self._native_delete_done, self._action_failed)
 
     def _native_delete_done(self, data) -> None:
         self._set_busy(False)
+        self._watch_ignore_until = time.monotonic() + 1.5
         name = ""
+        key = ""
         if isinstance(data, dict):
             name = str(data.get("name") or "")
+            key = str(data.get("key") or "")
         try:
             self.banner.configure(
                 text=f"已将「{name}」移到回收站。" if name else "已移到回收站。",
@@ -1326,7 +1520,37 @@ class ModsPage(ctk.CTkFrame):
             )
         except Exception:
             pass
-        self.refresh()
+        if key:
+            self._native_mods = [
+                mod
+                for mod in self._native_mods
+                if self._native_row_key(mod) != key
+            ]
+            rowdata = self._native_rows.pop(key, None)
+            if isinstance(rowdata, dict):
+                try:
+                    rowdata["row"].destroy()
+                except Exception:
+                    pass
+                try:
+                    old_mod = rowdata.get("mod")
+                    if isinstance(old_mod, dict):
+                        self._thumb_widgets.pop(
+                            self._thumb_widget_key(old_mod), None
+                        )
+                except Exception:
+                    pass
+            if isinstance(self._native_data, dict):
+                self._native_data["mods"] = list(self._native_mods)
+            try:
+                self.profile_label.configure(
+                    text=f"Timbre 原生后端 · {len(self._native_mods)} 个 Mod"
+                )
+            except Exception:
+                pass
+            self._render_native_list()
+        else:
+            self.refresh()
 
     def _legacy_delete_mod(self, mod: dict[str, object]) -> None:
         if self._busy or self._library is None:
@@ -1372,6 +1596,7 @@ class ModsPage(ctk.CTkFrame):
 
     def _legacy_delete_done(self, name) -> None:
         self._set_busy(False)
+        self._watch_ignore_until = time.monotonic() + 1.5
         try:
             self.banner.configure(
                 text=f"已将「{name}」移到回收站。", text_color=T.SUCCESS
@@ -1393,12 +1618,15 @@ class ModsPage(ctk.CTkFrame):
         try:
             for child in self.list_frame.winfo_children():
                 child.destroy()
-            FlatLabel(
+            self._native_rows.clear()
+            self._thumb_widgets.clear()
+            self.empty_label = FlatLabel(
                 self.list_frame,
                 text=f"无法读取 Mod 列表：{exc}",
                 font=T.Fonts.body,
                 text_color=T.PINK,
-            ).grid(row=0, column=0, padx=16, pady=24, sticky="w")
+            )
+            self.empty_label.grid(row=0, column=0, padx=16, pady=24, sticky="w")
         except Exception:
             pass
         checker = getattr(self, "_is_active_page", None)
