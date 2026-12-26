@@ -90,9 +90,12 @@
 3. **更新策略**：自动 `look_at_releases` 检查，必须传 `asked=True` 做新鲜检查（实测新进程首次
    `asked=False` 即使存在新版也可能返回 `update:null`，`asked=True` 才稳定返回 `update`）；启动后
    自动检查一次，自动检查失败/异常会写 `update-check:` 日志并按 3s/6s/9s 退避自动重试最多 3 次，
-   顶栏刷新则强制重新检查（同时只允许一个检查进行）；检查中/结果状态写入状态栏。启动页 Hero chips
-   显示当前 `Overtone <版本>`（`DualModeService.current_timbre_version()` 读取 Timbre 可执行文件
-   PE 版本，更新后随 `_refresh_values()` 刷新）。每次检测到新版本都弹出窗口内提示
+   顶栏刷新则强制重新检查（同时只允许一个检查进行）；检查中/结果状态写入状态栏。启动页 Hero 的版本 chip 按当前启动方式同步切换：DX11 显示
+   `WWMI <版本> · XXMI <版本>`，DX12 WWMI 显示 `WWMI <版本> · ReShade <版本>`（有 add-on 版本时追加
+   `· Add-on <版本>`），DX12 Overtone 显示 `Overtone <版本>`；`mode_var` 变更、`_select_mode()` 与
+   `_refresh_values()` 都会刷新（Overtone 版本读取 Timbre 可执行文件 PE 版本，更新完成后自动刷新）。
+   `paths.xxmi_version()` 从 WWMI 同级 `XXMI Launcher.exe` 的文件版本读取（末尾 `.0` 归一化为三段）。
+   每次检测到新版本都弹出窗口内提示
    （`AppWindow.confirm_dialog`，按钮「立即更新」/「稍后」），并在顶栏「更新 <版本>」按钮右上角画
    红点（`FlatButton.set_dot(True)`）；选「稍后」保留红点按钮和状态栏提示，之后点按钮会再次确认；
    「立即更新」走 `core/timbre_update.install_update_silently`，更新失败保留红点并显示「重试更新」，
@@ -174,7 +177,7 @@ wuwa_launcher/
 │   │   ├── mods_window.py    # Mod 管理页（原生命令驱动；兼容别名 ModsWindow）
 │   │   ├── settings_page.py / backup_page.py / key_menu.py / widgets.py
 │   │   ├── simple_window.py / main_window.py  # 旧入口兼容别名
-├── tests/                    # 单元测试（当前 516 个，py -3.12 run_tests.py）
+├── tests/                    # 单元测试（当前 521 个，py -3.12 run_tests.py）
 ├── tools/                    # build_payload.py、timbre_probe.py、e2e_dual_mode.py 等
 ├── docs/                     # 计划/PRD/契约/发布说明
 ├── assets/                   # DLSS5 运行时等大文件（部分被 .gitignore 排除）
@@ -196,7 +199,7 @@ py -3.12 run.py --status
 py -3.12 run.py --switch overtone --no-launch
 py -3.12 run.py --diagnose
 
-# 单元测试（当前 516 个）
+# 单元测试（当前 521 个）
 py -3.12 run_tests.py
 
 # 发布打包（同一天重打包用 -Stamp 区分，别覆盖已发出的 zip）

@@ -15,7 +15,13 @@ from ..core.conflict import find_conflict_files, move_conflicts
 from ..core.diagnostics import get_logger, log_error, log_report
 from ..core.errors import AppError, ErrorCode
 from ..core.mods import count_mod_roots
-from ..core.paths import check_environment, detect_tiers, normalize_game_path
+from ..core.paths import (
+    check_environment,
+    detect_tiers,
+    normalize_game_path,
+    wwmi_version,
+    xxmi_version,
+)
 from ..core.process_guard import ProcessGuard
 from ..core.reshade_replace import replace_reshade_proxy, validate_reshade_dll
 from . import theme as T
@@ -409,6 +415,7 @@ class LaunchPage(tk.Canvas):
         self._update_info: object | None = None
         self._updating = False
         self._pending_update = False
+        self._timbre_version_hint = ""
         self._post = make_threadsafe_post(self)
 
         initial = "overtone" if self._overtone_only else (
@@ -432,7 +439,7 @@ class LaunchPage(tk.Canvas):
         self.mode_cards: dict[str, dict] = {}
         self._build()
         try:
-            self.mode_var.trace_add("write", lambda *_: self._request_redraw())
+            self.mode_var.trace_add("write", self._on_mode_var_changed)
         except Exception:
             pass
         self.after(1, self._prepare)
@@ -1230,10 +1237,96 @@ class LaunchPage(tk.Canvas):
         self.app.save_config()
         self._highlight_mode(key)
         self._update_mode_specific()
+        self._refresh_version_chip()
         if self._start_ready and not self._busy:
             self.primary.configure(
                 text=self._start_text(key), state="normal", command=self._on_start
             )
+
+    def _on_mode_var_changed(self, *_args) -> None:
+        self._refresh_version_chip()
+        self._request_redraw()
+
+    def _mode_version_text(self, mode: str) -> str:
+        """Versions actually used by the selected launch mode."""
+        report = getattr(self, "report", None)
+        config = getattr(self.app, "config", None)
+        if mode == "overtone":
+            version = ""
+            getter = getattr(
+                getattr(self.app, "dual_mode", None),
+                "current_timbre_version",
+                None,
+            )
+            if callable(getter):
+                try:
+                    version = str(getter() or "")
+                except Exception:
+                    version = ""
+            if not version:
+                version = str(getattr(self, "_timbre_version_hint", "") or "")
+            return f"Overtone {version}" if version else "Overtone 版本未知"
+        wwmi_ver = ""
+        wwmi_path: Path | None = None
+        if report is not None:
+            info = getattr(report, "wwmi", None)
+            if info is not None:
+                wwmi_ver = str(getattr(info, "version", "") or "")
+                value = getattr(info, "path", None)
+                if value:
+                    wwmi_path = Path(value)
+        if not wwmi_path and config is not None and getattr(config, "wwmi_dir", ""):
+            wwmi_path = Path(config.wwmi_dir)
+        if not wwmi_ver and wwmi_path is not None:
+            try:
+                wwmi_ver = wwmi_version(wwmi_path)
+            except Exception:
+                wwmi_ver = ""
+        parts = [f"WWMI {wwmi_ver}" if wwmi_ver else "WWMI 未知"]
+        if mode == "dx11":
+            xxmi_ver = ""
+            if wwmi_path is not None:
+                try:
+                    xxmi_ver = xxmi_version(wwmi_path)
+                except Exception:
+                    xxmi_ver = ""
+            parts.append(f"XXMI {xxmi_ver}" if xxmi_ver else "XXMI 未知")
+        else:
+            reshade_ver = ""
+            addon_ver = ""
+            if report is not None:
+                reshade = getattr(report, "reshade", None)
+                if reshade is not None:
+                    reshade_ver = str(
+                        getattr(reshade, "version_text", "") or ""
+                    )
+                addon = getattr(report, "addon", None)
+                if addon is not None:
+                    addon_ver = str(getattr(addon, "version", "") or "")
+            parts.append(
+                f"ReShade {reshade_ver}" if reshade_ver else "ReShade 未知"
+            )
+            if addon_ver:
+                parts.append(f"Add-on {addon_ver}")
+        return " · ".join(parts)
+
+    def _refresh_version_chip(self) -> None:
+        if not hasattr(self, "hero_version_chip"):
+            return
+        try:
+            mode = str(self.mode_var.get() or "")
+        except Exception:
+            mode = ""
+        if mode not in {"dx11", "dx12", "overtone"}:
+            config = getattr(self.app, "config", None)
+            mode = str(getattr(config, "mode", "") or "dx11")
+        text = self._mode_version_text(mode)
+        self._set_chip(
+            self.hero_version_chip,
+            text,
+            T.OCHRE if "未知" in text else T.BLACK,
+            T.WHITE,
+        )
 
     def _on_mode(self, key: str) -> None:
         self._select_mode(key)
@@ -1519,7 +1612,13 @@ class LaunchPage(tk.Canvas):
         self._update_retries = 0
         current = _version_text(result.get("timbre") or result.get("runtime"))
         if current:
-            self._set_version_chip(current)
+            self._timbre_version_hint = current
+            try:
+                mode = str(self.mode_var.get() or "")
+            except Exception:
+                mode = ""
+            if mode == "overtone":
+                self._refresh_version_chip()
         update = result.get("update")
         if not update:
             try:
@@ -1882,7 +1981,9 @@ class LaunchPage(tk.Canvas):
                     version = str(getter() or "")
                 except Exception:
                     version = ""
-            self._set_version_chip(version)
+            if version:
+                self._timbre_version_hint = version
+            self._refresh_version_chip()
             self._update_hero_mode()
         self.tier_var.set((config.resource_tier or "hd").upper())
         installed: list[str] = []

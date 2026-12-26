@@ -399,6 +399,28 @@ def wwmi_version(path: Path) -> str:
     return match.group(1) if match else ""
 
 
+def _display_version(text: str) -> str:
+    text = str(text or "").strip()
+    match = re.search(r"(\d+(?:\.\d+)+)", text)
+    if not match:
+        return ""
+    parts = match.group(1).split(".")
+    while len(parts) > 3 and parts[-1] == "0":
+        parts.pop()
+    return ".".join(parts)
+
+
+def xxmi_version(path: Path | str) -> str:
+    """File version of the XXMI Launcher next to a WWMI directory."""
+    try:
+        exe = expected_xxmi_exe(Path(path))
+        info = get_file_version_info(exe)
+        raw = info.get("FileVersion") or info.get("ProductVersion") or ""
+        return _display_version(raw)
+    except Exception:
+        return ""
+
+
 def clean_path_input(value: str | Path) -> str:
     """Normalize a path typed or pasted into a settings entry.
 
