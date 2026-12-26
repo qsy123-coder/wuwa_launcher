@@ -109,9 +109,11 @@ Python 复刻 Timbre 的部署、启动、档位、Mod 导入/开关/库管理�
 
 - Mod 管理「添加模组」按钮：页头右上角新增主按钮 `添加模组`，点击弹出窗口内选择卡（`AppWindow.choose_add_source()`），可选「选择压缩包 / exe」（Windows 原生多选文件框，筛选 `*.zip *.rar *.7z *.exe`）或「选择文件夹」（目录选择框）；选中后走与拖入完全相同的安全解压 / 固定内置密码 / 文件夹安装、原生 `rescan → describe_library → rescan` 与 Overtone 热同步链路，任务期间禁用按钮。隔离环境真实 GUI 验收（鼠标点击按钮与选择卡、原生文件框标题「选择 Mod 压缩包或 exe」、文件夹安装 `AddFolderProbe` 与 zip 安装 `AddZipProbe` 均成功，原生热同步写入 profile，真实 Mod 库未改动）；新增 `tests/test_mods_add_button.py`（测试数 493）。
 
+- Overtone / Timbre 更新提醒：检测到上游新版本时不再只静默显示按钮，而是立即弹出窗口内提示（显示新版本、当前版本，「立即更新」/「稍后」），并在顶栏「更新 <版本>」按钮右上角绘制红点（`FlatButton.set_dot`）；选「稍后」保留带红点的更新按钮和状态栏提示，之后点击按钮再次确认；顶栏刷新会强制重新检查，每次检测到新版本都重新弹窗；任务进行中确认更新会排队到任务结束后自动开始；「立即更新」走原生 `install_update`，失败保留红点并显示「重试更新」，成功后隐藏按钮清除红点；`auto_update=false` 保持不变。隔离环境真实 GUI 验收（模拟上游 26.1224.0：首次自动检查弹窗→真实鼠标点「稍后」保留带红点按钮与状态提示→点顶栏刷新第二次检查再次弹窗→真实鼠标点「立即更新」调用安装并隐藏按钮清除红点）；新增 `tests/test_update_notify.py`（测试数 501）。
+
 ## 五、验证
 
-- 493 个单元测试通过（`py -3.12 run_tests.py`）。
+- 501 个单元测试通过（`py -3.12 run_tests.py`）。
 - 隔离环境实测（假游戏目录、临时 APPDATA）：隐藏 Timbre 启动 → `runtime_standing`
   → `deploy_runtime`（五件套）→ `set_tier` → `remove_runtime` → `check_updates`
   → `rescan` / `describe_library` / `set_mod_states` 全链路通过。

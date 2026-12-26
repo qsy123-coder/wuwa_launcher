@@ -87,8 +87,12 @@
    - 中权限宿主必须携带 `owner_pid` 监视启动器，启动器异常退出时结束隐藏 Timbre。
    - Timbre 启动后立即退出要快速报错并给出 `timbre.log` 原因，不空等 90 秒；`close()` 不能被
      后台网络检查持锁阻塞。
-3. **更新策略**：自动 `look_at_releases` 检查（失败静默），界面有新版本时显示「更新」按钮，
-   用户点击后走原生 `install_update`；`auto_update=false`，绝不自动安装。
+3. **更新策略**：自动 `look_at_releases` 检查（失败静默），启动后检查一次，点击顶栏刷新会强制重新检查
+   （同时只允许一个检查进行）；每次检测到新版本都弹出窗口内提示（`AppWindow.confirm_dialog`，按钮
+   「立即更新」/「稍后」），并在顶栏「更新 <版本>」按钮右上角画红点（`FlatButton.set_dot(True)`）；
+   选「稍后」保留红点按钮和状态栏提示，之后点按钮会再次确认；「立即更新」走原生 `install_update`，
+   更新失败保留红点并显示「重试更新」，成功隐藏按钮并清红点；若当时有任务在忙，确认后排队到任务结束
+   自动开始更新。`auto_update=false`，绝不自动安装。
 4. **Timbre 前端不可见**：隐藏 `timbre.exe` 的窗口/托盘/任务栏；窗口守卫由
    `timbre_window.py` 负责；不要引导用户去安装或打开官方 Timbre。
 5. **Tk / 线程安全**：
@@ -161,7 +165,7 @@ wuwa_launcher/
 │   │   ├── mods_window.py    # Mod 管理页（原生命令驱动；兼容别名 ModsWindow）
 │   │   ├── settings_page.py / backup_page.py / key_menu.py / widgets.py
 │   │   ├── simple_window.py / main_window.py  # 旧入口兼容别名
-├── tests/                    # 单元测试（当前 493 个，py -3.12 run_tests.py）
+├── tests/                    # 单元测试（当前 501 个，py -3.12 run_tests.py）
 ├── tools/                    # build_payload.py、timbre_probe.py、e2e_dual_mode.py 等
 ├── docs/                     # 计划/PRD/契约/发布说明
 ├── assets/                   # DLSS5 运行时等大文件（部分被 .gitignore 排除）
@@ -183,7 +187,7 @@ py -3.12 run.py --status
 py -3.12 run.py --switch overtone --no-launch
 py -3.12 run.py --diagnose
 
-# 单元测试（当前 493 个）
+# 单元测试（当前 501 个）
 py -3.12 run_tests.py
 
 # 发布打包（同一天重打包用 -Stamp 区分，别覆盖已发出的 zip）

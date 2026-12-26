@@ -170,6 +170,7 @@ class FlatButton(tk.Canvas):
         self._command = kwargs.pop("command", None)
         self._font = kwargs.pop("font", getattr(T.Fonts, "button", None))
         self._anchor = kwargs.pop("anchor", "center")
+        self._dot = bool(kwargs.pop("dot", False))
         self._border_width = int(kwargs.pop("border_width", T.BORDER_W) or 0)
         if variant == "segment":
             self._border_width = 0
@@ -207,6 +208,9 @@ class FlatButton(tk.Canvas):
         self._canvas = self
         self._bg_item = self.create_rectangle(0, 0, width, height, outline="")
         self._text_item = self.create_text(0, 0, text=self._text)
+        self._dot_item = self.create_oval(
+            0, 0, 0, 0, outline="", state="hidden"
+        )
         self.bind("<Configure>", self._on_configure)
         self.bind("<Enter>", self._on_enter)
         self.bind("<Leave>", self._on_leave)
@@ -291,6 +295,24 @@ class FlatButton(tk.Canvas):
                 anchor=self._anchor,
             )
             self.coords(self._text_item, x, y)
+            dot = getattr(self, "_dot_item", None)
+            if dot is not None:
+                if getattr(self, "_dot", False):
+                    radius = 4
+                    cx = width - 8
+                    cy = 8
+                    self.coords(
+                        dot, cx - radius, cy - radius, cx + radius, cy + radius
+                    )
+                    self.itemconfigure(
+                        dot,
+                        fill=T.PINK,
+                        outline=bg,
+                        width=1,
+                        state="normal",
+                    )
+                else:
+                    self.itemconfigure(dot, state="hidden")
         except Exception:
             pass
 
@@ -327,6 +349,18 @@ class FlatButton(tk.Canvas):
             return
         self._flat_selected = selected
         self._draw()
+
+    def set_dot(self, visible: bool) -> None:
+        """Show or hide the red notification dot in the top-right corner."""
+        visible = bool(visible)
+        if bool(getattr(self, "_dot", False)) == visible:
+            return
+        self._dot = visible
+        self._draw()
+
+    @property
+    def has_dot(self) -> bool:
+        return bool(getattr(self, "_dot", False))
 
     def configure(self, cnf=None, **kwargs):
         if isinstance(cnf, dict):

@@ -987,9 +987,11 @@ class AppWindow(ctk.CTk):
     # ------------------------------------------------------------------ update
     def show_update_button(self, label: str, command: Callable[[], None]) -> None:
         self.update_button.configure(text=label, command=command, state="normal")
+        self.update_button.set_dot(True)
         self.update_button.grid()
 
     def hide_update_button(self) -> None:
+        self.update_button.set_dot(False)
         self.update_button.grid_remove()
 
     def set_update_button_state(self, state: str, text: str) -> None:
