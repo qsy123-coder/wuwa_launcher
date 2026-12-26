@@ -143,6 +143,7 @@ class _FakePage:
     _trigger_overtone_update_check = LaunchPage._trigger_overtone_update_check
     _show_update_latest_note = LaunchPage._show_update_latest_note
     _clear_update_latest_note = LaunchPage._clear_update_latest_note
+    _apply_install_progress = LaunchPage._apply_install_progress
 
     def __init__(self, check_result=None, check_error=None) -> None:
         self._update_checked = False
@@ -202,6 +203,9 @@ class _FakePage:
 
     def _redraw(self) -> None:
         self.redraws += 1
+
+    def _post(self, callback) -> None:
+        callback()
 
     def refresh_values(self) -> None:
         pass
@@ -498,6 +502,42 @@ class UpdateNotifyTests(unittest.TestCase):
         self.assertFalse(page._update_checking)
         self.assertFalse(page._update_spinner_visible())
         self.assertEqual(page._update_latest_note, "已是最新版本")
+
+    def test_install_progress_updates_determinate_bar_and_status(self) -> None:
+        page = _FakePage()
+        page._apply_install_progress(
+            50, 200, "正在下载 Overtone 运行时 (1/4) dxgi 50 / 200 MB"
+        )
+        self.assertEqual(page.progress.mode, "determinate")
+        self.assertAlmostEqual(page.progress.value, 0.25)
+        self.assertTrue(page.progress.visible)
+        self.assertIn("正在下载 Overtone 运行时", page.status_text)
+        page._apply_install_progress(200, 200, "正在安装更新并重启后台 ...")
+        self.assertAlmostEqual(page.progress.value, 1.0)
+        self.assertIn("正在安装更新", page.status_text)
+
+    def test_start_update_forwards_progress_callback_to_installer(self) -> None:
+        page = _FakePage()
+        received = []
+
+        def installer(on_progress=None):
+            received.append(on_progress)
+            if on_progress is not None:
+                on_progress(25, 100, "正在下载 Timbre 更新 25 / 100 MB")
+            return {"ok": True}
+
+        page.app.dual_mode.install_overtone_update = installer
+        page.run_after = False
+        self.assertTrue(page._start_update())
+        fn, done, _error = page.thread_calls[0]
+        result = fn()
+        self.assertEqual(len(received), 1)
+        self.assertEqual(page.progress.mode, "determinate")
+        self.assertAlmostEqual(page.progress.value, 0.25)
+        self.assertIn("正在下载 Timbre 更新", page.status_text)
+        done(result)
+        self.assertFalse(page._updating)
+        self.assertIn("更新完成", page.status_text)
 
     def test_indeterminate_progress_animation_advances_and_stops(self) -> None:
         page = object.__new__(_FakePage)

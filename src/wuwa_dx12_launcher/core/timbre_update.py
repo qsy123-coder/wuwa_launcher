@@ -568,6 +568,7 @@ def install_update_from_index(
     *,
     route=None,
     timeout: float = 900.0,
+    progress=None,
 ) -> dict[str, object]:
     """Update Timbre and the Overtone runtime from the official mirror CDN.
 
@@ -579,8 +580,21 @@ def install_update_from_index(
       and writes it into ``%APPDATA%/Overtone/payload`` (old files backed up).
     * Updates the local release index (kept.toml) and restarts the hidden
       backend.
+    * ``progress(done_bytes, total_bytes, message)`` reports real download
+      progress for the UI progress bar.
     """
     from . import archive_extract, update_network
+
+    def _emit(done: int, total: int, message: str) -> None:
+        if progress is None:
+            return
+        try:
+            progress(int(done), int(total), str(message))
+        except Exception:
+            pass
+
+    def _mb(value: int) -> str:
+        return f"{value / (1024 * 1024):.1f} MB"
 
     latest_map = update_network.parse_latest_products(index_text)
     latest_timbre = latest_map.get("timbre") or ""
@@ -613,6 +627,47 @@ def install_update_from_index(
     if timbre_needs and seven is None:
         raise RuntimeError("找不到内置 7-Zip，无法解包更新")
 
+    pending_runtime: list[dict] = []
+    if runtime_release and runtime_release.get("files"):
+        for entry in runtime_release["files"]:
+            name = str(entry.get("name") or "")
+            if not name:
+                continue
+            dest = runtime_dir / name
+            expected = str(entry.get("sha256") or "").lower()
+            if dest.is_file() and expected:
+                try:
+                    if update_network.sha256_file(dest) == expected:
+                        continue
+                except OSError:
+                    pass
+            pending_runtime.append(entry)
+
+    if not timbre_needs and not pending_runtime:
+        startup_log.log(
+            f"timbre-update: Timbre {current_timbre or '?'} / "
+            f"Overtone {current_runtime or '?'} 均已是官方最新"
+        )
+        _emit(0, 0, "Timbre / Overtone 已是最新版本")
+        return {
+            "ok": True,
+            "up_to_date": True,
+            "version": latest_timbre or current_timbre,
+            "timbre_version": current_timbre,
+            "runtime_version": current_runtime,
+            "source": "mirror",
+        }
+
+    setup_size = (
+        int(installer.get("size") or 0)
+        if timbre_needs and installer is not None
+        else 0
+    )
+    runtime_total = sum(int(entry.get("size") or 0) for entry in pending_runtime)
+    total_bytes = setup_size + runtime_total
+    done_bytes = 0
+    _emit(0, total_bytes, f"正在准备更新 0.0 / {_mb(total_bytes)}")
+
     work = Path(tempfile.mkdtemp(prefix="wuwa-timbre-update-"))
     try:
         source: Path | None = None
@@ -622,6 +677,15 @@ def install_update_from_index(
                 f"timbre-update: 从官方镜像下载 {installer['name']} "
                 f"({installer.get('size') or 0} bytes)"
             )
+
+            def setup_progress(received: int, _total: int) -> None:
+                overall = done_bytes + int(received)
+                _emit(
+                    min(overall, total_bytes),
+                    total_bytes,
+                    f"正在下载 Timbre 更新 {_mb(overall)} / {_mb(total_bytes)}",
+                )
+
             via = update_network.download_file(
                 str(installer["url"]),
                 setup,
@@ -629,7 +693,10 @@ def install_update_from_index(
                 size=int(installer.get("size") or 0),
                 route=route,
                 timeout=timeout,
+                progress=setup_progress,
             )
+            done_bytes += int(installer.get("size") or 0)
+            _emit(done_bytes, total_bytes, f"Timbre 更新包下载完成：{via}")
             startup_log.log(f"timbre-update: 下载完成 {via}")
             extract_dir = work / "extract"
             extract_dir.mkdir(parents=True, exist_ok=True)
@@ -656,33 +723,47 @@ def install_update_from_index(
             )
 
         runtime_updates: list[tuple[dict, Path]] = []
-        if runtime_release and runtime_release.get("files"):
+        if pending_runtime:
             runtime_stage = work / "runtime"
             runtime_stage.mkdir(parents=True, exist_ok=True)
-            for entry in runtime_release["files"]:
+            for index, entry in enumerate(pending_runtime):
                 name = str(entry.get("name") or "")
-                if not name:
-                    continue
-                dest = runtime_dir / name
-                expected = str(entry.get("sha256") or "").lower()
-                if dest.is_file() and expected:
-                    try:
-                        if update_network.sha256_file(dest) == expected:
-                            continue
-                    except OSError:
-                        pass
                 staged = runtime_stage / name
+                size = int(entry.get("size") or 0)
                 startup_log.log(
-                    f"timbre-update: 下载 Overtone 运行时 {name} "
-                    f"({entry.get('size') or 0} bytes)"
+                    f"timbre-update: 下载 Overtone 运行时 {name} ({size} bytes)"
                 )
+                base = done_bytes
+
+                def runtime_progress(
+                    received: int,
+                    _total: int,
+                    _name: str = name,
+                    _base: int = base,
+                    _index: int = index,
+                ) -> None:
+                    overall = _base + int(received)
+                    _emit(
+                        min(overall, total_bytes),
+                        total_bytes,
+                        f"正在下载 Overtone 运行时 ({_index + 1}/{len(pending_runtime)}) "
+                        f"{_name} {_mb(overall)} / {_mb(total_bytes)}",
+                    )
+
                 via = update_network.download_file(
                     str(entry["url"]),
                     staged,
-                    sha256=expected,
-                    size=int(entry.get("size") or 0),
+                    sha256=str(entry.get("sha256") or "").lower(),
+                    size=size,
                     route=route,
                     timeout=timeout,
+                    progress=runtime_progress,
+                )
+                done_bytes += size
+                _emit(
+                    min(done_bytes, total_bytes),
+                    total_bytes,
+                    f"Overtone 运行时 {name} 下载完成",
                 )
                 startup_log.log(f"timbre-update: {name} 下载完成 {via}")
                 runtime_updates.append((entry, staged))
@@ -690,25 +771,18 @@ def install_update_from_index(
                 f"timbre-update: Overtone 运行时待更新 {len(runtime_updates)} 个文件"
             )
         else:
-            startup_log.log(
-                "timbre-update: 官方索引缺少 runtime 文件清单，跳过 Overtone 运行时",
-                "WARNING",
-            )
+            if not runtime_release or not runtime_release.get("files"):
+                startup_log.log(
+                    "timbre-update: 官方索引缺少 runtime 文件清单，跳过 Overtone 运行时",
+                    "WARNING",
+                )
+            else:
+                startup_log.log(
+                    f"timbre-update: Overtone 运行时已是官方最新 "
+                    f"{current_runtime or '?'}，无需下载"
+                )
 
-        if source is None and not runtime_updates:
-            startup_log.log(
-                f"timbre-update: Timbre {current_timbre or '?'} / "
-                f"Overtone {current_runtime or '?'} 均已是官方最新"
-            )
-            return {
-                "ok": True,
-                "up_to_date": True,
-                "version": latest_timbre or current_timbre,
-                "timbre_version": current_timbre,
-                "runtime_version": current_runtime,
-                "source": "mirror",
-            }
-
+        _emit(total_bytes, total_bytes, "正在安装更新并重启后台 ...")
         try:
             client.stand_down()
         except Exception:

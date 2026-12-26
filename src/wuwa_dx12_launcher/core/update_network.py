@@ -552,6 +552,7 @@ def download_file(
     route: NetworkRoute | None = None,
     timeout: float = 900.0,
     chunk_size: int = 2 * 1024 * 1024,
+    progress: Callable[[int, int], None] | None = None,
 ) -> str:
     """Download *url* to *destination*, preferring the official mirror.
 
@@ -586,6 +587,14 @@ def download_file(
     routes.append(("direct", None))
     if route.proxy and all(proxy != route.proxy for _label, proxy in routes):
         routes.append(("proxy", route.proxy))
+    def _report(done: int, total: int) -> None:
+        if progress is None:
+            return
+        try:
+            progress(int(done), int(total))
+        except Exception:
+            pass
+
     errors: list[str] = []
     for target_url in urls:
         for label, proxy_url in routes:
@@ -632,6 +641,7 @@ def download_file(
                                         handle.write(data)
                                         digest.update(data)
                                         received += len(data)
+                                        _report(received, total_size)
                                         expected_len = min(
                                             chunk_size, total_size - offset
                                         )
@@ -648,6 +658,7 @@ def download_file(
                                             handle.write(piece)
                                             digest.update(piece)
                                             received += len(piece)
+                                            _report(received, total_size)
                                 last_chunk_error = None
                                 break
                             except Exception as exc:  # noqa: BLE001

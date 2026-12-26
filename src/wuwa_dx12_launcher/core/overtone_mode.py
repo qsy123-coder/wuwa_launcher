@@ -890,6 +890,7 @@ class OvertoneLauncher:
         self.payload_root = Path(payload_root) if payload_root else None
         self.log_path = overtone_log_path()
         self._native_service: TimbreService | None = None
+        self._runtime_version_cache = ""
 
     # ------------------------------------------------------------------ native
     def native_enabled(self) -> bool:
@@ -1046,9 +1047,65 @@ class OvertoneLauncher:
                         index_text, digest
                     )
                     if detected:
+                        self._runtime_version_cache = detected
                         return detected
                 except OSError:
                     pass
+        return OVERTONE_VERSION
+
+    def current_overtone_version(self) -> str:
+        """Local Overtone runtime version for the UI (no network needed)."""
+        cached = str(getattr(self, "_runtime_version_cache", "") or "")
+        if cached:
+            return cached
+        payload_dir = self._overtone_payload_dir()
+        index_text = ""
+        appdata = os.environ.get("APPDATA", "")
+        candidates: list[Path] = []
+        if appdata:
+            candidates.append(
+                Path(appdata) / "com.timbre.app" / "releases" / "kept.toml"
+            )
+        if payload_dir is not None:
+            candidates.append(payload_dir / "kept.toml")
+        for candidate in candidates:
+            try:
+                if candidate.is_file():
+                    index_text = candidate.read_text(
+                        encoding="utf-8", errors="replace"
+                    )
+                    if index_text:
+                        break
+            except OSError:
+                continue
+        if payload_dir is not None and index_text:
+            dxgi = payload_dir / "overtone-dxgi.dll"
+            if dxgi.is_file():
+                try:
+                    detected = update_network.identify_runtime_version(
+                        index_text, update_network.sha256_file(dxgi)
+                    )
+                    if detected:
+                        self._runtime_version_cache = detected
+                        return detected
+                except OSError:
+                    pass
+        localappdata = os.environ.get("LOCALAPPDATA", "")
+        if localappdata:
+            log_path = Path(localappdata) / "Overtone" / "wuwa" / "overtone.log"
+            try:
+                if log_path.is_file():
+                    text = log_path.read_text(
+                        encoding="utf-8", errors="replace"
+                    )
+                    versions = re.findall(
+                        r"by overtone\s+([0-9]+(?:\.[0-9]+)+)", text
+                    )
+                    if versions:
+                        self._runtime_version_cache = versions[-1]
+                        return versions[-1]
+            except OSError:
+                pass
         return OVERTONE_VERSION
 
     def timbre_version(self) -> str:
@@ -1161,7 +1218,7 @@ class OvertoneLauncher:
             startup_log.log(f"overtone-native: 检查更新失败: {exc}", "WARNING")
             return {"error": str(exc)}
 
-    def native_install_update(self) -> object:
+    def native_install_update(self, on_progress=None) -> object:
         if not self.native_enabled():
             return None
         service = self.native_service()
@@ -1175,9 +1232,21 @@ class OvertoneLauncher:
             if route.ok:
                 index_text, detail = update_network.fetch_release_index(route)
             if index_text:
-                return install_update_from_index(
-                    service, index_text, route=route
-                )
+                if on_progress is not None:
+                    result = install_update_from_index(
+                        service, index_text, route=route, progress=on_progress
+                    )
+                else:
+                    result = install_update_from_index(
+                        service, index_text, route=route
+                    )
+                if isinstance(result, dict):
+                    runtime_version = str(
+                        result.get("runtime_version") or ""
+                    ).strip()
+                    if runtime_version:
+                        self._runtime_version_cache = runtime_version
+                return result
             startup_log.log(
                 f"timbre-update: 无法获取官方索引（{detail}），回退原生更新",
                 "WARNING",

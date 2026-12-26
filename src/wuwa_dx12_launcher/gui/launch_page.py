@@ -420,6 +420,7 @@ class LaunchPage(tk.Canvas):
         self._update_session_latest = False
         self._update_defer_job = None
         self._timbre_version_hint = ""
+        self._overtone_runtime_hint = ""
         self._progress_phase = 0.0
         self._progress_anim_job = None
         self._update_spin_angle = 0
@@ -1407,20 +1408,42 @@ class LaunchPage(tk.Canvas):
         report = getattr(self, "report", None)
         config = getattr(self.app, "config", None)
         if mode == "overtone":
-            version = ""
-            getter = getattr(
-                getattr(self.app, "dual_mode", None),
-                "current_timbre_version",
-                None,
-            )
+            dual = getattr(self.app, "dual_mode", None)
+            timbre_version = ""
+            getter = getattr(dual, "current_timbre_version", None)
             if callable(getter):
                 try:
-                    version = str(getter() or "")
+                    timbre_version = str(getter() or "")
                 except Exception:
-                    version = ""
-            if not version:
-                version = str(getattr(self, "_timbre_version_hint", "") or "")
-            return f"Overtone {version}" if version else "Overtone 版本未知"
+                    timbre_version = ""
+            if not timbre_version:
+                timbre_version = str(
+                    getattr(self, "_timbre_version_hint", "") or ""
+                )
+            runtime_version = ""
+            runtime_getter = getattr(
+                dual, "current_overtone_version", None
+            )
+            if callable(runtime_getter):
+                try:
+                    runtime_version = str(runtime_getter() or "")
+                except Exception:
+                    runtime_version = ""
+            if not runtime_version:
+                runtime_version = str(
+                    getattr(self, "_overtone_runtime_hint", "") or ""
+                )
+            timbre_text = (
+                f"Timbre {timbre_version}"
+                if timbre_version
+                else "Timbre 版本未知"
+            )
+            runtime_text = (
+                f"Overtone {runtime_version}"
+                if runtime_version
+                else "Overtone 版本未知"
+            )
+            return f"{runtime_text} · {timbre_text}"
         wwmi_ver = ""
         wwmi_path: Path | None = None
         if report is not None:
@@ -1599,6 +1622,26 @@ class LaunchPage(tk.Canvas):
         else:
             self.progress.configure(mode="indeterminate")
             self.progress.start()
+
+    def _apply_install_progress(
+        self, current: int, total: int, message: str = ""
+    ) -> None:
+        if not self._alive():
+            return
+        if message:
+            self._set_status(message)
+        try:
+            self.progress.grid()
+            if total > 0:
+                self.progress.configure(mode="determinate")
+                self.progress.set(
+                    max(0.0, min(1.0, float(current) / float(total)))
+                )
+            else:
+                self.progress.configure(mode="indeterminate")
+                self.progress.start()
+        except Exception:
+            pass
 
     def set_pending_intake(self, names: tuple[str, ...]) -> None:
         """Show Mods the hot import could not describe (restart to apply)."""
@@ -1863,6 +1906,10 @@ class LaunchPage(tk.Canvas):
         current = _version_text(result.get("timbre") or result.get("runtime"))
         if current:
             self._timbre_version_hint = current
+        runtime_version = _version_text(result.get("runtime") if isinstance(result, dict) else "")
+        if runtime_version:
+            self._overtone_runtime_hint = runtime_version
+        if current or runtime_version:
             try:
                 mode = str(self.mode_var.get() or "")
             except Exception:
@@ -2029,8 +2076,34 @@ class LaunchPage(tk.Canvas):
             self.window.update_button.set_dot(True)
         except Exception:
             pass
+        def on_progress(current, total, message=""):
+            try:
+                c, t, m = int(current), int(total), str(message)
+            except Exception:
+                return
+            self._post(
+                lambda: self._apply_install_progress(c, t, m)
+            )
+
+        accepts_progress = False
+        try:
+            import inspect
+
+            params = inspect.signature(installer).parameters
+            accepts_progress = "on_progress" in params or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD
+                for p in params.values()
+            )
+        except (TypeError, ValueError):
+            accepts_progress = False
+
+        def job():
+            if accepts_progress:
+                return installer(on_progress=on_progress)
+            return installer()
+
         self._show_update_activity()
-        self._thread(installer, self._update_done, self._update_failed)
+        self._thread(job, self._update_done, self._update_failed)
         return True
 
     def _on_update_click(self) -> None:
@@ -2065,8 +2138,18 @@ class LaunchPage(tk.Canvas):
         self.window.update_button.configure(state="normal", text="已更新")
         self.window.hide_update_button()
         self._update_info = None
+        if isinstance(result, dict):
+            runtime_version = str(result.get("runtime_version") or "").strip()
+            if runtime_version:
+                self._overtone_runtime_hint = runtime_version
         self._refresh_values()
-        self._set_status("Timbre 更新完成，后台已重启。如版本仍未变化请重启启动器。")
+        try:
+            self._refresh_version_chip()
+        except Exception:
+            pass
+        self._set_status(
+            "Timbre / Overtone 更新完成，后台已重启。如版本仍未变化请重启启动器。"
+        )
 
     def _update_failed(self, exc: Exception) -> None:
         self._updating = False

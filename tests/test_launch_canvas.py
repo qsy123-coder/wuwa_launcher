@@ -96,7 +96,8 @@ class ModeVersionTests(unittest.TestCase):
         page.app = SimpleNamespace(
             config=SimpleNamespace(wwmi_dir=""),
             dual_mode=SimpleNamespace(
-                current_timbre_version=lambda: timbre_version
+                current_timbre_version=lambda: timbre_version,
+                current_overtone_version=lambda: timbre_version,
             ),
         )
         page.report = SimpleNamespace(
@@ -105,6 +106,7 @@ class ModeVersionTests(unittest.TestCase):
             addon=SimpleNamespace(version="1.0.0"),
         )
         page._timbre_version_hint = ""
+        page._overtone_runtime_hint = ""
         return page
 
     def test_mode_version_text_uses_versions_for_selected_mode(self) -> None:
@@ -113,7 +115,8 @@ class ModeVersionTests(unittest.TestCase):
             launch_page_module, "xxmi_version", return_value="2.5.0"
         ):
             self.assertEqual(
-                page._mode_version_text("overtone"), "Overtone 26.1224.0"
+                page._mode_version_text("overtone"),
+                "Overtone 26.1224.0 · Timbre 26.1224.0",
             )
             self.assertEqual(
                 page._mode_version_text("dx11"), "WWMI 1.22 · XXMI 2.5.0"
@@ -131,8 +134,10 @@ class ModeVersionTests(unittest.TestCase):
         )
         page.report = None
         page._timbre_version_hint = ""
+        page._overtone_runtime_hint = ""
         self.assertEqual(
-            page._mode_version_text("overtone"), "Overtone 版本未知"
+            page._mode_version_text("overtone"),
+            "Overtone 版本未知 · Timbre 版本未知",
         )
         self.assertEqual(
             page._mode_version_text("dx11"), "WWMI 未知 · XXMI 未知"
@@ -144,8 +149,10 @@ class ModeVersionTests(unittest.TestCase):
     def test_timbre_hint_falls_back_when_local_version_missing(self) -> None:
         page = self._page(timbre_version="")
         page._timbre_version_hint = "26.1223.0"
+        page._overtone_runtime_hint = "26.1223.0"
         self.assertEqual(
-            page._mode_version_text("overtone"), "Overtone 26.1223.0"
+            page._mode_version_text("overtone"),
+            "Overtone 26.1223.0 · Timbre 26.1223.0",
         )
 
     def test_refresh_version_chip_uses_current_mode(self) -> None:
@@ -167,7 +174,8 @@ class ModeVersionTests(unittest.TestCase):
         page.mode_var = SimpleNamespace(get=lambda: "overtone")
         page._refresh_version_chip()
         self.assertEqual(
-            page.hero_version_chip.text, "Overtone 26.1224.0"
+            page.hero_version_chip.text,
+            "Overtone 26.1224.0 · Timbre 26.1224.0",
         )
 
     def test_xxmi_version_missing_file_is_empty(self) -> None:

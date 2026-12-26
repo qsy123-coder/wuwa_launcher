@@ -205,6 +205,17 @@ class DualModeService:
         except Exception:
             return ""
 
+    def current_overtone_version(self) -> str:
+        """Local Overtone runtime version for the version chip."""
+        try:
+            launcher = self._native_overtone_launcher()
+            if launcher is None:
+                return ""
+            getter = getattr(launcher, "current_overtone_version", None)
+            return str(getter() if callable(getter) else "")
+        except Exception:
+            return ""
+
     def check_overtone_update(self) -> dict[str, object]:
         """Check upstream Timbre/Overtone updates via the native backend."""
         try:
@@ -249,14 +260,16 @@ class DualModeService:
         launcher.native_provision()
         return launcher.native_service()
 
-    def install_overtone_update(self) -> object:
-        """Install a Timbre update using Timbre's own update package."""
+    def install_overtone_update(self, on_progress=None) -> object:
+        """Install a Timbre/Overtone update using the official mirror."""
         launcher = self._native_overtone_launcher()
         if launcher is None:
             raise AppError(
                 ErrorCode.SWITCH_FAILED,
                 "Overtone 原生后端未启用",
             )
+        if on_progress is not None:
+            return launcher.native_install_update(on_progress=on_progress)
         return launcher.native_install_update()
 
     def switch(
