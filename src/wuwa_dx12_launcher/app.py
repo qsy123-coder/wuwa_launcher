@@ -874,6 +874,28 @@ class Application:
                     f"app: 拖入安装后的 Timbre 导入失败: {exc}", "WARNING"
                 )
                 report.errors.append(f"Timbre 导入失败：{exc}")
+        if service is not None and (report.installed or report.replaced):
+            from .core.overtone_hot import hot_sync_after_install
+
+            targets = [
+                library / item
+                for item in (report.installed + report.replaced)
+            ]
+            hot = hot_sync_after_install(service, library, targets)
+            report.hot_sync = hot.to_dict()
+            startup_log.log(
+                "app: 拖入安装热同步 "
+                f"targets={hot.targets} ids={hot.matched_ids} "
+                f"enabled={hot.enabled_ids} "
+                f"enable_on_import={hot.enable_on_import} "
+                f"profile_updated={hot.profile_updated} "
+                f"skipped={hot.skipped_reason or '-'} error={hot.error or '-'}"
+            )
+            if hot.error:
+                startup_log.log(
+                    f"app: 拖入安装 Overtone 热同步失败（文件已安装）: {hot.error}",
+                    "WARNING",
+                )
         if report.errors:
             startup_log.log(
                 "app: 拖入安装错误: "

@@ -103,9 +103,11 @@ Python 复刻 Timbre 的部署、启动、档位、Mod 导入/开关/库管理�
 
 - 拖入自解压 exe 安装重构（对齐本地 JASM）：修复拖入桌面加密 exe 后 7-Zip 等待密码输入导致“一直卡在安装”的问题——内置 7-Zip 24.09 随包分发（`assets/7z` / 便携包 `payload/7z`），拖入 `.exe` 先按 PE overlay 魔数识别真正的自解压包（普通 PE 拒绝、绝不执行），解压时关闭 stdin、传 `-sccUTF-8` 与固定内置密码 `x77syq`（日志脱敏为 `-p***`，无密码输入框），退出码/输出分类成密码错误、非归档、损坏、磁盘满、空输出、工具失败等原因并给出对应中文提示；解压临时目录优先放在 Mod 库同卷 `WuWaLauncher_TMP/<guid>` 并始终清理；JASM 单子目录包装/`.JASM_ModConfig.json` 多形态根与原有 `Mods/` 多根规则均兼容。拖入时先轻量读取 Timbre `mods_root` 并在解压完成后再 `rescan/describe_library` 热导入，避免更新检查锁阻塞；真实 Explorer 鼠标拖拽桌面 `心月狐-余烬之夜降临（修复版）...exe` 到隔离启动器端到端约 2.3 秒安装成功（无挂起 7z、真实 Mod 库未改动、日志无密码）；新增 `tests/test_archive_extract.py` 等使测试数达到 474。
 
+- 游戏内 Overtone Home 热更新：新增 `core/overtone_hot.py`，在启动器拖入安装 / 「Timbre 导入」完成 `rescan → describe_library → rescan` 后，通过原生 `mod_index` 将落盘目录匹配到新增 Mod id，并按 Timbre `enable_on_import` 配置调用原生 `set_mod_states(ids, true)` 写入 `overtone.profile.toml`（原生递增 serial）；运行中的 Overtone `LibraryWatch`（`ReadDirectoryChangesW`）检测 profile 变化后自动 reload 并刷新 Home/Wardrobe，无需重启游戏或按 F10，启动器不手写 profile/serial。已用真实游戏（Overtone 注入、Home 面板打开）验收：启动器中拖入新增测试 Mod 后，profile `serial 660→661`，Overtone 日志出现 `the library moved: overtone.profile.toml` → `profile moved ... swapping` → `event=load serial=661`，Home 面板立即出现 `HotReloadProbe`；测试后已清理测试 Mod 并恢复 profile/Timbre 配置。新增 `tests/test_overtone_hot.py`（测试数 480）。
+
 ## 五、验证
 
-- 474 个单元测试通过（`py -3.12 run_tests.py`）。
+- 480 个单元测试通过（`py -3.12 run_tests.py`）。
 - 隔离环境实测（假游戏目录、临时 APPDATA）：隐藏 Timbre 启动 → `runtime_standing`
   → `deploy_runtime`（五件套）→ `set_tier` → `remove_runtime` → `check_updates`
   → `rescan` / `describe_library` / `set_mod_states` 全链路通过。

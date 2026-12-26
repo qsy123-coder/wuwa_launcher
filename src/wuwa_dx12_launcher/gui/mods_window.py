@@ -593,10 +593,68 @@ class ModsPage(ctk.CTkFrame):
         self._set_busy(True, "正在通过 Timbre 原生导入/重描述 ...")
 
         def work():
+            from ..core.overtone_hot import hot_sync_after_install
+
             service = self._get_native_service()
+            before_ids: set[int] | None = set()
+            try:
+                for entry in service.mod_index() or []:
+                    if isinstance(entry, dict):
+                        try:
+                            before_ids.add(int(entry.get("id") or 0))
+                        except (TypeError, ValueError):
+                            continue
+            except Exception:
+                # Without a trustworthy "before" snapshot we must not treat
+                # every existing Mod as newly added and auto-enable it.
+                before_ids = None
             described = service.describe_library()
             scan = service.rescan()
-            return {"describe": described, "scan": scan}
+            hot = None
+            try:
+                after = service.mod_index() or []
+                new_targets: list[Path] = []
+                for entry in after:
+                    if before_ids is None:
+                        break
+                    if not isinstance(entry, dict) or not entry.get("path"):
+                        continue
+                    try:
+                        mod_id = int(entry.get("id") or 0)
+                    except (TypeError, ValueError):
+                        continue
+                    if mod_id in before_ids:
+                        continue
+                    new_targets.append(Path(str(entry["path"])))
+                library_root = (
+                    Path(self._native_root) if self._native_root else None
+                )
+                if library_root is None:
+                    try:
+                        cfg = service.game_config() or {}
+                        root = str(cfg.get("mods_root") or "")
+                        if root:
+                            library_root = Path(root)
+                    except Exception:
+                        library_root = None
+                if new_targets and library_root is not None:
+                    hot = hot_sync_after_install(
+                        service, library_root, new_targets
+                    )
+            except Exception as exc:
+                hot = None
+                return {
+                    "describe": described,
+                    "scan": scan,
+                    "hot": {},
+                    "hot_error": str(exc),
+                }
+            return {
+                "describe": described,
+                "scan": scan,
+                "hot": hot.to_dict() if hot is not None else {},
+                "hot_summary": hot.summary() if hot is not None else "",
+            }
 
         self._thread(work, self._native_import_done, self._action_failed)
 
@@ -609,8 +667,20 @@ class ModsPage(ctk.CTkFrame):
         text = f"Timbre 导入完成：新描述 {written} 个，已是最新 {already} 个"
         if refused:
             text += f"，拒绝 {len(refused)} 个"
+        hot_summary = str((data or {}).get("hot_summary") or "")
+        hot_dict = (data or {}).get("hot") or {}
+        if hot_summary:
+            text += f"；{hot_summary}"
+        if (data or {}).get("hot_error"):
+            text += f"；Overtone 热同步失败：{(data or {}).get('hot_error')}"
+        hot_failed = bool((data or {}).get("hot_error")) or bool(
+            hot_dict.get("error") if isinstance(hot_dict, dict) else False
+        )
         self.banner.configure(
-            text=text, text_color=T.WARNING if refused else T.SUCCESS
+            text=text,
+            text_color=(
+                T.WARNING if refused or hot_failed else T.SUCCESS
+            ),
         )
         self.refresh()
 

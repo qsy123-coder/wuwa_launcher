@@ -72,6 +72,15 @@
 1. **Overtone 不再复刻 Timbre**：默认 `overtone_native_backend=true`，部署/启动/档位/Mod 导入/
    开关/预设/诊断/更新全部调用 Timbre 原生命令；旧 Python 实现仅保留在
    `overtone_native_backend=false` 回退开关后面，不要给旧实现继续加功能。
+   - **游戏内热更新**：Overtone 运行时通过 `ReadDirectoryChangesW` 的 `LibraryWatch` 监视
+     Mod 库与 `overtone.profile.toml`；启动器拖入/导入新 Mod 时在
+     `archive_extract`/`mod_installer` 落盘、`rescan -> describe_library -> rescan` 之后，
+     调用 `core/overtone_hot.hot_sync_after_install`：用原生 `mod_index` 按落盘路径匹配新
+     Mod id（包目录需双向包含匹配多根），遵循 Timbre 游戏配置 `enable_on_import`（默认
+     true）调用原生 `set_mod_states(new_ids, True)` 写 profile 并递增 serial，由 Overtone
+     自动 reload（`the library moved: overtone.profile.toml` -> `swap` ->
+     `event=load serial=...`）。不得手写 `overtone.profile.toml`/serial、不得为热更新启动
+     旧 `overtone_bridge` 或让壳子与 Timbre 抢写；热同步失败只记录日志/提示，不抹掉已落盘安装。
 2. **隐藏后端生命周期**：
    - 启动前清理同路径残留的内置 `timbre.exe`（WebView2 用户数据目录被占用会 `0x8007139F` 崩溃）；
      不杀不同路径的官方 Timbre，只在错误提示里报告 PID。
@@ -150,7 +159,7 @@ wuwa_launcher/
 │   │   ├── mods_window.py    # Mod 管理页（原生命令驱动；兼容别名 ModsWindow）
 │   │   ├── settings_page.py / backup_page.py / key_menu.py / widgets.py
 │   │   ├── simple_window.py / main_window.py  # 旧入口兼容别名
-├── tests/                    # 单元测试（当前 474 个，py -3.12 run_tests.py）
+├── tests/                    # 单元测试（当前 480 个，py -3.12 run_tests.py）
 ├── tools/                    # build_payload.py、timbre_probe.py、e2e_dual_mode.py 等
 ├── docs/                     # 计划/PRD/契约/发布说明
 ├── assets/                   # DLSS5 运行时等大文件（部分被 .gitignore 排除）
@@ -172,7 +181,7 @@ py -3.12 run.py --status
 py -3.12 run.py --switch overtone --no-launch
 py -3.12 run.py --diagnose
 
-# 单元测试（当前 474 个）
+# 单元测试（当前 480 个）
 py -3.12 run_tests.py
 
 # 发布打包（同一天重打包用 -Stamp 区分，别覆盖已发出的 zip）

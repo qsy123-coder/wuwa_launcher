@@ -37,6 +37,7 @@ class InstallReport:
     skipped: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
     described: dict[str, object] = field(default_factory=dict)
+    hot_sync: dict[str, object] = field(default_factory=dict)
 
     def summary(self) -> str:
         parts: list[str] = []
@@ -57,6 +58,7 @@ class InstallReport:
             "skipped": self.skipped,
             "errors": self.errors,
             "described": self.described,
+            "hot_sync": self.hot_sync,
             "summary": self.summary(),
         }
 
