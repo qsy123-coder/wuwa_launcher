@@ -809,20 +809,34 @@ class Application:
 
         service = None
         library = None
-        try:
-            if self.dual_mode is not None:
-                service = self.dual_mode.native_mod_service()
-        except Exception as exc:
-            startup_log.log(f"app: 拖入安装获取 Timbre 服务失败: {exc}", "WARNING")
-            service = None
-        if service is not None:
+        # Prefer a lock-free read of Timbre's game config so extraction never
+        # waits behind hidden-Timbre provisioning or an in-flight update check.
+        hint = getattr(self.dual_mode, "native_mods_root", None)
+        if callable(hint):
             try:
-                cfg = service.game_config() or {}
-                root = str(cfg.get("mods_root") or "")
-                if root and Path(root).is_dir():
-                    library = Path(root)
-            except Exception:
-                library = None
+                candidate = hint()
+            except Exception as exc:
+                startup_log.log(f"app: 读取 Timbre Mod 库失败: {exc}", "WARNING")
+                candidate = None
+            if candidate is not None and Path(candidate).is_dir():
+                library = Path(candidate)
+        if library is None:
+            try:
+                if self.dual_mode is not None:
+                    service = self.dual_mode.native_mod_service()
+            except Exception as exc:
+                startup_log.log(
+                    f"app: 拖入安装获取 Timbre 服务失败: {exc}", "WARNING"
+                )
+                service = None
+            if service is not None:
+                try:
+                    cfg = service.game_config() or {}
+                    root = str(cfg.get("mods_root") or "")
+                    if root and Path(root).is_dir():
+                        library = Path(root)
+                except Exception:
+                    library = None
         if library is None:
             wwmi = Path(self.config.wwmi_dir) if self.config.wwmi_dir else None
             if wwmi is not None:
@@ -839,6 +853,15 @@ class Application:
             backup_root=Path(self.paths.backups) / "mod-install",
             on_status=on_status,
         )
+        if service is None and (report.installed or report.replaced):
+            try:
+                if self.dual_mode is not None:
+                    service = self.dual_mode.native_mod_service()
+            except Exception as exc:
+                startup_log.log(
+                    f"app: 拖入安装获取 Timbre 服务失败: {exc}", "WARNING"
+                )
+                service = None
         if service is not None and (report.installed or report.replaced):
             try:
                 if on_status:

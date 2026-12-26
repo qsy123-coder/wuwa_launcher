@@ -97,8 +97,16 @@
      Tk/Tcl API**：Tk mainloop 的 C 事件循环可能已释放 GIL，重入会触发
      `PyEval_RestoreThread` 致命错误并 `abort()`。拖放路径只入队，由 Tk 主循环定时 `_poll` 消费。
 6. **Mod 安装与热更新**：
-   - 拖入 zip / exe / 文件夹走 `core/mod_installer.py`（安全解压、识别 Mod 根、备份覆盖、7-Zip 解 exe），
-     完成后调用原生 `rescan` + `describe_library` 热导入；不建影子库、不再用 `timbre_guard` 内存补丁。
+   - 拖入 zip / rar / 7z / 自解压 exe / 文件夹走 `core/mod_installer.py` + `core/archive_extract.py`：
+     先按 PE overlay 魔数确认 `.exe` 真是 SFX（普通 PE 拒绝，绝不执行），再用随包
+     `assets/7z/7z.exe`（便携包 `payload/7z/`）非交互解压：`stdin=DEVNULL`、`-sccUTF-8`、
+     固定内置密码 `ARCHIVE_PASSWORD="x77syq"`（`-p***` 脱敏进日志，不弹密码框、不写日志/异常/通知）；
+     7-Zip 退出码与输出经 `classify_7z_failure` 分成 `WRONG_PASSWORD/NOT_AN_ARCHIVE/CORRUPT/DISK_FULL/EMPTY_OUTPUT/TOOL_FAILED`。
+     解压到 Mod 库同卷 `WuWaLauncher_TMP`（失败回退 `%TEMP%`）的 GUID 临时目录，结束后清理；
+     `_collect_targets` 去包装层并保留 JASM 包/JASM `Mods/` 多根语义。完成后调用原生
+     `rescan` + `describe_library` + `rescan` 热导入；拖入时先用 `native_mods_root()` 轻量读
+     Timbre 游戏配置的 `mods_root`，避免解压前被隐藏 Timbre 初始化/更新检查锁阻塞；不建影子库、
+     不再用 `timbre_guard` 内存补丁。
    - 拖入测试必须用隔离的 `%APPDATA%` + 临时 `mods_root`，不要污染用户真实 Mod 库。
 7. **DX11 / DX12 规则**：
    - DX11 只调用 XXMI 自带 `-x WWMI -n`，不自行注入 `3dmloader`（重复注入会 1114）；
@@ -142,7 +150,7 @@ wuwa_launcher/
 │   │   ├── mods_window.py    # Mod 管理页（原生命令驱动；兼容别名 ModsWindow）
 │   │   ├── settings_page.py / backup_page.py / key_menu.py / widgets.py
 │   │   ├── simple_window.py / main_window.py  # 旧入口兼容别名
-├── tests/                    # 单元测试（当前 459 个，py -3.12 run_tests.py）
+├── tests/                    # 单元测试（当前 474 个，py -3.12 run_tests.py）
 ├── tools/                    # build_payload.py、timbre_probe.py、e2e_dual_mode.py 等
 ├── docs/                     # 计划/PRD/契约/发布说明
 ├── assets/                   # DLSS5 运行时等大文件（部分被 .gitignore 排除）
@@ -164,7 +172,7 @@ py -3.12 run.py --status
 py -3.12 run.py --switch overtone --no-launch
 py -3.12 run.py --diagnose
 
-# 单元测试（当前 459 个）
+# 单元测试（当前 474 个）
 py -3.12 run_tests.py
 
 # 发布打包（同一天重打包用 -Stamp 区分，别覆盖已发出的 zip）

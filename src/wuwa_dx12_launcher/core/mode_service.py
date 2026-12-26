@@ -204,6 +204,32 @@ class DualModeService:
         except Exception as exc:
             return {"error": str(exc)}
 
+    def native_mods_root(self):
+        """Read Timbre's configured Mods root without starting/provisioning it.
+
+        Dragging a Mod in should not wait on a hidden Timbre startup or the
+        launch page's update check holding the IPC lock; extraction happens
+        first, then ``native_mod_service()`` is used for the hot import.
+        """
+        import json
+        import os
+
+        appdata = os.environ.get("APPDATA", "")
+        if not appdata:
+            return None
+        path = Path(appdata) / "com.timbre.app" / "games" / "wuwa" / "config.json"
+        try:
+            data = json.loads(path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            return None
+        if not isinstance(data, dict):
+            return None
+        value = str(data.get("mods_root") or "").strip()
+        if not value:
+            return None
+        root = Path(value)
+        return root if root.is_dir() else None
+
     def native_mod_service(self):
         """The native TimbreService used by the Mod management window."""
         launcher = self._native_overtone_launcher()

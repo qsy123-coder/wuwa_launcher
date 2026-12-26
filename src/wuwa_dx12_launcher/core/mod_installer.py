@@ -2,28 +2,32 @@
 
 Extracted trees are reduced to Mod roots with the same rules Timbre/Overtone
 use (``mod.ini`` / any root ``*.ini`` / ``overtone.mod.toml`` / ``model.glb``).
-``.zip`` uses Python's zipfile; ``.exe`` (self-extracting archives, NSIS/7z
-installers) and other archives use 7-Zip when Python cannot open them as zip.
+Archive extraction (zip/rar/7z and self-extracting ``.exe`` packages) lives
+in :mod:`archive_extract`; encrypted community packages are always opened
+with the built-in password there (never a UI prompt, never logged).
 """
 
 from __future__ import annotations
 
-import os
 import shutil
-import subprocess
-import tempfile
 import time
-import zipfile
 from dataclasses import dataclass, field
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Callable
 
 from . import startup_log
+from .archive_extract import (
+    ARCHIVE_PASSWORD,
+    ArchiveExtractionError,
+    cleanup_work_dir,
+    create_work_dir,
+    extract_archive,
+    find_7z,
+    redact_command,
+)
 
-_NON_MOD_INI = {"d3dx.ini", "d3dx_user.ini", "desktop.ini"}
-_ARCHIVE_SUFFIXES = {".zip", ".7z", ".rar", ".tar", ".gz", ".tgz", ".xz", ".bz2"}
+_ARCHIVE_SUFFIXES = {".zip", ".rar", ".7z"}
 _EXE_SUFFIXES = {".exe"}
-_CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 @dataclass
@@ -57,112 +61,26 @@ class InstallReport:
         }
 
 
-def find_7z() -> Path | None:
-    """Locate a 7-Zip command-line extractor for exe/7z/rar archives."""
-    for name in ("7z", "7za", "7zG"):
-        found = shutil.which(name)
-        if found:
-            candidate = Path(found)
-            if candidate.is_file():
-                return candidate
-    roots: list[Path] = []
-    for env in ("ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"):
-        value = os.environ.get(env)
-        if value:
-            roots.append(Path(value))
-    local = os.environ.get("LOCALAPPDATA")
-    if local:
-        roots.append(Path(local) / "Programs")
-    roots.extend([Path(r"C:\Program Files"), Path(r"C:\Program Files (x86)")])
-    seen: set[str] = set()
-    for root in roots:
-        key = str(root).lower()
-        if key in seen:
-            continue
-        seen.add(key)
-        for name in ("7z.exe", "7za.exe", "7zG.exe"):
-            candidate = root / "7-Zip" / name
-            if candidate.is_file():
-                return candidate
-    return None
-
-
 def _is_mod_dir(path: Path) -> bool:
     try:
         if not path.is_dir():
             return False
-        if (path / "overtone.mod.toml").is_file() or (path / "model.glb").is_file():
+        if (
+            (path / "overtone.mod.toml").is_file()
+            or (path / "model.glb").is_file()
+            or (path / ".JASM_ModConfig.json").is_file()
+        ):
             return True
         for ini in path.glob("*.ini"):
-            if ini.is_file() and ini.name.lower() not in _NON_MOD_INI:
+            if ini.is_file() and ini.name.lower() not in {
+                "d3dx.ini",
+                "d3dx_user.ini",
+                "desktop.ini",
+            }:
                 return True
     except OSError:
         return False
     return False
-
-
-def _safe_extract_zip(archive: Path, dest: Path) -> bool:
-    try:
-        with zipfile.ZipFile(archive) as zf:
-            for info in zf.infolist():
-                name = info.filename
-                if not name:
-                    continue
-                pure = PurePosixPath(name.replace("\\", "/"))
-                if pure.is_absolute() or ".." in pure.parts:
-                    raise ValueError(f"unsafe zip entry: {name}")
-            zf.extractall(dest)
-        return True
-    except (zipfile.BadZipFile, OSError, ValueError):
-        return False
-
-
-def _extract_with_7z(archive: Path, dest: Path) -> bool:
-    exe = find_7z()
-    if exe is None:
-        return False
-    dest.mkdir(parents=True, exist_ok=True)
-    try:
-        result = subprocess.run(
-            [str(exe), "x", "-y", f"-o{dest}", str(archive)],
-            capture_output=True,
-            timeout=300,
-            creationflags=_CREATE_NO_WINDOW,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return False
-    if result.returncode != 0:
-        return False
-    try:
-        return any(dest.rglob("*"))
-    except OSError:
-        return False
-
-
-def _extract_archive(archive: Path, dest: Path) -> str:
-    """Extract *archive* to *dest*; returns an error string or ''."""
-    suffix = archive.suffix.lower()
-    dest.mkdir(parents=True, exist_ok=True)
-    if suffix in (".zip", ".exe"):
-        if _safe_extract_zip(archive, dest):
-            # A .exe that happens to be a plain zip works with zipfile too.
-            return ""
-        if suffix == ".exe" and _extract_with_7z(archive, dest):
-            return ""
-        if suffix == ".zip" and _extract_with_7z(archive, dest):
-            return ""
-        if suffix == ".exe":
-            if find_7z() is None:
-                return f"{archive.name}：需要 7-Zip 才能解压 exe 安装包（未找到 7z.exe）"
-            return f"{archive.name}：无法解压（不是有效的压缩包或安装包）"
-        return f"{archive.name}：无法解压（压缩包损坏或需要密码）"
-    if suffix in _ARCHIVE_SUFFIXES:
-        if _extract_with_7z(archive, dest):
-            return ""
-        if find_7z() is None:
-            return f"{archive.name}：需要 7-Zip 才能解压 {suffix} 文件（未找到 7z.exe）"
-        return f"{archive.name}：无法解压"
-    return f"{archive.name}：不支持的文件类型 {suffix or '(无扩展名)'}"
 
 
 def _normalized_relative(parts: tuple[str, ...]) -> tuple[str, ...]:
@@ -173,6 +91,37 @@ def _normalized_relative(parts: tuple[str, ...]) -> tuple[str, ...]:
         parts = parts[index + 1 :]
     cleaned = tuple(part for part in parts if part not in ("", "."))
     return cleaned
+
+
+def _single_wrapper_target(root: Path, mod_root: Path) -> Path | None:
+    """If *mod_root* sits under a pure single-child wrapper chain, collapse it.
+
+    ``Archive/Pack/Inner/mod.ini`` would otherwise install as
+    ``Pack/Inner``; JASM strips the wrapper and puts the Mod root directly
+    under the package name.  Only collapse plain single-child wrappers (not a
+    ``Mods`` tree, which has its own normalisation rules above).
+    """
+    try:
+        rel = mod_root.relative_to(root)
+    except ValueError:
+        return None
+    parts = rel.parts
+    if len(parts) <= 1:
+        return None
+    if "mods" in [part.lower() for part in parts]:
+        return None
+    current = root
+    for index in range(len(parts) - 1):
+        try:
+            child_dirs = [item for item in current.iterdir() if item.is_dir()]
+        except OSError:
+            return None
+        if len(child_dirs) != 1:
+            return None
+        current = current / parts[index]
+        if index < len(parts) - 2 and _is_mod_dir(current):
+            return None
+    return Path(parts[0])
 
 
 def _collect_targets(root: Path, default_name: str) -> list[tuple[Path, Path]]:
@@ -195,6 +144,10 @@ def _collect_targets(root: Path, default_name: str) -> list[tuple[Path, Path]]:
         if not parts:
             continue
         targets.append((path, Path(*parts)))
+    if len(targets) == 1:
+        collapsed = _single_wrapper_target(root, targets[0][0])
+        if collapsed is not None:
+            targets[0] = (targets[0][0], collapsed)
     return targets
 
 
@@ -223,7 +176,7 @@ def _install_tree(
     stamp: str,
     report: InstallReport,
 ) -> None:
-    if any(part in ("", ".", "..") for part in relative.parts):
+    if any(part in ("", ".", "..") for part in relative.parts) or relative.is_absolute():
         report.errors.append(f"非法目标路径：{relative}")
         return
     dest = library_root / relative
@@ -236,7 +189,11 @@ def _install_tree(
     backup: Path | None = None
     if dest.exists():
         try:
-            root = backup_root if backup_root is not None else library_root / ".mod_install_backups"
+            root = (
+                backup_root
+                if backup_root is not None
+                else library_root / ".mod_install_backups"
+            )
             backup = _move_to_backup(dest, library_root, root, stamp)
         except OSError as exc:
             report.errors.append(f"{relative}：无法备份旧版本：{exc}")
@@ -287,50 +244,64 @@ def install_dropped(
             report.errors.append(f"{source}：路径不存在")
             continue
         if on_status:
-            on_status(f"正在安装 {source.name} ...")
+            if source.is_dir():
+                on_status(f"正在安装 {source.name} ...")
+            else:
+                on_status(f"正在解压 {source.name} ...")
         if source.is_dir():
             try:
                 if _inside(library, source) or _inside(source, library):
-                    report.errors.append(f"{source.name}：不能安装 Mod 库或其上层目录本身")
+                    report.errors.append(
+                        f"{source.name}：不能安装 Mod 库或其上层目录本身"
+                    )
                     continue
             except OSError:
                 pass
             targets = _collect_targets(source, source.name)
             if not targets:
                 report.errors.append(
-                    f"{source.name}：没有找到 Mod 文件夹（缺 mod.ini / overtone.mod.toml / model.glb）"
+                    f"{source.name}：没有找到 Mod 文件夹"
+                    "（缺 mod.ini / overtone.mod.toml / model.glb）"
                 )
                 continue
             for src_root, relative in targets:
                 _install_tree(src_root, relative, library, backups, stamp, report)
+            startup_log.log(
+                f"mod-installer: {source.name} 完成 installed={len(report.installed)} "
+                f"replaced={len(report.replaced)} errors={len(report.errors)}"
+            )
             continue
         suffix = source.suffix.lower()
         if suffix not in _ARCHIVE_SUFFIXES and suffix not in _EXE_SUFFIXES:
             report.skipped.append(f"{source.name}（不支持的文件类型）")
             continue
-        temp_dir = Path(
-            tempfile.mkdtemp(prefix="wuwa-mod-install-")
-        )
+        work_dir = create_work_dir(library)
         try:
-            error = _extract_archive(source, temp_dir)
-            if error:
-                report.errors.append(error)
+            try:
+                extract_archive(source, work_dir)
+            except ArchiveExtractionError as exc:
+                report.errors.append(str(exc))
+                startup_log.log(
+                    f"mod-installer: {source.name} 解压失败 reason="
+                    f"{exc.reason.value}: {exc}",
+                    "WARNING",
+                )
                 continue
-            targets = _collect_targets(temp_dir, source.stem)
+            if on_status:
+                on_status(f"正在安装 {source.name} ...")
+            targets = _collect_targets(work_dir, source.stem)
             if not targets:
                 report.errors.append(
-                    f"{source.name}：压缩包里没有找到 Mod 文件夹（缺 mod.ini / overtone.mod.toml / model.glb）"
+                    f"{source.name}：压缩包里没有找到 Mod 文件夹"
+                    "（缺 mod.ini / overtone.mod.toml / model.glb）"
                 )
                 continue
             for src_root, relative in targets:
                 _install_tree(src_root, relative, library, backups, stamp, report)
         finally:
-            try:
-                shutil.rmtree(temp_dir, ignore_errors=True)
-            except OSError:
-                pass
-        startup_log.log(
-            f"mod-installer: {source.name} 完成 installed={len(report.installed)} "
-            f"replaced={len(report.replaced)} errors={len(report.errors)}"
-        )
+            cleanup_work_dir(work_dir)
+            startup_log.log(
+                f"mod-installer: {source.name} 完成 installed={len(report.installed)} "
+                f"replaced={len(report.replaced)} errors={len(report.errors)}"
+            )
     return report

@@ -101,9 +101,11 @@ Python 复刻 Timbre 的部署、启动、档位、Mod 导入/开关/库管理�
 
 - 启动页改为单 Canvas 自绘：`LaunchPage` 从 CTkFrame + 约 97 个轻量控件重写为整页一个 `tk.Canvas`（Hero、模式卡、画质分段、Overtone 选项、主按钮、快捷操作、运行环境卡、右侧细滚动条全部自绘），保留原业务逻辑与控件代理接口；文本使用 Tk 字体名并缓存字宽/换行高度，窄窗口标题与副标题自动省略截断。启动页控件节点降到 1 个，模式切换只重绘 Canvas（约 16–20ms）；点击快照覆盖层、滚轮滚动、滚动条拖动均正常；`LaunchPage` 覆盖 `tkraise()/lower()` 以兼容 PageStack。启动页缩放改为快速实时模式（`fast_live_resize`）：缩放开始时只保留侧栏/顶栏和当前 Canvas，Canvas 每步实时重排（约 20–35ms，画面不再被拉伸快照模糊），松手即为最终清晰画面，700ms 后后台重映射其余页面；设置/Mod/备份页仍使用快照预览。新增 `tests/test_launch_canvas.py` 覆盖代理接口、省略截断与实时缩放标记（测试数 459）。
 
+- 拖入自解压 exe 安装重构（对齐本地 JASM）：修复拖入桌面加密 exe 后 7-Zip 等待密码输入导致“一直卡在安装”的问题——内置 7-Zip 24.09 随包分发（`assets/7z` / 便携包 `payload/7z`），拖入 `.exe` 先按 PE overlay 魔数识别真正的自解压包（普通 PE 拒绝、绝不执行），解压时关闭 stdin、传 `-sccUTF-8` 与固定内置密码 `x77syq`（日志脱敏为 `-p***`，无密码输入框），退出码/输出分类成密码错误、非归档、损坏、磁盘满、空输出、工具失败等原因并给出对应中文提示；解压临时目录优先放在 Mod 库同卷 `WuWaLauncher_TMP/<guid>` 并始终清理；JASM 单子目录包装/`.JASM_ModConfig.json` 多形态根与原有 `Mods/` 多根规则均兼容。拖入时先轻量读取 Timbre `mods_root` 并在解压完成后再 `rescan/describe_library` 热导入，避免更新检查锁阻塞；真实 Explorer 鼠标拖拽桌面 `心月狐-余烬之夜降临（修复版）...exe` 到隔离启动器端到端约 2.3 秒安装成功（无挂起 7z、真实 Mod 库未改动、日志无密码）；新增 `tests/test_archive_extract.py` 等使测试数达到 474。
+
 ## 五、验证
 
-- 459 个单元测试通过（`py -3.12 run_tests.py`）。
+- 474 个单元测试通过（`py -3.12 run_tests.py`）。
 - 隔离环境实测（假游戏目录、临时 APPDATA）：隐藏 Timbre 启动 → `runtime_standing`
   → `deploy_runtime`（五件套）→ `set_tier` → `remove_runtime` → `check_updates`
   → `rescan` / `describe_library` / `set_mod_states` 全链路通过。

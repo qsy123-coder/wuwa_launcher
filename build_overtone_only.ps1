@@ -48,6 +48,10 @@ $payload = Join-Path $out "payload"
 New-Item -ItemType Directory -Path $payload | Out-Null
 Copy-Item -Recurse -Force $overtone (Join-Path $payload "overtone")
 Copy-Item -Recurse -Force $timbre (Join-Path $payload "timbre")
+$sevenSource = Join-Path $Root "assets\7z"
+if (Test-Path $sevenSource) {
+    Copy-Item -Recurse -Force $sevenSource (Join-Path $payload "7z")
+}
 
 $marker = [ordered]@{
     schema  = 1

@@ -252,6 +252,21 @@ def build_payload(
     xxmi_out = output / "XXMI"
     xxmi_out.mkdir(parents=True)
 
+    # Bundled 7-Zip for dropped .exe/zip/rar/7z Mod packages (self-extracting
+    # community packages are parsed as archives, never executed).  Keeping a
+    # fixed copy avoids depending on a system installation and lets extraction
+    # pass the built-in password non-interactively.
+    seven_src = ROOT / "assets" / "7z"
+    seven_out = output / "7z"
+    seven_out.mkdir(parents=True, exist_ok=True)
+    for name in ("7z.exe", "7z.dll", "7-zip.dll", "License.txt"):
+        source = seven_src / name
+        if source.is_file():
+            shutil.copy2(source, seven_out / name)
+        elif name in ("7z.exe", "7z.dll", "7-zip.dll"):
+            print(f"WARNING: missing bundled 7z asset {source}", file=sys.stderr)
+    print(f"7z: staged from {seven_src}", file=sys.stderr)
+
     common_exclude = {
         "security",
         "backups",

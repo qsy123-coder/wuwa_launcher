@@ -33,6 +33,12 @@ This launcher orchestrates external runtimes. It does not bundle XXMI, WWMI, WWM
 - Timbre performs the one-click intake that writes `overtone.mod.toml`; the
   launcher only starts it and waits for its log line.
 
+## 7-Zip
+
+- https://www.7-zip.org
+- License: GNU LGPL (7z.dll also includes unRAR license restriction and BSD clauses); see `assets/7z/License.txt`.
+- Bundled under `payload\7z` and used only to parse/extract dropped Mod packages (`zip` / `rar` / `7z` / self-extracting `exe`); dropped executables are never run.
+
 ## Python dependencies
 
 - customtkinter (MIT)
