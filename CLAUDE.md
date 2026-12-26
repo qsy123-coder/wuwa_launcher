@@ -95,6 +95,12 @@
    `· Add-on <版本>`），DX12 Overtone 显示 `Overtone <版本>`；`mode_var` 变更、`_select_mode()` 与
    `_refresh_values()` 都会刷新（Overtone 版本读取 Timbre 可执行文件 PE 版本，更新完成后自动刷新）。
    `paths.xxmi_version()` 从 WWMI 同级 `XXMI Launcher.exe` 的文件版本读取（末尾 `.0` 归一化为三段）。
+   启动器 Logo：`assets/app.ico`（多尺寸 ICO：16–256）与 `assets/logo.png`（512，由 `tools/generate_logo.py`
+   生成：白底黑框大 W + 右上黄色块）；`gui/logo.py` 定位资源并设置 `iconbitmap`/AppUserModelID，
+   Sidebar 品牌位使用自绘 `FlatLogo`；构建脚本 `build_portable.ps1`/`build_release.ps1`/`build_cloud_kit.ps1`
+   通过 `--windows-icon-from-ico=assets\app.ico` 嵌入 exe 图标，并把 `assets\app.ico` 复制到便携包
+   `assets\`（运行时图标路径解析用）；`build_portable.ps1`/`build_release.ps1` 支持 `-OvertonePayload`
+   指定锁定版本 payload 源。
    每次检测到新版本都弹出窗口内提示
    （`AppWindow.confirm_dialog`，按钮「立即更新」/「稍后」），并在顶栏「更新 <版本>」按钮右上角画
    红点（`FlatButton.set_dot(True)`）；选「稍后」保留红点按钮和状态栏提示，之后点按钮会再次确认；
@@ -177,7 +183,7 @@ wuwa_launcher/
 │   │   ├── mods_window.py    # Mod 管理页（原生命令驱动；兼容别名 ModsWindow）
 │   │   ├── settings_page.py / backup_page.py / key_menu.py / widgets.py
 │   │   ├── simple_window.py / main_window.py  # 旧入口兼容别名
-├── tests/                    # 单元测试（当前 521 个，py -3.12 run_tests.py）
+├── tests/                    # 单元测试（当前 526 个，py -3.12 run_tests.py）
 ├── tools/                    # build_payload.py、timbre_probe.py、e2e_dual_mode.py 等
 ├── docs/                     # 计划/PRD/契约/发布说明
 ├── assets/                   # DLSS5 运行时等大文件（部分被 .gitignore 排除）
@@ -199,7 +205,7 @@ py -3.12 run.py --status
 py -3.12 run.py --switch overtone --no-launch
 py -3.12 run.py --diagnose
 
-# 单元测试（当前 521 个）
+# 单元测试（当前 526 个）
 py -3.12 run_tests.py
 
 # 发布打包（同一天重打包用 -Stamp 区分，别覆盖已发出的 zip）

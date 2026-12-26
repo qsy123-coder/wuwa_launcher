@@ -860,6 +860,66 @@ class FlatLabel(tk.Canvas):
             return ""
 
 
+class FlatLogo(tk.Canvas):
+    """Small flat launcher logo (white tile + black W + yellow accent)."""
+
+    def __init__(self, master, *, size: int = 40) -> None:
+        self._logo_size = int(size)
+        super().__init__(
+            master,
+            width=self._logo_size,
+            height=self._logo_size,
+            bg=T.BLACK,
+            bd=0,
+            highlightthickness=0,
+            takefocus=0,
+        )
+        self.bind("<Configure>", lambda _e: self._draw())
+        self._draw()
+
+    def _draw(self) -> None:
+        try:
+            width = int(self.winfo_width())
+            height = int(self.winfo_height())
+            if width <= 1 or height <= 1:
+                width = height = self._logo_size
+            side = min(width, height)
+            self.delete("all")
+            border = max(2, round(side * 0.055))
+            inset = border // 2
+            self.create_rectangle(
+                inset,
+                inset,
+                side - inset,
+                side - inset,
+                fill=T.WHITE,
+                outline=T.BLACK,
+                width=border,
+            )
+            self.create_rectangle(
+                round(side * 0.73),
+                round(side * 0.135),
+                round(side * 0.88),
+                round(side * 0.28),
+                fill=T.YELLOW,
+                outline=T.YELLOW,
+            )
+            self.create_text(
+                round(side * 0.48),
+                round(side * 0.52),
+                text="W",
+                font=(
+                    "Arial Black",
+                    -max(8, round(side * 0.60)),
+                    "bold",
+                ),
+                fill=T.BLACK,
+                anchor="center",
+            )
+        except Exception:
+            pass
+
+
 class FlatThumbnail(tk.Canvas):
     """Small flat image frame (single Canvas) for Mod cover thumbnails."""
 

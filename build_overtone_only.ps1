@@ -43,6 +43,10 @@ New-Item -ItemType Directory -Path $out | Out-Null
 # Everything except payload/data; the slim payload is written below.
 Get-ChildItem $src | Where-Object { $_.Name -notin @("payload", "data") } |
     Copy-Item -Destination $out -Recurse -Force
+if (Test-Path (Join-Path $Root "assets\app.ico")) {
+    New-Item -ItemType Directory -Path (Join-Path $out "assets") -Force | Out-Null
+    Copy-Item -Force (Join-Path $Root "assets\app.ico") (Join-Path $out "assets\app.ico")
+}
 
 $payload = Join-Path $out "payload"
 New-Item -ItemType Directory -Path $payload | Out-Null

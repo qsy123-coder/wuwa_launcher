@@ -12,7 +12,14 @@ import customtkinter as ctk
 from .. import APP_NAME, __version__
 from ..core.diagnostics import get_logger
 from . import theme as T
-from .widgets import FlatButton, FlatFrame, FlatLabel, InlineBanner, show_error
+from .widgets import (
+    FlatButton,
+    FlatFrame,
+    FlatLabel,
+    FlatLogo,
+    InlineBanner,
+    show_error,
+)
 
 if TYPE_CHECKING:
     from ..app import Application
@@ -46,16 +53,7 @@ class Sidebar(ctk.CTkFrame):
 
         brand = FlatFrame(self, fg_color="transparent")
         brand.grid(row=0, column=0, sticky="ew", padx=16, pady=(24, 28))
-        mark = FlatLabel(
-            brand,
-            text="≈",
-            width=40,
-            height=40,
-            font=ctk.CTkFont(size=22, weight="bold"),
-            fg_color=T.WHITE,
-            text_color=T.BLACK,
-            corner_radius=0,
-        )
+        mark = FlatLogo(brand, size=40)
         mark.grid(row=0, column=0, rowspan=2, padx=(0, 12))
         FlatLabel(
             brand,
@@ -237,6 +235,12 @@ class AppWindow(ctk.CTk):
 
     def __init__(self, app: "Application") -> None:
         super().__init__()
+        try:
+            from .logo import apply_window_icon
+
+            apply_window_icon(self)
+        except Exception:
+            pass
         # mainloop 之前不调用 update/update_idletasks，窗口会在完整构建后一次性显示。
         self._ui_ready = False
         self._revealed = False

@@ -113,9 +113,11 @@ Python 复刻 Timbre 的部署、启动、档位、Mod 导入/开关/库管理�
 
 - Overtone / Timbre 静默更新（不弹出 Timbre 管理器）：修复点击「立即更新」后官方 NSIS 更新器拉起 `F:\Timbre\timbre.exe` 管理器窗口、且启动器内置 Timbre 副本仍未更新的问题。新增 `core/timbre_update.py`：更新期间启动全局 `TimbreWindowGuard.all_timbre()`（Win32 快速进程名查询 + 1ms 枚举）隐藏所有 `timbre.exe` 窗口，watcher 线程立即结束安装器拉起的新 Timbre 管理器；等待安装器退出并识别新版 `timbre.exe`（PE 文件版本、安装器进程、启动的新进程）后，停止旧隐藏后端并用原子替换把新版同步到启动器实际使用的 Timbre 副本，随后自动重启隐藏后端（`TimbreClient.stand_down()` + 3 次重启重试；仍失败则下次 IPC 懒加载）。另修复更新检测：`native_check_updates` 必须使用 `look_at_releases {"asked": true}`（实测首调 `asked:false` 返回 `update:null`），启动后自动检查成功后直接弹窗，不依赖手动刷新；自动检查失败按 3s/6s/9s 重试并写 `update-check:` 日志，检查期间状态栏显示「正在自动检查 ...」。启动页 Hero 版本 chip 按当前启动方式同步切换：DX11 显示 `WWMI 1.22 · XXMI 2.5.0`，DX12 WWMI 显示 `WWMI 1.22 · ReShade <版本>`（有 add-on 版本时追加 `· Add-on <版本>`），DX12 Overtone 显示 `Overtone <版本>`；切换模式即时更新，更新完成后自动刷新为新版本。隔离环境真实 GUI 更新验收：启动后无需点击刷新约 22 秒自动弹窗，版本 chip 显示 `Overtone 26.1223.0`；点击「立即更新」后约 11 秒更新完成，状态显示「后台已重启」，隐藏后端自动重启为新版本且 chip 刷新为 `Overtone 26.1224.0`，安装器拉起的管理器窗口未保留；真实 GUI 模式切换验收：DX11 chip `WWMI 1.22 · XXMI 2.5.0`，Overtone chip `Overtone 26.1223.0`，DX12 chip `WWMI 1.22 · ReShade 未知`（本机当前未检测到 ReShade）；新增 `tests/test_timbre_update.py` 与模式版本测试（测试数 521）。
 
+- 启动器 Logo 与打包图标：新增 `tools/generate_logo.py`、`assets/logo.png`、`assets/app.ico`（16/20/24/32/40/48/64/128/256 多尺寸，白底黑框大 W + 右上黄色块，呼应扁平黑白黄设计）；`gui/logo.py` 在启动时设置 Tk `iconbitmap` 与 AppUserModelID，Sidebar 品牌位改用自绘 `FlatLogo`；`build_portable.ps1` / `build_release.ps1` / `build_cloud_kit.ps1` 为 Nuitka 添加 `--windows-icon-from-ico=assets\app.ico` 并复制 `assets\app.ico` 到发布树（`build_overtone_only.ps1` 同步兜底）。真实打包验收：`build_release.ps1 -Stamp 20261226a -OvertonePayload .diag\pinned-overtone-261223` 生成 `WuWaLauncher-portable-0.6.0-20261226a.zip`，ExtractAssociatedIcon 确认 `WuWaLauncher.exe` 与 `WuWaLauncher-Standard.exe` 内嵌图标均为新 Logo；解压外 Standard exe 实机启动正常，标题栏与侧栏均显示 Logo；新增 `tests/test_logo.py`（测试数 526）。
+
 ## 五、验证
 
-- 521 个单元测试通过（`py -3.12 run_tests.py`）。
+- 526 个单元测试通过（`py -3.12 run_tests.py`）。
 - 隔离环境实测（假游戏目录、临时 APPDATA）：隐藏 Timbre 启动 → `runtime_standing`
   → `deploy_runtime`（五件套）→ `set_tier` → `remove_runtime` → `check_updates`
   → `rescan` / `describe_library` / `set_mod_states` 全链路通过。

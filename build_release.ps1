@@ -4,6 +4,7 @@
     # 同一天用同一个版本号重打包时，用 -Stamp 20261208b 之类区分，
     # 否则会覆盖已经发出去的那个 zip。
     [string]$Stamp = "",
+    [string]$OvertonePayload = "",
     [switch]$SkipAdminBuild,
     [switch]$SkipStandardBuild,
     [switch]$SkipZip
@@ -33,7 +34,7 @@ Write-Host "==> Release v$Version ($Stamp)" -ForegroundColor Cyan
 if (-not $SkipAdminBuild) {
     Write-Host "==> Building admin WuWaLauncher.exe + payload" -ForegroundColor Cyan
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Root "build_portable.ps1") `
-        -XxmiRoot $XxmiRoot -Win64 $Win64
+        -XxmiRoot $XxmiRoot -Win64 $Win64 -OvertonePayload $OvertonePayload
     if ($LASTEXITCODE -ne 0) { throw "admin portable build failed" }
 }
 
@@ -44,6 +45,7 @@ if (-not $SkipStandardBuild) {
         --standalone `
         --enable-plugin=tk-inter `
         --windows-console-mode=disable `
+        "--windows-icon-from-ico=$Root\assets\app.ico" `
         --include-package=customtkinter `
         --include-package=darkdetect `
         --include-package=PIL `
@@ -63,6 +65,10 @@ if (-not $SkipStandardBuild) {
     # Ship the complete standalone tree, not just the exe: a lone Standard exe
     # in a folder missing _tkinter.pyd / tcl data fails silently.
     Copy-Item -Recurse -Force (Join-Path $StandardDir "run.dist\*") $Portable
+}
+if (Test-Path (Join-Path $Root "assets\app.ico")) {
+    New-Item -ItemType Directory -Path (Join-Path $Portable "assets") -Force | Out-Null
+    Copy-Item -Force (Join-Path $Root "assets\app.ico") (Join-Path $Portable "assets\app.ico")
 }
 
 if (-not (Test-Path (Join-Path $Portable "WuWaLauncher.exe"))) {

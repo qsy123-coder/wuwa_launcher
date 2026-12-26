@@ -2,6 +2,7 @@
     [string]$XxmiRoot = "F:\XXMI",
     [string]$Win64 = "F:\Wuthering Waves\Wuthering Waves Game\Client\Binaries\Win64",
     [string]$Output = "dist\WuWaLauncher",
+    [string]$OvertonePayload = "",
     [switch]$PayloadOnly,
     [switch]$WithShaders
 )
@@ -32,6 +33,9 @@ if (Test-Path $Win64) {
 if ($WithShaders) {
     $payloadArgs += "--with-shaders"
 }
+if ($OvertonePayload) {
+    $payloadArgs += @("--overtone-payload", $OvertonePayload)
+}
 & $Python @payloadArgs
 if ($LASTEXITCODE -ne 0) { throw "payload build failed" }
 
@@ -55,6 +59,7 @@ if (Test-Path $buildDir) { Remove-Item -Recurse -Force $buildDir }
     --enable-plugin=tk-inter `
     --windows-console-mode=disable `
     --windows-uac-admin `
+    "--windows-icon-from-ico=$Root\assets\app.ico" `
     --include-package=customtkinter `
     --include-package=darkdetect `
     --include-package=PIL `
@@ -77,6 +82,10 @@ $built = Join-Path $buildDir "run.dist"
 if (-not (Test-Path $built)) { $built = Join-Path $buildDir "WuWaLauncher.dist" }
 Copy-Item -Recurse -Force (Join-Path $built "*") $distRoot
 Copy-Item -Recurse -Force (Join-Path $Root ".build\payload") (Join-Path $distRoot "payload")
+if (Test-Path (Join-Path $Root "assets\app.ico")) {
+    New-Item -ItemType Directory -Path (Join-Path $distRoot "assets") -Force | Out-Null
+    Copy-Item -Force (Join-Path $Root "assets\app.ico") (Join-Path $distRoot "assets\app.ico")
+}
 Copy-Item -Force (Join-Path $Root "README-PORTABLE.txt") $distRoot
 
 Write-Host "==> Done: $distRoot" -ForegroundColor Green

@@ -25,6 +25,7 @@ if (-not $SkipStandardBuild) {
         --standalone `
         --enable-plugin=tk-inter `
         --windows-console-mode=disable `
+        "--windows-icon-from-ico=$Root\assets\app.ico" `
         --include-package=customtkinter `
         --include-package=darkdetect `
         --include-package=PIL `
@@ -44,6 +45,10 @@ if (-not $SkipStandardBuild) {
         Copy-Item -Recurse -Force (Join-Path $standardDir "run.dist\*") $Portable
     }
     Copy-Item -Force $built $StandardExe
+}
+if (Test-Path (Join-Path $Root "assets\app.ico")) {
+    New-Item -ItemType Directory -Path (Join-Path $Portable "assets") -Force | Out-Null
+    Copy-Item -Force (Join-Path $Root "assets\app.ico") (Join-Path $Portable "assets\app.ico")
 }
 
 $Kit = Join-Path $Root "dist\WuWaCloudTestKit"
