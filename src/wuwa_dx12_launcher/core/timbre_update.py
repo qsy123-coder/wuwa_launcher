@@ -18,6 +18,8 @@ from __future__ import annotations
 import ctypes
 import os
 import shutil
+import subprocess
+import tempfile
 import threading
 import time
 from ctypes import wintypes
@@ -558,3 +560,114 @@ def install_update_silently(service, *, timeout: float = 90.0) -> object:
         return result
     finally:
         guard.stop()
+
+
+def install_update_from_index(
+    service,
+    index_text: str,
+    *,
+    route=None,
+    timeout: float = 300.0,
+) -> dict[str, object]:
+    """Update Timbre from the official mirror CDN without GitHub/NSIS.
+
+    Downloads the signed release index's Windows setup from ``dl.tonewright.dev``,
+    verifies its SHA-256, unpacks ``timbre.exe`` with the bundled 7-Zip, replaces
+    the launcher's Timbre executable and restarts the hidden backend.
+    """
+    from . import archive_extract, update_network
+
+    installer = update_network.find_timbre_installer(index_text)
+    if installer is None:
+        raise RuntimeError("官方索引中没有可用的 Timbre 安装包")
+    seven = archive_extract.find_7z()
+    if seven is None:
+        raise RuntimeError("找不到内置 7-Zip，无法解包更新")
+    client = service.client
+    target = Path(client.timbre_exe)
+    current = read_file_version(target)
+    work = Path(tempfile.mkdtemp(prefix="wuwa-timbre-update-"))
+    try:
+        setup = work / str(installer["name"])
+        startup_log.log(
+            f"timbre-update: 从官方镜像下载 {installer['name']} "
+            f"({installer.get('size') or 0} bytes)"
+        )
+        via = update_network.download_file(
+            str(installer["url"]),
+            setup,
+            sha256=str(installer.get("sha256") or ""),
+            size=int(installer.get("size") or 0),
+            route=route,
+            timeout=timeout,
+        )
+        startup_log.log(f"timbre-update: 下载完成 {via}")
+        extract_dir = work / "extract"
+        extract_dir.mkdir(parents=True, exist_ok=True)
+        proc = subprocess.run(
+            [str(seven), "x", "-y", f"-o{extract_dir}", str(setup)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            timeout=120,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(f"7-Zip 解包失败 rc={proc.returncode}")
+        source = extract_dir / "timbre.exe"
+        new_version = read_file_version(source)
+        if not source.is_file() or not new_version:
+            raise RuntimeError("安装包中没有有效的 timbre.exe")
+        if not is_newer(new_version, current):
+            raise RuntimeError(
+                f"安装包版本 {new_version} 不比当前 {current or '?'} 新"
+            )
+        try:
+            client.stand_down()
+        except Exception:
+            try:
+                client.close()
+            except Exception:
+                pass
+        kill_timbre_processes()
+        time.sleep(0.25)
+        replace_executable(source, target)
+        startup_log.log(
+            f"timbre-update: 已通过官方镜像更新 Timbre "
+            f"{current or '?'} -> {new_version}"
+        )
+        kill_timbre_processes()
+        last_error: Exception | None = None
+        for attempt in range(3):
+            try:
+                client.restart()
+                last_error = None
+                break
+            except Exception as exc:
+                last_error = exc
+                startup_log.log(
+                    f"timbre-update: 重启隐藏 Timbre 第 {attempt + 1} 次失败: {exc}",
+                    "WARNING",
+                )
+                kill_timbre_processes()
+                time.sleep(0.8)
+        if last_error is not None:
+            startup_log.log(
+                f"timbre-update: 自动重启隐藏 Timbre 失败，将在下次调用时重试: {last_error}",
+                "WARNING",
+            )
+        else:
+            hidden_pid = getattr(getattr(client, "_proc", None), "pid", None)
+            keep = {int(hidden_pid)} if hidden_pid else set()
+            kill_timbre_processes(keep_pids=keep)
+            startup_log.log(
+                "timbre-update: 隐藏 Timbre 已自动重启 "
+                f"pid={hidden_pid or '?'} version={new_version}"
+            )
+        return {
+            "ok": True,
+            "version": display_version(source),
+            "previous": current or "",
+            "source": "mirror",
+        }
+    finally:
+        shutil.rmtree(work, ignore_errors=True)

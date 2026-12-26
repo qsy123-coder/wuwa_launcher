@@ -1061,40 +1061,48 @@ class OvertoneLauncher:
             return {"error": "native backend disabled"}
         try:
             route = update_network.choose_network_route(force=True)
-            startup_log.log(f"update-net: 检查网络预检 {route.describe()}")
+            startup_log.log(f"update-net: 更新检测网络预检 {route.describe()}")
             if not route.ok:
                 startup_log.log(
-                    "update-net: 网络不可用，跳过 look_at_releases",
+                    "update-net: 网络不可用，无法连接更新服务器",
                     "WARNING",
                 )
                 return {
                     "error": "网络不可用，无法连接更新服务器",
                     "offline": True,
                 }
-            service = self.native_service()
-            client = getattr(service, "client", None)
-            env_extra = update_network.timbre_network_env(route)
-            if (
-                client is not None
-                and isinstance(getattr(client, "env_extra", None), dict)
-                and client.env_extra != env_extra
-            ):
-                client.env_extra = dict(env_extra)
-                try:
-                    client.stand_down()
-                    startup_log.log(
-                        "update-net: 网络路由变化，已重启隐藏后端"
-                    )
-                except Exception as exc:  # noqa: BLE001
-                    startup_log.log(
-                        f"update-net: 重启隐藏后端失败: {exc}", "WARNING"
-                    )
-            service.provision()
-            # ``asked=True`` performs a fresh release check and returns the
-            # update descriptor; ``asked=False`` on a fresh process can
-            # return ``update: null`` even when a newer release exists.
-            return service.check_updates(asked=True)
-        except (TimbreError, AppError, OSError) as exc:
+            index_text, detail = update_network.fetch_release_index(route)
+            if not index_text:
+                startup_log.log(
+                    f"update-net: 获取官方更新索引失败: {detail}", "WARNING"
+                )
+                return {
+                    "error": f"无法获取更新索引：{detail}",
+                    "offline": True,
+                }
+            latest_map = update_network.parse_latest_products(index_text)
+            latest = (
+                latest_map.get("timbre")
+                or latest_map.get("runtime")
+                or ""
+            )
+            current = self.timbre_version()
+            startup_log.log(
+                "update-net: 官方索引最新 "
+                f"{latest or '?'}，本地 {current or '?'}（{detail}）"
+            )
+            if latest and update_network.is_newer_version(latest, current):
+                return {
+                    "timbre": current,
+                    "runtime": current,
+                    "update": {
+                        "version": latest,
+                        "product": "timbre",
+                        "source": "mirror-index",
+                    },
+                }
+            return {"timbre": current or latest, "update": None}
+        except Exception as exc:  # noqa: BLE001
             startup_log.log(f"overtone-native: 检查更新失败: {exc}", "WARNING")
             return {"error": str(exc)}
 
@@ -1102,8 +1110,28 @@ class OvertoneLauncher:
         if not self.native_enabled():
             return None
         service = self.native_service()
-        from .timbre_update import install_update_silently
+        from . import update_network
+        from .timbre_update import install_update_from_index, install_update_silently
 
+        try:
+            route = update_network.choose_network_route(force=True)
+            index_text = None
+            detail = "网络不可用"
+            if route.ok:
+                index_text, detail = update_network.fetch_release_index(route)
+            if index_text:
+                return install_update_from_index(
+                    service, index_text, route=route
+                )
+            startup_log.log(
+                f"timbre-update: 无法获取官方索引（{detail}），回退原生更新",
+                "WARNING",
+            )
+        except Exception as exc:  # noqa: BLE001
+            startup_log.log(
+                f"timbre-update: 官方镜像更新失败，回退原生更新: {exc}",
+                "WARNING",
+            )
         return install_update_silently(service)
 
     def _launch_native(

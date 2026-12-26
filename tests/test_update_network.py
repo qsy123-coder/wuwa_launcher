@@ -39,6 +39,123 @@ class TimbreEnvTests(unittest.TestCase):
         self.assertEqual(timbre_network_env(None), {})
 
 
+class IndexParsingTests(unittest.TestCase):
+    INDEX = (
+        'format = 1\n'
+        '[[release]]\nproduct = "runtime"\nversion = "26.1223.0"\n'
+        '[[release]]\nproduct = "timbre"\nversion = "26.1224.0"\n'
+        '[[release]]\nproduct = "timbre"\nversion = "26.1223.0"\n'
+        '[[release]]\nproduct = "mcp"\nversion = "26.1224.0"\n'
+    )
+
+    def test_parse_latest_products_picks_highest_versions(self) -> None:
+        latest = update_network.parse_latest_products(self.INDEX)
+        self.assertEqual(latest["timbre"], "26.1224.0")
+        self.assertEqual(latest["runtime"], "26.1223.0")
+        self.assertEqual(latest["mcp"], "26.1224.0")
+        self.assertEqual(update_network.parse_latest_products("not toml ["), {})
+
+    def test_version_compare(self) -> None:
+        self.assertTrue(update_network.is_newer_version("26.1224.0", "26.1223.0"))
+        self.assertFalse(update_network.is_newer_version("26.1224.0", "26.1224.0"))
+        self.assertFalse(update_network.is_newer_version("26.1223.0", "26.1224.0"))
+        self.assertTrue(update_network.is_newer_version("26.1224.0", ""))
+
+
+class InstallerEntryTests(unittest.TestCase):
+    INDEX = """[[release]]
+product = "timbre"
+version = "26.1223.0"
+[[release.file]]
+name = "Timbre_26.1223.0_x64-setup.exe"
+url = "https://github.com/tonewright/overtone-releases/releases/download/timbre-v26.1223.0/Timbre_26.1223.0_x64-setup.exe"
+size = 100
+sha256 = "aaaa"
+[[release]]
+product = "timbre"
+version = "26.1224.0"
+[[release.file]]
+name = "NOTICES.txt"
+url = "https://github.com/x/NOTICES.txt"
+[[release.file]]
+name = "Timbre_26.1224.0_x64-setup.exe"
+url = "https://github.com/tonewright/overtone-releases/releases/download/timbre-v26.1224.0/Timbre_26.1224.0_x64-setup.exe"
+size = 45420345
+sha256 = "886f6fa133c10ce3"
+"""
+
+    def test_find_timbre_installer_picks_latest_x64_setup(self) -> None:
+        entry = update_network.find_timbre_installer(self.INDEX)
+        self.assertIsNotNone(entry)
+        self.assertEqual(entry["name"], "Timbre_26.1224.0_x64-setup.exe")
+        self.assertEqual(entry["version"], "26.1224.0")
+        self.assertEqual(entry["sha256"], "886f6fa133c10ce3")
+        self.assertEqual(
+            update_network.mirror_url_for(entry["url"]),
+            "https://dl.tonewright.dev/tonewright/overtone-releases/releases/download/timbre-v26.1224.0/Timbre_26.1224.0_x64-setup.exe",
+        )
+        self.assertIsNone(update_network.find_timbre_installer("nope ["))
+
+
+class FetchIndexTests(unittest.TestCase):
+    def test_fetch_release_index_uses_direct_for_direct_route(self) -> None:
+        calls = []
+
+        class FakeResponse:
+            status_code = 200
+            content = b"format = 1\n"
+            text = "format = 1\n"
+
+        class FakeSession:
+            def __init__(self) -> None:
+                self.trust_env = True
+                self.proxies = {}
+
+            def get(self, url, **kwargs):
+                calls.append((url, dict(self.proxies), kwargs.get("timeout")))
+                return FakeResponse()
+
+        route = NetworkRoute(route="direct", ok=True, direct_ok=True)
+        with mock.patch("requests.Session", FakeSession):
+            text, detail = update_network.fetch_release_index(route)
+        self.assertEqual(text, "format = 1\n")
+        self.assertIn("HTTP 200", detail)
+        self.assertIn("direct", detail)
+        self.assertEqual(calls[0][0], update_network.MIRROR_INDEX_URL)
+        self.assertEqual(calls[0][1], {})
+
+    def test_fetch_release_index_falls_back_to_direct(self) -> None:
+        calls = []
+
+        class FakeResponse:
+            def __init__(self, code: int) -> None:
+                self.status_code = code
+                self.content = b"ok" if code == 200 else b""
+                self.text = "ok"
+
+        class FakeSession:
+            def __init__(self) -> None:
+                self.trust_env = True
+                self.proxies = {}
+
+            def get(self, url, **kwargs):
+                calls.append(dict(self.proxies))
+                if self.proxies:
+                    raise OSError("proxy handshake failed")
+                return FakeResponse(200)
+
+        route = NetworkRoute(
+            route="proxy", ok=True, proxy="http://127.0.0.1:7897", proxy_ok=True
+        )
+        with mock.patch("requests.Session", FakeSession):
+            text, detail = update_network.fetch_release_index(route)
+        self.assertEqual(text, "ok")
+        self.assertIn("direct", detail)
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(calls[0])
+        self.assertEqual(calls[1], {})
+
+
 class ProxyDiscoveryTests(unittest.TestCase):
     def test_environment_proxy_takes_precedence(self) -> None:
         with mock.patch.dict(
@@ -126,9 +243,10 @@ class RouteSelectionTests(unittest.TestCase):
         )
         self.assertIs(route1, route2)
         self.assertEqual(len(calls), 1)
-        route3 = choose_network_route(
-            timeout=0.5, proxy_url="", force=True, probe=fake_probe
-        )
+        with mock.patch.object(update_network, "_FORCE_FRESH_S", 0.0):
+            route3 = choose_network_route(
+                timeout=0.5, proxy_url="", force=True, probe=fake_probe
+            )
         self.assertEqual(len(calls), 2)
         self.assertEqual(route3.route, "direct")
 

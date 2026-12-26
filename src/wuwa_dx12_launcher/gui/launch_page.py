@@ -1896,6 +1896,8 @@ class LaunchPage(tk.Canvas):
         ):
             self._start_update()
         else:
+            # Re-assert the red-dot button so cancelling cannot drop it.
+            self.window.show_update_button(label[:18], self._on_update_click)
             suffix = f" {version}" if version else ""
             self._set_status(
                 f"发现 Overtone / Timbre 新版本{suffix}，可点击右上角带红点的「{label}」更新。"

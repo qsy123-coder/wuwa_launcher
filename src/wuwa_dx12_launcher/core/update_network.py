@@ -23,17 +23,25 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from typing import Callable, Sequence
+from pathlib import Path
+from typing import Any, Callable, Sequence
 from urllib.parse import urlsplit
 
+MIRROR_INDEX_URL = (
+    "https://dl.tonewright.dev/tonewright/overtone-releases/"
+    "releases/latest/download/index.toml"
+)
 PROBE_ENDPOINTS: tuple[str, ...] = (
+    MIRROR_INDEX_URL,
     "https://api.github.com/repos/tonewright/overtone-releases/releases?per_page=1",
     "https://github.com/tonewright/overtone-releases",
 )
 PROBE_TIMEOUT = 3.0
 _PROXY_GRACE_S = 0.6
+_FORCE_FRESH_S = 2.0
 
 _CACHE_LOCK = threading.Lock()
+_PROBE_LOCK = threading.Lock()
 _CACHED_ROUTE: "NetworkRoute | None" = None
 
 
@@ -183,9 +191,26 @@ def choose_network_route(
 ) -> NetworkRoute:
     """Probe direct and proxy routes in parallel and return the best one."""
     global _CACHED_ROUTE
-    with _CACHE_LOCK:
-        if _CACHED_ROUTE is not None and not force:
-            return _CACHED_ROUTE
+    with _PROBE_LOCK:
+        with _CACHE_LOCK:
+            cached = _CACHED_ROUTE
+            if cached is not None:
+                if not force:
+                    return cached
+                if time.time() - cached.checked_at < _FORCE_FRESH_S:
+                    return cached
+        return _choose_network_route_locked(
+            timeout=timeout, proxy_url=proxy_url, probe=probe
+        )
+
+
+def _choose_network_route_locked(
+    *,
+    timeout: float = PROBE_TIMEOUT,
+    proxy_url: str | None = None,
+    probe: Callable[..., tuple[bool, str]] | None = None,
+) -> NetworkRoute:
+    global _CACHED_ROUTE
     probe_fn = probe or probe_route
     proxy = system_proxy_url() if proxy_url is None else _normalize_proxy(proxy_url)
 
@@ -304,3 +329,328 @@ def timbre_network_env(route: NetworkRoute | None) -> dict[str, str]:
         "NO_PROXY": "*",
         "no_proxy": "*",
     }
+
+
+def _version_tuple(value: str) -> tuple[int, ...]:
+    import re
+
+    parts = [int(x) for x in re.findall(r"\d+", str(value or ""))]
+    while parts and parts[-1] == 0:
+        parts.pop()
+    return tuple(parts)
+
+
+def is_newer_version(latest: str, current: str) -> bool:
+    left = _version_tuple(latest)
+    right = _version_tuple(current)
+    if not left:
+        return False
+    if not right:
+        return True
+    return left > right
+
+
+def parse_latest_products(index_text: str) -> dict[str, str]:
+    """Return ``{product: newest_version}`` from the official release index."""
+    try:
+        import tomllib
+    except Exception:  # pragma: no cover - Python 3.12+ always has tomllib
+        return {}
+    try:
+        data = tomllib.loads(str(index_text or ""))
+    except Exception:
+        return {}
+    releases = data.get("release")
+    if not isinstance(releases, list):
+        return {}
+    latest: dict[str, str] = {}
+    for item in releases:
+        if not isinstance(item, dict):
+            continue
+        product = str(item.get("product") or "").strip()
+        version = str(item.get("version") or "").strip()
+        if not product or not version:
+            continue
+        previous = latest.get(product)
+        if previous is None or _version_tuple(version) > _version_tuple(previous):
+            latest[product] = version
+    return latest
+
+
+def mirror_url_for(url: str) -> str:
+    """Map a GitHub release download URL to the official mirror path."""
+    text = str(url or "").strip()
+    prefix = "https://github.com/"
+    if text.startswith(prefix):
+        return "https://dl.tonewright.dev/" + text[len(prefix):]
+    return text
+
+
+def find_timbre_installer(
+    index_text: str, version: str = ""
+) -> dict[str, Any] | None:
+    """Return the Windows setup asset for the latest (or given) Timbre release."""
+    try:
+        import tomllib
+    except Exception:  # pragma: no cover
+        return None
+    try:
+        data = tomllib.loads(str(index_text or ""))
+    except Exception:
+        return None
+    releases = data.get("release")
+    if not isinstance(releases, list):
+        return None
+    candidates: list[dict[str, Any]] = []
+    for item in releases:
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("product") or "") != "timbre":
+            continue
+        rel_version = str(item.get("version") or "").strip()
+        if version and rel_version != str(version).strip():
+            continue
+        files = item.get("file")
+        if not isinstance(files, list):
+            continue
+        for entry in files:
+            if not isinstance(entry, dict):
+                continue
+            name = str(entry.get("name") or "")
+            lower = name.lower()
+            if not lower.endswith(".exe"):
+                continue
+            if "setup" not in lower and "installer" not in lower:
+                continue
+            url = str(entry.get("url") or "").strip()
+            if not url:
+                continue
+            candidates.append(
+                {
+                    "name": name,
+                    "url": url,
+                    "sha256": str(entry.get("sha256") or "").lower(),
+                    "size": int(entry.get("size") or 0),
+                    "version": rel_version,
+                }
+            )
+    if not candidates:
+        return None
+    if version:
+        return candidates[0]
+    # Pick the newest version, then an x64 setup if available.
+    def key(entry: dict[str, Any]) -> tuple:
+        return (
+            _version_tuple(str(entry.get("version") or "")),
+            "x64" in str(entry.get("name") or "").lower(),
+            "amd64" in str(entry.get("name") or "").lower(),
+        )
+
+    return max(candidates, key=key)
+
+
+def download_file(
+    url: str,
+    destination: str | os.PathLike[str],
+    *,
+    sha256: str = "",
+    size: int = 0,
+    route: NetworkRoute | None = None,
+    timeout: float = 600.0,
+    chunk_size: int = 4 * 1024 * 1024,
+) -> str:
+    """Download *url* to *destination*, preferring the official mirror.
+
+    Large files are fetched in ranged chunks so a stalled connection does not
+    discard the whole download.  Verifies SHA-256 when provided.  Returns a
+    description of the URL/route that succeeded.
+    """
+    import hashlib
+
+    try:
+        import requests
+    except Exception as exc:  # pragma: no cover
+        raise RuntimeError(f"requests 不可用：{exc}") from exc
+    dest = Path(destination)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    route = route or choose_network_route()
+    expected = str(sha256 or "").lower()
+    total_size = int(size or 0)
+    urls: list[str] = []
+    mirror = mirror_url_for(url)
+    for candidate in (mirror, url):
+        if candidate and candidate not in urls:
+            urls.append(candidate)
+    routes: list[tuple[str, str | None]] = []
+    if route.ok and route.route == "proxy" and route.proxy:
+        routes.append(("proxy", route.proxy))
+    routes.append(("direct", None))
+    if route.proxy and all(proxy != route.proxy for _label, proxy in routes):
+        routes.append(("proxy", route.proxy))
+    errors: list[str] = []
+    for target_url in urls:
+        for label, proxy_url in routes:
+            session = requests.Session()
+            session.trust_env = False
+            session.proxies = (
+                {"http": proxy_url, "https": proxy_url} if proxy_url else {}
+            )
+            digest = hashlib.sha256()
+            received = 0
+            temp = dest.with_name(dest.name + ".part")
+            try:
+                started = time.monotonic()
+                with open(temp, "wb") as handle:
+                    offset = 0
+                    ranged = bool(total_size > 0)
+                    while True:
+                        if time.monotonic() - started > float(timeout):
+                            raise RuntimeError("下载超时")
+                        headers = {
+                            "User-Agent": "WuWaLauncher/update-download",
+                        }
+                        if ranged:
+                            end = min(total_size - 1, offset + chunk_size - 1)
+                            headers["Range"] = f"bytes={offset}-{end}"
+                        last_chunk_error: Exception | None = None
+                        for attempt in range(4):
+                            try:
+                                with session.get(
+                                    target_url,
+                                    timeout=(15.0, 60.0),
+                                    stream=True,
+                                    headers=headers,
+                                ) as response:
+                                    code = int(response.status_code)
+                                    if offset == 0 and code == 200:
+                                        ranged = False
+                                    elif code not in (200, 206):
+                                        raise RuntimeError(f"HTTP {code}")
+                                    if ranged:
+                                        data = response.content
+                                        if not data:
+                                            raise RuntimeError("服务器返回空区间")
+                                        handle.write(data)
+                                        digest.update(data)
+                                        received += len(data)
+                                        expected_len = min(
+                                            chunk_size, total_size - offset
+                                        )
+                                        if len(data) != expected_len:
+                                            raise RuntimeError(
+                                                f"区间大小不匹配 {len(data)} != {expected_len}"
+                                            )
+                                    else:
+                                        for piece in response.iter_content(
+                                            256 * 1024
+                                        ):
+                                            if not piece:
+                                                continue
+                                            handle.write(piece)
+                                            digest.update(piece)
+                                            received += len(piece)
+                                last_chunk_error = None
+                                break
+                            except Exception as exc:  # noqa: BLE001
+                                last_chunk_error = exc
+                                # A partial chunk must not poison the offset;
+                                # restart this ranged chunk from scratch.
+                                if ranged:
+                                    handle.seek(0, os.SEEK_END)
+                                    truncate_at = received
+                                    handle.flush()
+                                    handle.truncate(truncate_at)
+                                if attempt < 3:
+                                    time.sleep(1.0)
+                        if last_chunk_error is not None:
+                            raise last_chunk_error
+                        if not ranged:
+                            break
+                        chunk_received = 0
+                        if ranged:
+                            chunk_received = min(
+                                chunk_size, total_size - offset
+                            )
+                        offset += chunk_received
+                        if offset >= total_size:
+                            break
+                got = digest.hexdigest().lower()
+                if total_size and received != total_size:
+                    raise RuntimeError(
+                        f"大小不匹配（{received} != {total_size}）"
+                    )
+                if expected and got != expected:
+                    raise RuntimeError(
+                        f"SHA-256 不匹配（{got[:12]} != {expected[:12]}）"
+                    )
+                temp.replace(dest)
+                return (
+                    f"{target_url} via {label} ({received} bytes, "
+                    f"{time.monotonic() - started:.1f}s)"
+                )
+            except Exception as exc:  # noqa: BLE001
+                errors.append(
+                    f"{target_url} via {label}: "
+                    f"{type(exc).__name__}: {str(exc)[:120]}"
+                )
+                try:
+                    if temp.exists():
+                        temp.unlink()
+                except OSError:
+                    pass
+    raise RuntimeError("; ".join(errors[-4:]) or "下载失败")
+
+
+def fetch_release_index(
+    route: NetworkRoute | None = None,
+    *,
+    timeout: float = 8.0,
+) -> tuple[str | None, str]:
+    """Fetch the tiny official release index from the mirror CDN.
+
+    Tries the selected route first, then the other route if it fails, so
+    users with or without a proxy can still detect updates without touching
+    GitHub.  Returns ``(text, detail)``; ``text`` is ``None`` on failure.
+    """
+    try:
+        import requests
+    except Exception as exc:  # pragma: no cover
+        return None, f"requests 不可用：{exc}"
+    route = route or choose_network_route()
+    candidates: list[tuple[str, str | None]] = []
+    if route.ok and route.route == "proxy" and route.proxy:
+        candidates.append(("proxy", route.proxy))
+    candidates.append(("direct", None))
+    if route.ok and route.route == "proxy" and route.proxy:
+        pass
+    elif route.proxy:
+        candidates.append(("proxy", route.proxy))
+    seen = set()
+    last_error = ""
+    for label, proxy_url in candidates:
+        key = (label, proxy_url)
+        if key in seen:
+            continue
+        seen.add(key)
+        session = requests.Session()
+        session.trust_env = False
+        session.proxies = (
+            {"http": proxy_url, "https": proxy_url} if proxy_url else {}
+        )
+        started = time.monotonic()
+        try:
+            response = session.get(
+                MIRROR_INDEX_URL,
+                timeout=(3.0, max(2.0, float(timeout))),
+                headers={"User-Agent": "WuWaLauncher/update-index"},
+            )
+            if response.status_code == 200 and response.content:
+                detail = (
+                    f"{label} HTTP 200 ({len(response.content)} bytes, "
+                    f"{time.monotonic() - started:.1f}s)"
+                )
+                return response.text, detail
+            last_error = f"{label}: HTTP {response.status_code}"
+        except Exception as exc:  # noqa: BLE001
+            last_error = f"{label}: {type(exc).__name__}: {str(exc)[:120]}"
+    return None, last_error or "unreachable"
