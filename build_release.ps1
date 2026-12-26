@@ -5,6 +5,7 @@
     # 否则会覆盖已经发出去的那个 zip。
     [string]$Stamp = "",
     [string]$OvertonePayload = "",
+    [string]$TimbreDir = "",
     [switch]$SkipAdminBuild,
     [switch]$SkipStandardBuild,
     [switch]$SkipZip
@@ -34,7 +35,7 @@ Write-Host "==> Release v$Version ($Stamp)" -ForegroundColor Cyan
 if (-not $SkipAdminBuild) {
     Write-Host "==> Building admin WuWaLauncher.exe + payload" -ForegroundColor Cyan
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Root "build_portable.ps1") `
-        -XxmiRoot $XxmiRoot -Win64 $Win64 -OvertonePayload $OvertonePayload
+        -XxmiRoot $XxmiRoot -Win64 $Win64 -OvertonePayload $OvertonePayload -TimbreDir $TimbreDir
     if ($LASTEXITCODE -ne 0) { throw "admin portable build failed" }
 }
 

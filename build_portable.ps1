@@ -3,6 +3,7 @@
     [string]$Win64 = "F:\Wuthering Waves\Wuthering Waves Game\Client\Binaries\Win64",
     [string]$Output = "dist\WuWaLauncher",
     [string]$OvertonePayload = "",
+    [string]$TimbreDir = "",
     [switch]$PayloadOnly,
     [switch]$WithShaders
 )
@@ -35,6 +36,9 @@ if ($WithShaders) {
 }
 if ($OvertonePayload) {
     $payloadArgs += @("--overtone-payload", $OvertonePayload)
+}
+if ($TimbreDir) {
+    $payloadArgs += @("--timbre-dir", $TimbreDir)
 }
 & $Python @payloadArgs
 if ($LASTEXITCODE -ne 0) { throw "payload build failed" }
