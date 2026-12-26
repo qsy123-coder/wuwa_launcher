@@ -107,9 +107,11 @@ Python 复刻 Timbre 的部署、启动、档位、Mod 导入/开关/库管理�
 
 - Mod 管理缩略图：新增 `core/mod_thumbs.py` 与 `FlatThumbnail` 单 Canvas 控件；优先显示 Timbre `mod_index.cover`（`.timbre/cover.jpg`、`.JASM_Cover.*`、`preview.*` 等），无 cover 字段时按 JASM 优先级（`.jasm_cover` > `preview` > `cover`，根目录及一层子目录）自动查找；Pillow 后台解码并居中裁剪为 96×60，`ImageTk.PhotoImage` 在主线程创建并缓存，刷新和搜索复用缓存；无图或解码失败显示黑底 ✦ 占位。真实启动器 Mod 管理页实测 13 个 Mod 中 11 个显示真实缩略图、2 个无图占位，搜索过滤与缓存复用正常；新增 `tests/test_mod_thumbs.py`（测试数 486）。
 
+- Mod 管理「添加模组」按钮：页头右上角新增主按钮 `添加模组`，点击弹出窗口内选择卡（`AppWindow.choose_add_source()`），可选「选择压缩包 / exe」（Windows 原生多选文件框，筛选 `*.zip *.rar *.7z *.exe`）或「选择文件夹」（目录选择框）；选中后走与拖入完全相同的安全解压 / 固定内置密码 / 文件夹安装、原生 `rescan → describe_library → rescan` 与 Overtone 热同步链路，任务期间禁用按钮。隔离环境真实 GUI 验收（鼠标点击按钮与选择卡、原生文件框标题「选择 Mod 压缩包或 exe」、文件夹安装 `AddFolderProbe` 与 zip 安装 `AddZipProbe` 均成功，原生热同步写入 profile，真实 Mod 库未改动）；新增 `tests/test_mods_add_button.py`（测试数 493）。
+
 ## 五、验证
 
-- 486 个单元测试通过（`py -3.12 run_tests.py`）。
+- 493 个单元测试通过（`py -3.12 run_tests.py`）。
 - 隔离环境实测（假游戏目录、临时 APPDATA）：隐藏 Timbre 启动 → `runtime_standing`
   → `deploy_runtime`（五件套）→ `set_tier` → `remove_runtime` → `check_updates`
   → `rescan` / `describe_library` / `set_mod_states` 全链路通过。

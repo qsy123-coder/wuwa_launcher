@@ -102,6 +102,7 @@
    - `FlatScrollFrame` 使用单 Canvas + 自绘 `FlatScrollbar` 细滚动条（覆盖在右侧 12px 预留槽，内容放不下时才显示，可用滚轮/拖动）；内容宽度始终减去 12px 槽宽，绝不能让滚动条显示/隐藏改变内容宽度（会引起布局振荡）。
    - 热路径统一使用 `widgets.py` 的轻量自绘控件：`FlatLabel`（单 Canvas 文本，按 bbox 自适应/固定像素尺寸）、`FlatFrame`、`FlatButton`（单 Canvas 按钮，`_canvas` 指向自身）、`FlatEntry`、`FlatCheckBox`、`FlatOptionMenu`、`FlatThumbnail`（单 Canvas 96×60 缩略图/占位）、`FlatScrollFrame`（单 Canvas + 经典 Scrollbar）；不要在这些页面重新引入 CTk 的 Label/Frame/Button/Entry/CheckBox/OptionMenu/ScrollableFrame（每个 CTk 控件内部多层子窗口，曾导致 300+ 节点和 100–250ms 切换耗时）。`widgets.py` 中修补了 CTkScrollbar `_draw` 递归 `update_idletasks` 和线程安全 `make_threadsafe_post`。
    - Mod 管理缩略图：`core/mod_thumbs.py` 优先使用 Timbre `mod_index.cover`（相对 Mod 目录，拒绝越界路径），缺失时按 JASM 规则在根目录与一层子目录找 `.jasm_cover`（含 `.JASM_Cover.*`）> `preview*` > `cover*` 图片；Pillow 后台线程解码并按 UniformToFill 裁剪到 96×60，主线程生成 `ImageTk.PhotoImage` 并缓存到 `_photo_cache`，刷新/搜索复用缓存；解码失败或无图显示黑底 ✦ 占位；禁止在后台线程调用 Tk/PhotoImage。
+   - Mod 管理「添加模组」：页头右上角主按钮 `add_button` 调用 `AppWindow.choose_add_source()`（窗口内黑色遮罩选择卡：选择压缩包 / exe 或选择文件夹，不额外常驻顶层窗口），再调用 `filedialog.askopenfilenames`（`*.zip *.rar *.7z *.exe`）或 `filedialog.askdirectory`，选中后走与拖入完全相同的 `install_dropped_mods` / Timbre 导入 / 热同步链路；`_set_busy` 同时禁用按钮；文件选择框筛选与安装均复用现有安全解压与固定密码逻辑，不弹密码框。
    - 后台线程不直接操作 Tk 控件，**也不要从后台线程调用 `after()` / `winfo_exists()` 等任何 Tk API**（会静默丢失回调、卡死准备流程）；页面统一用 `widgets.make_threadsafe_post(widget)` 返回的投递函数把回调放进队列，由主线程定时 drain，窗口销毁后 drain 自动退出。窗口销毁后回调必须通过 `winfo_exists()` 守卫跳过控件更新。
    - **禁止在 ctypes 窗口过程（`drop_target.py` 的 `WM_DROPFILES`）里调用 `widget.after` 或任何
      Tk/Tcl API**：Tk mainloop 的 C 事件循环可能已释放 GIL，重入会触发
@@ -160,7 +161,7 @@ wuwa_launcher/
 │   │   ├── mods_window.py    # Mod 管理页（原生命令驱动；兼容别名 ModsWindow）
 │   │   ├── settings_page.py / backup_page.py / key_menu.py / widgets.py
 │   │   ├── simple_window.py / main_window.py  # 旧入口兼容别名
-├── tests/                    # 单元测试（当前 486 个，py -3.12 run_tests.py）
+├── tests/                    # 单元测试（当前 493 个，py -3.12 run_tests.py）
 ├── tools/                    # build_payload.py、timbre_probe.py、e2e_dual_mode.py 等
 ├── docs/                     # 计划/PRD/契约/发布说明
 ├── assets/                   # DLSS5 运行时等大文件（部分被 .gitignore 排除）
@@ -182,7 +183,7 @@ py -3.12 run.py --status
 py -3.12 run.py --switch overtone --no-launch
 py -3.12 run.py --diagnose
 
-# 单元测试（当前 486 个）
+# 单元测试（当前 493 个）
 py -3.12 run_tests.py
 
 # 发布打包（同一天重打包用 -Stamp 区分，别覆盖已发出的 zip）

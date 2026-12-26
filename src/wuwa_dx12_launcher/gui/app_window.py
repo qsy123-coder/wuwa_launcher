@@ -879,6 +879,87 @@ class AppWindow(ctk.CTk):
             except Exception:
                 pass
 
+    def choose_add_source(self) -> str | None:
+        """In-window chooser for Mod intake: files (+archives/exe) or folder."""
+        overlay = FlatFrame(self, fg_color=T.BLACK, corner_radius=0)
+        overlay.place(relx=0, rely=0, relwidth=1, relheight=1)
+        overlay.lift()
+        overlay.bind("<Button-1>", lambda _e: None)
+
+        card = FlatFrame(
+            overlay,
+            width=560,
+            fg_color=T.WHITE,
+            border_width=T.BORDER_W,
+            border_color=T.WHITE,
+            corner_radius=0,
+        )
+        card.place(relx=0.5, rely=0.5, anchor="center")
+        card.grid_columnconfigure(0, weight=1)
+
+        FlatLabel(
+            card,
+            text="添加模组",
+            anchor="w",
+            font=T.Fonts.section,
+            text_color=T.BLACK,
+        ).grid(row=0, column=0, padx=24, pady=(22, 8), sticky="ew")
+        FlatLabel(
+            card,
+            text=(
+                "选择 Mod 压缩包 / 自解压 exe（zip、rar、7z、exe），"
+                "或者选择 Mod 文件夹。安装流程与拖入窗口相同。"
+            ),
+            anchor="w",
+            justify="left",
+            wraplength=500,
+            font=T.Fonts.body,
+            text_color=T.BLACK,
+        ).grid(row=1, column=0, padx=24, pady=(0, 20), sticky="ew")
+
+        buttons = FlatFrame(card, fg_color="transparent")
+        buttons.grid(row=2, column=0, padx=24, pady=(0, 22), sticky="e")
+        result = tk.StringVar(master=self, value="")
+        decided = tk.IntVar(master=self, value=0)
+
+        def finish(choice: str) -> None:
+            result.set(choice)
+            decided.set(1)
+
+        FlatButton(
+            buttons,
+            text="选择压缩包 / exe",
+            width=172,
+            height=40,
+            variant="primary",
+            command=lambda: finish("files"),
+        ).grid(row=0, column=0, padx=(0, 8))
+        FlatButton(
+            buttons,
+            text="选择文件夹",
+            width=120,
+            height=40,
+            variant="secondary",
+            command=lambda: finish("folder"),
+        ).grid(row=0, column=1, padx=(0, 8))
+        FlatButton(
+            buttons,
+            text="取消",
+            width=84,
+            height=40,
+            variant="secondary",
+            command=lambda: finish(""),
+        ).grid(row=0, column=2)
+
+        try:
+            self.wait_variable(decided)
+            return str(result.get()) or None
+        finally:
+            try:
+                overlay.destroy()
+            except Exception:
+                pass
+
     # ------------------------------------------------------------------ drop
     def _setup_drop(self) -> None:
         try:

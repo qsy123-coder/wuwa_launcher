@@ -122,6 +122,17 @@ class ModsPage(ctk.CTkFrame):
             font=T.Fonts.body,
             text_color=T.BLACK,
         ).grid(row=1, column=0, sticky="w", pady=(6, 0))
+        self.add_button = FlatButton(
+            head,
+            text="添加模组",
+            width=132,
+            height=42,
+            variant="primary",
+            command=self.on_add_mods,
+        )
+        self.add_button.grid(
+            row=0, column=1, rowspan=2, padx=(16, 0), sticky="e"
+        )
 
         info = FlatFrame(
             self,
@@ -247,9 +258,9 @@ class ModsPage(ctk.CTkFrame):
         self.help_label = FlatLabel(
             self,
             text=(
-                "可把 zip / exe / 文件夹拖进窗口直接安装 Mod；启用、停用与热更新走 Timbre 原生后端。"
+                "点「添加模组」选择文件夹 / zip / rar / 7z / exe，或直接拖进窗口安装；启用、停用与热更新走 Timbre 原生后端。"
                 if self._native_mode
-                else "可把 zip / exe / 文件夹拖进窗口直接安装 Mod；文件夹前缀是唯一状态，必要时点“文件夹同步”。"
+                else "点「添加模组」选择文件夹 / zip / rar / 7z / exe，或直接拖进窗口安装；文件夹前缀是唯一状态，必要时点“文件夹同步”。"
             ),
             anchor="w",
             justify="left",
@@ -270,16 +281,18 @@ class ModsPage(ctk.CTkFrame):
             self.search_var.set(self._search_hint)
 
     # ------------------------------------------------------------------ drop
-    def on_drop_paths(self, paths: list[str]) -> None:
+    def _install_paths(
+        self, paths: list[str], *, label: str, busy_text: str
+    ) -> None:
         if not paths:
             return
         if self._busy:
-            self.banner.configure(text="当前有任务进行中，稍后再拖入 Mod。")
+            self.banner.configure(text=busy_text)
             return
         names = "、".join(Path(item).name for item in paths[:3])
         if len(paths) > 3:
             names += " …"
-        self._set_busy(True, f"正在安装拖入的 Mod：{names}")
+        self._set_busy(True, f"正在安装{label}的 Mod：{names}")
         self._thread(
             lambda: self.app.install_dropped_mods(
                 paths, on_status=self._post_banner
@@ -288,7 +301,57 @@ class ModsPage(ctk.CTkFrame):
             self._action_failed,
         )
 
+    def on_drop_paths(self, paths: list[str]) -> None:
+        self._install_paths(
+            list(paths or []),
+            label="拖入",
+            busy_text="当前有任务进行中，稍后再拖入 Mod。",
+        )
+
     _on_drop_paths = on_drop_paths
+
+    def on_add_mods(self) -> None:
+        if self._busy:
+            self.banner.configure(text="当前有任务进行中，稍后再添加 Mod。")
+            return
+        chooser = getattr(self.window, "choose_add_source", None)
+        choice = None
+        if callable(chooser):
+            try:
+                choice = chooser()
+            except Exception as exc:
+                self._log.warning("打开添加模组选择框失败: %s", exc)
+                return
+        if choice not in ("files", "folder"):
+            return
+        from tkinter import filedialog
+
+        try:
+            if choice == "files":
+                picked = filedialog.askopenfilenames(
+                    parent=self.window,
+                    title="选择 Mod 压缩包或 exe",
+                    filetypes=[
+                        ("Mod 压缩包 / 自解压 exe", "*.zip *.rar *.7z *.exe"),
+                        ("所有文件", "*.*"),
+                    ],
+                )
+                paths = [str(item) for item in (picked or ()) if str(item)]
+            else:
+                picked = filedialog.askdirectory(
+                    parent=self.window,
+                    title="选择 Mod 文件夹",
+                    mustexist=True,
+                )
+                paths = [str(picked)] if picked else []
+        except Exception as exc:
+            self._log.warning("选择 Mod 路径失败: %s", exc)
+            return
+        self._install_paths(
+            paths,
+            label="所选",
+            busy_text="当前有任务进行中，稍后再添加 Mod。",
+        )
 
     def _post_banner(self, text: str) -> None:
         if not self._alive():
@@ -348,7 +411,11 @@ class ModsPage(ctk.CTkFrame):
             return
         self._busy = busy
         state = "disabled" if busy else "normal"
-        for button in self.buttons:
+        controls = list(self.buttons)
+        add_button = getattr(self, "add_button", None)
+        if add_button is not None:
+            controls.append(add_button)
+        for button in controls:
             try:
                 button.configure(state=state)
             except Exception:
