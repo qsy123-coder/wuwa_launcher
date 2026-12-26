@@ -39,6 +39,25 @@ class _FakeButton:
         return self.dot
 
 
+class _FakeVar:
+    def __init__(self, value: str = "dx11") -> None:
+        self.value = value
+
+    def get(self) -> str:
+        return self.value
+
+    def set(self, value: str) -> None:
+        self.value = str(value)
+
+
+class _FakeStack:
+    def __init__(self, mods_page) -> None:
+        self._mods_page = mods_page
+
+    def get(self, key: str):
+        return self._mods_page if key == "mods" else None
+
+
 class _FakeWindow:
     _revealed = True
 
@@ -46,6 +65,8 @@ class _FakeWindow:
         self.update_button = _FakeButton()
         self.button_shown = False
         self.show_calls: list[tuple[str, object]] = []
+        self.mods_busy = False
+        self.stack = _FakeStack(SimpleNamespace(_busy=False))
 
     def show_update_button(self, label: str, command) -> None:
         self.update_button.configure(text=label, command=command, state="normal")
@@ -103,14 +124,18 @@ class _FakePage:
     _update_done = LaunchPage._update_done
     _update_failed = LaunchPage._update_failed
     _set_version_chip = LaunchPage._set_version_chip
+    _refresh_version_chip = LaunchPage._refresh_version_chip
     _current_status_text = LaunchPage._current_status_text
-    _schedule_update_retry = LaunchPage._schedule_update_retry
-    _retry_auto_update_check = LaunchPage._retry_auto_update_check
     _update_activity_text = LaunchPage._update_activity_text
     _show_update_activity = LaunchPage._show_update_activity
     _hide_update_activity = LaunchPage._hide_update_activity
-    _remember_update_status = LaunchPage._remember_update_status
-    _flush_pending_update_status = LaunchPage._flush_pending_update_status
+    _mods_page_busy = LaunchPage._mods_page_busy
+    _deferred_auto_update_check = LaunchPage._deferred_auto_update_check
+    _update_retry_available = LaunchPage._update_retry_available
+    _announce_update_retry = LaunchPage._announce_update_retry
+    _update_retry_status_for_mode = LaunchPage._update_retry_status_for_mode
+    _retry_update_check = LaunchPage._retry_update_check
+    _handle_update_failure = LaunchPage._handle_update_failure
     _animate_progress = LaunchPage._animate_progress
 
     def __init__(self, check_result=None, check_error=None) -> None:
@@ -122,10 +147,14 @@ class _FakePage:
         self._update_info = None
         self._updating = False
         self._pending_update = False
-        self._pending_update_status = ""
+        self._update_check_failed = False
+        self._update_failure_reason = ""
+        self._update_defer_job = None
         self._busy = False
         self.status_text = ""
         self.progress = _FakeProgress()
+        self.mode_var = _FakeVar("dx11")
+        self.redraws = 0
         self.run_after = True
         self.scheduled_after: list[tuple[int, object]] = []
         self.window = _FakeWindow()
@@ -157,6 +186,9 @@ class _FakePage:
     def _set_status(self, text: str) -> None:
         self.status_text = text
 
+    def _request_redraw(self) -> None:
+        self.redraws += 1
+
     def refresh_values(self) -> None:
         pass
 
@@ -185,6 +217,9 @@ class UpdateNotifyTests(unittest.TestCase):
         page = _FakePage(check_result=result)
         page._check_updates_async()
         self.assertTrue(page._update_checking)
+        # Update detection is silent: no status text and no progress bar.
+        self.assertEqual(page.status_text, "")
+        self.assertFalse(page.progress.visible)
         self.assertEqual(len(page.thread_calls), 1)
         fn, done, _error = page.thread_calls[0]
         updated = fn()
@@ -277,24 +312,100 @@ class UpdateNotifyTests(unittest.TestCase):
         error(RuntimeError("network down"))
         self.assertFalse(error_page._update_checking)
         self.assertFalse(error_page.window.button_shown)
-        # Automatic failures schedule a retry with backoff.
-        self.assertEqual(error_page._update_retries, 1)
-        self.assertEqual(len(error_page.scheduled_after), 1)
-        self.assertGreaterEqual(error_page.scheduled_after[0][0], 3000)
+        # Automatic failure is silent and does not schedule automatic retries.
+        self.assertTrue(error_page._update_check_failed)
+        self.assertEqual(error_page.status_text, "")
+        self.assertEqual(error_page.scheduled_after, [])
+        self.assertFalse(error_page._update_retry_available())
 
         manual_page = _FakePage(check_result={"error": "offline"})
         manual_page._check_updates_async(force=True, manual=True)
         manual_page._updates_checked({"error": "offline"})
-        self.assertEqual(manual_page._update_retries, 0)
         self.assertIn("更新失败", manual_page.status_text)
         self.assertIn("offline", manual_page.status_text)
+        self.assertTrue(manual_page._update_check_failed)
 
         empty_page = _FakePage(check_result={"update": None})
         with mock.patch.object(launch_page, "ask_confirm") as ask:
             empty_page._updates_checked({"update": None})
+            self.assertEqual(empty_page.status_text, "")
             empty_page._updates_checked({"error": "offline"})
         ask.assert_not_called()
         self.assertFalse(empty_page.window.button_shown)
+        self.assertEqual(empty_page.status_text, "")
+
+    def test_auto_failure_shows_retry_only_when_overtone_mode_selected(self) -> None:
+        page = _FakePage(check_error=RuntimeError("network down"))
+        page.run_after = False
+        page._check_updates_async()
+        _fn, _done, error = page.thread_calls[0]
+        error(RuntimeError("network down"))
+        self.assertTrue(page._update_check_failed)
+        self.assertEqual(page.status_text, "")
+        self.assertFalse(page._update_retry_available())
+
+        # Selecting the second launch mode (DX12 Overtone) surfaces retry.
+        page.mode_var.set("overtone")
+        self.assertTrue(page._update_retry_available())
+        page._update_retry_status_for_mode("overtone")
+        self.assertIn("重试检查更新", page.status_text)
+
+        # Clicking retry runs a manual check with no progress overlay.
+        before = len(page.thread_calls)
+        page._retry_update_check()
+        self.assertTrue(page._update_checking)
+        self.assertTrue(page._update_check_manual)
+        self.assertFalse(page.progress.visible)
+        self.assertEqual(len(page.thread_calls), before + 1)
+        _fn, done, _err = page.thread_calls[-1]
+        done({"timbre": "26.1224.0", "update": None})
+        self.assertFalse(page._update_check_failed)
+        self.assertIn("已是最新版本 26.1224.0", page.status_text)
+        self.assertFalse(page._update_retry_available())
+
+    def test_auto_failure_while_overtone_mode_selected_announces_retry(self) -> None:
+        page = _FakePage(check_result={"error": "offline"})
+        page.mode_var.set("overtone")
+        page._updates_checked({"error": "offline"})
+        self.assertTrue(page._update_check_failed)
+        self.assertTrue(page._update_retry_available())
+        self.assertIn("重试检查更新", page.status_text)
+
+    def test_auto_check_defers_while_mods_page_is_busy(self) -> None:
+        page = _FakePage(check_result={"timbre": "26.1224.0", "update": None})
+        page.run_after = False
+        page.window.stack._mods_page._busy = True
+        page._check_updates_async()
+        self.assertFalse(page._update_checking)
+        self.assertEqual(page.thread_calls, [])
+        self.assertEqual(len(page.scheduled_after), 1)
+        delay, callback = page.scheduled_after[0]
+        self.assertGreaterEqual(delay, 500)
+        page.window.stack._mods_page._busy = False
+        callback()
+        self.assertTrue(page._update_checking)
+        self.assertEqual(page.status_text, "")
+        self.assertFalse(page.progress.visible)
+
+    def test_manual_check_is_silent_until_failure_result(self) -> None:
+        page = _FakePage()
+        page._check_updates_async(force=True, manual=True)
+        self.assertEqual(page.status_text, "")
+        self.assertFalse(page.progress.visible)
+        page._updates_check_failed(RuntimeError("network down"))
+        self.assertFalse(page._update_checking)
+        self.assertFalse(page.progress.visible)
+        self.assertIn("检查 Overtone / Timbre 更新失败", page.status_text)
+        self.assertIn("network down", page.status_text)
+
+    def test_retry_still_failing_keeps_retry_button_available(self) -> None:
+        page = _FakePage(check_result={"error": "offline"})
+        page.mode_var.set("overtone")
+        page._check_updates_async(force=True, manual=True)
+        page._updates_checked({"error": "offline"})
+        self.assertTrue(page._update_check_failed)
+        self.assertTrue(page._update_retry_available())
+        self.assertIn("更新失败", page.status_text)
 
     def test_confirm_while_busy_defers_until_busy_clears(self) -> None:
         page = _FakePage()
@@ -325,63 +436,6 @@ class UpdateNotifyTests(unittest.TestCase):
         self.assertEqual(page.window.update_button.text, "重试更新")
         self.assertTrue(page.window.update_button.has_dot)
         self.assertIn("更新失败", page.status_text)
-
-    def test_auto_check_shows_progress_and_latest_status(self) -> None:
-        page = _FakePage(check_result={"timbre": "26.1224.0", "update": None})
-        page._check_updates_async()
-        self.assertTrue(page._update_checking)
-        self.assertIn("正在自动检查 Overtone / Timbre 更新", page.status_text)
-        self.assertTrue(page.progress.visible)
-        self.assertEqual(page.progress.mode, "indeterminate")
-
-        fn, done, _error = page.thread_calls[0]
-        done(fn())
-        self.assertFalse(page._update_checking)
-        self.assertFalse(page.progress.visible)
-        self.assertIn("Overtone / Timbre 已是最新版本 26.1224.0", page.status_text)
-
-    def test_manual_check_progress_and_failure_hides_bar(self) -> None:
-        page = _FakePage()
-        page._check_updates_async(force=True, manual=True)
-        self.assertIn("正在检查 Overtone / Timbre 更新", page.status_text)
-        self.assertTrue(page.progress.visible)
-
-        page._updates_check_failed(RuntimeError("network down"))
-        self.assertFalse(page._update_checking)
-        self.assertFalse(page.progress.visible)
-        self.assertIn("检查 Overtone / Timbre 更新失败", page.status_text)
-        self.assertIn("network down", page.status_text)
-
-    def test_check_result_while_busy_is_shown_after_busy_clears(self) -> None:
-        page = _FakePage(check_result={"timbre": "26.1224.0", "update": None})
-        page._busy = True
-        page._check_updates_async()
-        # Busy jobs own the progress bar/status while they run.
-        self.assertEqual(page.status_text, "")
-        self.assertFalse(page.progress.visible)
-
-        page._updates_checked({"timbre": "26.1224.0", "update": None})
-        self.assertEqual(page.status_text, "")
-        self.assertEqual(
-            page._pending_update_status,
-            "Overtone / Timbre 已是最新版本 26.1224.0",
-        )
-
-        page._busy = False
-        page._flush_pending_update_status()
-        self.assertIn("Overtone / Timbre 已是最新版本 26.1224.0", page.status_text)
-        self.assertEqual(page._pending_update_status, "")
-
-    def test_check_started_while_busy_reveals_progress_when_busy_ends(self) -> None:
-        page = _FakePage()
-        page._busy = True
-        page._check_updates_async()
-        self.assertFalse(page.progress.visible)
-        page._busy = False
-        page._show_update_activity()
-        self.assertTrue(page.progress.visible)
-        self.assertEqual(page.progress.mode, "indeterminate")
-        self.assertIn("正在自动检查 Overtone / Timbre 更新", page.status_text)
 
     def test_indeterminate_progress_animation_advances_and_stops(self) -> None:
         page = object.__new__(_FakePage)

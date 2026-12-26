@@ -341,20 +341,58 @@ class SilentInstallUpdateTests(unittest.TestCase):
 
 class NativeUpdateCheckTests(unittest.TestCase):
     def test_native_check_asks_timbre_for_a_fresh_release_check(self) -> None:
+        from wuwa_dx12_launcher.core import overtone_mode
+
         launcher = object.__new__(OvertoneLauncher)
         launcher.config = type(
             "Config", (), {"overtone_native_backend": True}
         )()
         service = mock.Mock()
+        service.client = None
         service.check_updates.return_value = {
             "timbre": "26.1223.0",
             "update": "26.1224.0",
         }
         launcher.native_service = lambda: service
-        result = launcher.native_check_updates()
+        route = overtone_mode.update_network.NetworkRoute(
+            route="direct", ok=True, direct_ok=True
+        )
+        with mock.patch.object(
+            overtone_mode.update_network,
+            "choose_network_route",
+            return_value=route,
+        ), mock.patch.object(
+            overtone_mode.update_network,
+            "timbre_network_env",
+            return_value={"NO_PROXY": "*"},
+        ):
+            result = launcher.native_check_updates()
         service.provision.assert_called_once()
         service.check_updates.assert_called_once_with(asked=True)
         self.assertEqual(result["update"], "26.1224.0")
+
+    def test_offline_route_skips_look_at_releases(self) -> None:
+        from wuwa_dx12_launcher.core import overtone_mode
+
+        launcher = object.__new__(OvertoneLauncher)
+        launcher.config = type(
+            "Config", (), {"overtone_native_backend": True}
+        )()
+        service = mock.Mock()
+        launcher.native_service = lambda: service
+        route = overtone_mode.update_network.NetworkRoute(
+            route="offline", ok=False, direct_detail="timeout"
+        )
+        with mock.patch.object(
+            overtone_mode.update_network,
+            "choose_network_route",
+            return_value=route,
+        ):
+            result = launcher.native_check_updates()
+        service.check_updates.assert_not_called()
+        service.provision.assert_not_called()
+        self.assertTrue(result.get("offline"))
+        self.assertIn("网络不可用", str(result.get("error")))
 
 
 class GlobalWindowGuardTests(unittest.TestCase):

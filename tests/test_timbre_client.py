@@ -337,7 +337,7 @@ class ServiceTests(unittest.TestCase):
         self.client.invoke.return_value = {"update": {"version": "26.1224.0"}}
         check = self.service.check_updates()
         self.client.invoke.assert_called_with(
-            "look_at_releases", {"asked": False}, timeout=90.0
+            "look_at_releases", {"asked": False}, timeout=25.0
         )
         self.assertEqual(
             TimbreService.available_update(check), {"version": "26.1224.0"}

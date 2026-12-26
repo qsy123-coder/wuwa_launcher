@@ -415,7 +415,9 @@ class LaunchPage(tk.Canvas):
         self._update_info: object | None = None
         self._updating = False
         self._pending_update = False
-        self._pending_update_status = ""
+        self._update_check_failed = False
+        self._update_failure_reason = ""
+        self._update_defer_job = None
         self._timbre_version_hint = ""
         self._progress_phase = 0.0
         self._progress_anim_job = None
@@ -962,6 +964,27 @@ class LaunchPage(tk.Canvas):
                     seg_x, y, seg_x + seg_w, y + bar_h, fill=T.BLACK, outline=T.BLACK
                 )
             y += bar_h
+        if self._update_retry_available():
+            y += 10
+            checking = bool(getattr(self, "_update_checking", False))
+            bw = 156
+            bh = 38
+            hovered = hover == "update_retry" and not checking
+            bg = T.BLACK if hovered else T.WHITE
+            fg = T.WHITE if hovered else T.BLACK
+            self.create_rectangle(
+                0, y, bw, y + bh, fill=bg, outline=T.BLACK, width=T.BORDER_W
+            )
+            label = "正在检查更新 ..." if checking else "重试检查更新"
+            self.create_text(
+                bw / 2.0, y + bh / 2.0, text=label,
+                font=self._font_str(T.Fonts.button), fill=fg, anchor="center",
+            )
+            self._add_region(
+                0, y, bw, y + bh, "update_retry",
+                self._retry_update_check, not checking,
+            )
+            y += bh
         if self.download.visible:
             y += 10
             dh = 46
@@ -1272,6 +1295,7 @@ class LaunchPage(tk.Canvas):
         self._highlight_mode(key)
         self._update_mode_specific()
         self._refresh_version_chip()
+        self._update_retry_status_for_mode(key)
         if self._start_ready and not self._busy:
             self.primary.configure(
                 text=self._start_text(key), state="normal", command=self._on_start
@@ -1527,14 +1551,10 @@ class LaunchPage(tk.Canvas):
     def _update_activity_text(self) -> str:
         if self._updating:
             return "正在通过 Timbre 更新包更新（可能需要几十秒）..."
-        if self._update_checking:
-            if self._update_check_manual:
-                return "正在检查 Overtone / Timbre 更新 ..."
-            return "正在自动检查 Overtone / Timbre 更新 ..."
         return ""
 
     def _show_update_activity(self) -> None:
-        """Show the indeterminate progress bar for update check/install."""
+        """Show the indeterminate progress bar for an explicit update install."""
         text = self._update_activity_text()
         if not text or getattr(self, "_busy", False):
             return
@@ -1568,54 +1588,84 @@ class LaunchPage(tk.Canvas):
         except Exception:
             pass
 
-    def _remember_update_status(self, text: str) -> None:
-        text = str(text or "")
-        if not text:
-            return
-        if getattr(self, "_busy", False):
-            self._pending_update_status = text
-            return
-        self._set_status(text)
-
-    def _flush_pending_update_status(self) -> None:
-        text = str(getattr(self, "_pending_update_status", "") or "")
-        if not text:
-            return
-        if getattr(self, "_busy", False):
-            return
-        if getattr(self, "_update_checking", False):
-            return
-        if getattr(self, "_updating", False):
-            return
-        self._pending_update_status = ""
-        self._set_status(text)
-
-    def _schedule_update_retry(self) -> None:
-        if getattr(self, "_update_check_manual", False):
-            return
-        retries = int(getattr(self, "_update_retries", 0))
-        if retries >= 3:
-            return
-        self._update_retries = retries + 1
-        delay_ms = 3000 * self._update_retries
+    def _mods_page_busy(self) -> bool:
         try:
-            previous = getattr(self, "_update_retry_job", None)
-            if previous:
-                try:
-                    self.after_cancel(previous)
-                except Exception:
-                    pass
-            self._update_retry_job = self.after(
-                delay_ms, self._retry_auto_update_check
+            stack = getattr(self.window, "stack", None)
+            page = (
+                stack.get("mods")
+                if stack is not None and hasattr(stack, "get")
+                else None
             )
+            return bool(getattr(page, "_busy", False))
         except Exception:
-            pass
+            return False
 
-    def _retry_auto_update_check(self) -> None:
-        self._update_retry_job = None
+    def _deferred_auto_update_check(self) -> None:
+        self._update_defer_job = None
         if not self._alive() or self._updating:
             return
-        self._check_updates_async(force=True, manual=False)
+        self._check_updates_async(manual=False)
+
+    def _update_retry_available(self) -> bool:
+        if not getattr(self, "_update_check_failed", False):
+            return False
+        if getattr(self, "_update_info", None) is not None:
+            return False
+        if getattr(self, "_updating", False):
+            return False
+        try:
+            mode = str(self.mode_var.get() or "")
+        except Exception:
+            mode = ""
+        return mode == "overtone"
+
+    def _announce_update_retry(self) -> None:
+        if self._busy or self._update_checking or self._updating:
+            return
+        for attr in ("_request_redraw",):
+            fn = getattr(self, attr, None)
+            if callable(fn):
+                fn()
+        try:
+            mode = str(self.mode_var.get() or "")
+        except Exception:
+            mode = ""
+        if mode == "overtone":
+            self._set_status(
+                "Overtone 更新检查失败（网络不可用），可点击「重试检查更新」。"
+            )
+
+    def _update_retry_status_for_mode(self, key: str) -> None:
+        if key != "overtone" or not getattr(self, "_update_check_failed", False):
+            return
+        if self._busy or self._update_checking or self._updating:
+            return
+        if getattr(self, "_update_info", None) is not None:
+            return
+        self._set_status(
+            "Overtone 更新检查失败（网络不可用），可点击「重试检查更新」。"
+        )
+        fn = getattr(self, "_request_redraw", None)
+        if callable(fn):
+            fn()
+
+    def _retry_update_check(self) -> None:
+        if self._busy or self._update_checking or self._updating:
+            return
+        self._check_updates_async(force=True, manual=True)
+
+    def _handle_update_failure(self, error_text: str) -> None:
+        self._update_check_failed = True
+        self._update_failure_reason = str(error_text or "")
+        if self._update_check_manual:
+            self._set_status(
+                f"检查 Overtone / Timbre 更新失败：{error_text}"
+            )
+        else:
+            self._announce_update_retry()
+        fn = getattr(self, "_request_redraw", None)
+        if callable(fn):
+            fn()
 
     def _check_updates_async(
         self, force: bool = False, *, manual: bool | None = None
@@ -1640,11 +1690,22 @@ class LaunchPage(tk.Canvas):
         if checker is None:
             self._update_checked = True
             return
+        manual_effective = bool(force if manual is None else manual)
+        if not manual_effective and not force and self._mods_page_busy():
+            if getattr(self, "_update_defer_job", None) is None:
+                try:
+                    self._update_defer_job = self.after(
+                        900, self._deferred_auto_update_check
+                    )
+                except Exception:
+                    self._update_defer_job = None
+            return
         self._update_checked = True
         self._update_checking = True
-        self._update_check_manual = bool(force if manual is None else manual)
-        self._pending_update_status = ""
-        self._show_update_activity()
+        self._update_check_manual = manual_effective
+        fn = getattr(self, "_request_redraw", None)
+        if callable(fn):
+            fn()
         try:
             from ..core import startup_log
 
@@ -1671,13 +1732,7 @@ class LaunchPage(tk.Canvas):
             )
         except Exception:
             pass
-        if not self._update_check_manual:
-            self._schedule_update_retry()
-            self._remember_update_status("自动检查更新失败，稍后自动重试 ...")
-        else:
-            self._remember_update_status(
-                f"检查 Overtone / Timbre 更新失败：{exc}"
-            )
+        self._handle_update_failure(str(exc))
 
     def _updates_checked(self, result) -> None:
         self._update_checking = False
@@ -1701,15 +1756,10 @@ class LaunchPage(tk.Canvas):
                 )
             except Exception:
                 pass
-            if not self._update_check_manual:
-                self._schedule_update_retry()
-                self._remember_update_status("自动检查更新失败，稍后自动重试 ...")
-            else:
-                self._remember_update_status(
-                    f"检查 Overtone / Timbre 更新失败：{error_text}"
-                )
+            self._handle_update_failure(error_text)
             return
-        self._update_retries = 0
+        self._update_check_failed = False
+        self._update_failure_reason = ""
         current = _version_text(result.get("timbre") or result.get("runtime"))
         if current:
             self._timbre_version_hint = current
@@ -1729,10 +1779,14 @@ class LaunchPage(tk.Canvas):
                 )
             except Exception:
                 pass
-            suffix = f" {current}" if current else ""
-            self._remember_update_status(
-                f"Overtone / Timbre 已是最新版本{suffix}"
-            )
+            if self._update_check_manual:
+                suffix = f" {current}" if current else ""
+                self._set_status(
+                    f"Overtone / Timbre 已是最新版本{suffix}"
+                )
+            fn = getattr(self, "_request_redraw", None)
+            if callable(fn):
+                fn()
             return
         self._update_info = update
         version = _update_version_text(update)
@@ -1748,6 +1802,9 @@ class LaunchPage(tk.Canvas):
             pass
         self.window.show_update_button(label[:18], self._on_update_click)
         self._prompt_update_available(result, version, label)
+        fn = getattr(self, "_request_redraw", None)
+        if callable(fn):
+            fn()
 
     def _update_prompt(self, result, version: str, label: str) -> str:
         current = _version_text(result.get("timbre") if isinstance(result, dict) else "")
@@ -1882,7 +1939,7 @@ class LaunchPage(tk.Canvas):
             self.progress.grid()
             self.progress.configure(mode="indeterminate")
             self.progress.start()
-        elif self._update_checking or self._updating:
+        elif self._updating:
             self.progress.grid()
             self.progress.configure(mode="indeterminate")
             self.progress.start()
@@ -1896,7 +1953,7 @@ class LaunchPage(tk.Canvas):
             self.status.configure(text=text)
         if not busy:
             self._resume_pending_update()
-            if self._update_checking or self._updating:
+            if self._updating:
                 self._show_update_activity()
 
     # ------------------------------------------------------------------ prepare
@@ -1994,8 +2051,6 @@ class LaunchPage(tk.Canvas):
             )
             self._set_status("未检测到 WWMI 目录，请在设置里选择。")
         self.after(400, self._check_updates_async)
-        self._show_update_activity()
-        self._flush_pending_update_status()
         try:
             self.window.reveal()
         except Exception:

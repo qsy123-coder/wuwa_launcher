@@ -189,10 +189,14 @@ class TimbreService:
 
     # ---------------------------------------------------------------- updates
     def check_updates(self, *, asked: bool = False) -> dict[str, Any]:
-        """Ask Timbre to compare itself and the runtime with upstream releases."""
+        """Ask Timbre to compare itself and the runtime with upstream releases.
+
+        The launcher preflights connectivity before calling this, so the IPC
+        deadline is kept short to avoid holding Timbre's IPC lock for minutes.
+        """
         return (
             self.client.invoke(
-                "look_at_releases", {"asked": bool(asked)}, timeout=90.0
+                "look_at_releases", {"asked": bool(asked)}, timeout=25.0
             )
             or {}
         )

@@ -72,7 +72,7 @@ from typing import Callable
 
 import psutil
 
-from . import startup_log
+from . import startup_log, update_network
 from .errors import AppError, ErrorCode
 from .game_log import client_log_path, detect_tier_asset_crash, read_kuro_log
 from .timbre_client import (
@@ -974,6 +974,16 @@ class OvertoneLauncher:
             appdata.lower(),
             localappdata.lower(),
         )
+        env_extra: dict[str, str] = {}
+        if bool(getattr(self.config, "overtone_update_check", True)):
+            try:
+                route = update_network.choose_network_route()
+                startup_log.log(f"update-net: 启动前网络预检 {route.describe()}")
+                env_extra = update_network.timbre_network_env(route)
+            except Exception as exc:  # noqa: BLE001
+                startup_log.log(
+                    f"update-net: 网络预检异常: {exc}", "WARNING"
+                )
         with _NATIVE_CLIENTS_LOCK:
             client = _NATIVE_CLIENTS.get(key)
             if client is None or client._closed:
@@ -982,6 +992,7 @@ class OvertoneLauncher:
                     payload_dir=payload_dir,
                     payload_ini=payload_ini,
                     kept_toml=kept_toml,
+                    env_extra=env_extra,
                 )
                 _NATIVE_CLIENTS[key] = client
         self._native_service = TimbreService(client)
@@ -1049,7 +1060,35 @@ class OvertoneLauncher:
         if not self.native_enabled():
             return {"error": "native backend disabled"}
         try:
+            route = update_network.choose_network_route(force=True)
+            startup_log.log(f"update-net: 检查网络预检 {route.describe()}")
+            if not route.ok:
+                startup_log.log(
+                    "update-net: 网络不可用，跳过 look_at_releases",
+                    "WARNING",
+                )
+                return {
+                    "error": "网络不可用，无法连接更新服务器",
+                    "offline": True,
+                }
             service = self.native_service()
+            client = getattr(service, "client", None)
+            env_extra = update_network.timbre_network_env(route)
+            if (
+                client is not None
+                and isinstance(getattr(client, "env_extra", None), dict)
+                and client.env_extra != env_extra
+            ):
+                client.env_extra = dict(env_extra)
+                try:
+                    client.stand_down()
+                    startup_log.log(
+                        "update-net: 网络路由变化，已重启隐藏后端"
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    startup_log.log(
+                        f"update-net: 重启隐藏后端失败: {exc}", "WARNING"
+                    )
             service.provision()
             # ``asked=True`` performs a fresh release check and returns the
             # update descriptor; ``asked=False`` on a fresh process can
