@@ -551,14 +551,15 @@ def download_file(
     size: int = 0,
     route: NetworkRoute | None = None,
     timeout: float = 900.0,
-    chunk_size: int = 2 * 1024 * 1024,
+    chunk_size: int = 1024 * 1024,
     progress: Callable[[int, int], None] | None = None,
 ) -> str:
     """Download *url* to *destination*, preferring the official mirror.
 
     Large files are fetched in ranged chunks so a stalled connection does not
-    discard the whole download.  Verifies SHA-256 when provided.  Returns a
-    description of the URL/route that succeeded.
+    discard the whole download; progress is reported while bytes stream in
+    (throttled), not just after a whole chunk has finished.  Verifies SHA-256
+    when provided.  Returns a description of the URL/route that succeeded.
     """
     import hashlib
 
@@ -587,6 +588,7 @@ def download_file(
     routes.append(("direct", None))
     if route.proxy and all(proxy != route.proxy for _label, proxy in routes):
         routes.append(("proxy", route.proxy))
+
     def _report(done: int, total: int) -> None:
         if progress is None:
             return
@@ -597,7 +599,12 @@ def download_file(
 
     errors: list[str] = []
     for target_url in urls:
-        for label, proxy_url in routes:
+        # The official CDN is normally reachable directly even in China;
+        # try direct before a possibly slow/stalling proxy for mirror URLs.
+        target_routes = list(routes)
+        if "dl.tonewright.dev" in target_url:
+            target_routes.sort(key=lambda item: 0 if item[0] == "direct" else 1)
+        for label, proxy_url in target_routes:
             session = requests.Session()
             session.trust_env = False
             session.proxies = (
@@ -608,6 +615,15 @@ def download_file(
             temp = dest.with_name(dest.name + ".part")
             try:
                 started = time.monotonic()
+                last_report = 0.0
+
+                def report_throttled(done: int) -> None:
+                    nonlocal last_report
+                    now = time.monotonic()
+                    if done >= total_size > 0 or now - last_report >= 0.12:
+                        last_report = now
+                        _report(done, total_size)
+
                 with open(temp, "wb") as handle:
                     offset = 0
                     ranged = bool(total_size > 0)
@@ -621,11 +637,11 @@ def download_file(
                             end = min(total_size - 1, offset + chunk_size - 1)
                             headers["Range"] = f"bytes={offset}-{end}"
                         last_chunk_error: Exception | None = None
-                        for attempt in range(6):
+                        for attempt in range(4):
                             try:
                                 with session.get(
                                     target_url,
-                                    timeout=(8.0, 12.0),
+                                    timeout=(5.0, 12.0),
                                     stream=True,
                                     headers=headers,
                                 ) as response:
@@ -635,53 +651,62 @@ def download_file(
                                     elif code not in (200, 206):
                                         raise RuntimeError(f"HTTP {code}")
                                     if ranged:
-                                        data = response.content
-                                        if not data:
-                                            raise RuntimeError("服务器返回空区间")
-                                        handle.write(data)
-                                        digest.update(data)
-                                        received += len(data)
-                                        _report(received, total_size)
                                         expected_len = min(
                                             chunk_size, total_size - offset
                                         )
+                                        buffer = bytearray()
+                                        for piece in response.iter_content(
+                                            64 * 1024
+                                        ):
+                                            if not piece:
+                                                continue
+                                            buffer.extend(piece)
+                                            report_throttled(
+                                                min(
+                                                    received + len(buffer),
+                                                    total_size,
+                                                )
+                                            )
+                                            if len(buffer) >= expected_len:
+                                                break
+                                        data = bytes(buffer)
                                         if len(data) != expected_len:
                                             raise RuntimeError(
                                                 f"区间大小不匹配 {len(data)} != {expected_len}"
                                             )
+                                        handle.write(data)
+                                        digest.update(data)
+                                        received += len(data)
+                                        offset += len(data)
+                                        report_throttled(received)
+                                        if offset >= total_size:
+                                            break
                                     else:
                                         for piece in response.iter_content(
-                                            256 * 1024
+                                            64 * 1024
                                         ):
                                             if not piece:
                                                 continue
                                             handle.write(piece)
                                             digest.update(piece)
                                             received += len(piece)
-                                            _report(received, total_size)
+                                            report_throttled(received)
                                 last_chunk_error = None
                                 break
                             except Exception as exc:  # noqa: BLE001
                                 last_chunk_error = exc
-                                # A partial chunk must not poison the offset;
-                                # restart this ranged chunk from scratch.
-                                if ranged:
-                                    handle.seek(0, os.SEEK_END)
-                                    truncate_at = received
-                                    handle.flush()
-                                    handle.truncate(truncate_at)
-                                if attempt < 5:
-                                    time.sleep(0.8)
+                                if not ranged:
+                                    # Streamed without ranges: partial bytes
+                                    # cannot be rolled back safely.
+                                    raise
+                                # No partial bytes were committed for this
+                                # ranged chunk; retry the same offset.
+                                if attempt < 3:
+                                    time.sleep(0.5)
                         if last_chunk_error is not None:
                             raise last_chunk_error
                         if not ranged:
                             break
-                        chunk_received = 0
-                        if ranged:
-                            chunk_received = min(
-                                chunk_size, total_size - offset
-                            )
-                        offset += chunk_received
                         if offset >= total_size:
                             break
                 got = digest.hexdigest().lower()
@@ -694,6 +719,7 @@ def download_file(
                         f"SHA-256 不匹配（{got[:12]} != {expected[:12]}）"
                     )
                 temp.replace(dest)
+                _report(total_size or received, total_size or received)
                 return (
                     f"{target_url} via {label} ({received} bytes, "
                     f"{time.monotonic() - started:.1f}s)"
