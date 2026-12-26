@@ -58,6 +58,39 @@ class _FakeWindow:
         self.button_shown = False
 
 
+class _FakeProgress:
+    def __init__(self) -> None:
+        self.visible = False
+        self.mode = "indeterminate"
+        self.value = 0.0
+        self.started = 0
+        self.stopped = 0
+
+    def configure(self, cnf=None, **kwargs) -> None:
+        if cnf:
+            kwargs.update(cnf)
+        if "mode" in kwargs:
+            self.mode = str(kwargs["mode"])
+
+    config = configure
+
+    def set(self, value) -> None:
+        self.value = float(value)
+
+    def start(self) -> None:
+        self.visible = True
+        self.started += 1
+
+    def stop(self) -> None:
+        self.stopped += 1
+
+    def grid(self) -> None:
+        self.visible = True
+
+    def grid_remove(self) -> None:
+        self.visible = False
+
+
 class _FakePage:
     _check_updates_async = LaunchPage._check_updates_async
     _updates_check_failed = LaunchPage._updates_check_failed
@@ -73,6 +106,12 @@ class _FakePage:
     _current_status_text = LaunchPage._current_status_text
     _schedule_update_retry = LaunchPage._schedule_update_retry
     _retry_auto_update_check = LaunchPage._retry_auto_update_check
+    _update_activity_text = LaunchPage._update_activity_text
+    _show_update_activity = LaunchPage._show_update_activity
+    _hide_update_activity = LaunchPage._hide_update_activity
+    _remember_update_status = LaunchPage._remember_update_status
+    _flush_pending_update_status = LaunchPage._flush_pending_update_status
+    _animate_progress = LaunchPage._animate_progress
 
     def __init__(self, check_result=None, check_error=None) -> None:
         self._update_checked = False
@@ -83,8 +122,10 @@ class _FakePage:
         self._update_info = None
         self._updating = False
         self._pending_update = False
+        self._pending_update_status = ""
         self._busy = False
         self.status_text = ""
+        self.progress = _FakeProgress()
         self.run_after = True
         self.scheduled_after: list[tuple[int, object]] = []
         self.window = _FakeWindow()
@@ -170,9 +211,12 @@ class UpdateNotifyTests(unittest.TestCase):
         self.assertEqual(page.installer_calls, 0)  # installer runs via _thread
         self.assertEqual(len(page.thread_calls), 2)
         self.assertIn("正在通过 Timbre 更新包更新", page.status_text)
+        self.assertTrue(page.progress.visible)
+        self.assertEqual(page.progress.mode, "indeterminate")
 
         page._update_done({"ok": True})
         self.assertFalse(page._updating)
+        self.assertFalse(page.progress.visible)
         self.assertFalse(page.window.button_shown)
         self.assertFalse(page.window.update_button.has_dot)
 
@@ -281,6 +325,89 @@ class UpdateNotifyTests(unittest.TestCase):
         self.assertEqual(page.window.update_button.text, "重试更新")
         self.assertTrue(page.window.update_button.has_dot)
         self.assertIn("更新失败", page.status_text)
+
+    def test_auto_check_shows_progress_and_latest_status(self) -> None:
+        page = _FakePage(check_result={"timbre": "26.1224.0", "update": None})
+        page._check_updates_async()
+        self.assertTrue(page._update_checking)
+        self.assertIn("正在自动检查 Overtone / Timbre 更新", page.status_text)
+        self.assertTrue(page.progress.visible)
+        self.assertEqual(page.progress.mode, "indeterminate")
+
+        fn, done, _error = page.thread_calls[0]
+        done(fn())
+        self.assertFalse(page._update_checking)
+        self.assertFalse(page.progress.visible)
+        self.assertIn("Overtone / Timbre 已是最新版本 26.1224.0", page.status_text)
+
+    def test_manual_check_progress_and_failure_hides_bar(self) -> None:
+        page = _FakePage()
+        page._check_updates_async(force=True, manual=True)
+        self.assertIn("正在检查 Overtone / Timbre 更新", page.status_text)
+        self.assertTrue(page.progress.visible)
+
+        page._updates_check_failed(RuntimeError("network down"))
+        self.assertFalse(page._update_checking)
+        self.assertFalse(page.progress.visible)
+        self.assertIn("检查 Overtone / Timbre 更新失败", page.status_text)
+        self.assertIn("network down", page.status_text)
+
+    def test_check_result_while_busy_is_shown_after_busy_clears(self) -> None:
+        page = _FakePage(check_result={"timbre": "26.1224.0", "update": None})
+        page._busy = True
+        page._check_updates_async()
+        # Busy jobs own the progress bar/status while they run.
+        self.assertEqual(page.status_text, "")
+        self.assertFalse(page.progress.visible)
+
+        page._updates_checked({"timbre": "26.1224.0", "update": None})
+        self.assertEqual(page.status_text, "")
+        self.assertEqual(
+            page._pending_update_status,
+            "Overtone / Timbre 已是最新版本 26.1224.0",
+        )
+
+        page._busy = False
+        page._flush_pending_update_status()
+        self.assertIn("Overtone / Timbre 已是最新版本 26.1224.0", page.status_text)
+        self.assertEqual(page._pending_update_status, "")
+
+    def test_check_started_while_busy_reveals_progress_when_busy_ends(self) -> None:
+        page = _FakePage()
+        page._busy = True
+        page._check_updates_async()
+        self.assertFalse(page.progress.visible)
+        page._busy = False
+        page._show_update_activity()
+        self.assertTrue(page.progress.visible)
+        self.assertEqual(page.progress.mode, "indeterminate")
+        self.assertIn("正在自动检查 Overtone / Timbre 更新", page.status_text)
+
+    def test_indeterminate_progress_animation_advances_and_stops(self) -> None:
+        page = object.__new__(_FakePage)
+        page._progress_anim_job = None
+        page._progress_phase = 0.0
+        page._alive = lambda: True
+        page.progress = _FakeProgress()
+        redraws = []
+        page._redraw = lambda: redraws.append(True)
+        scheduled = []
+        page.after = lambda delay, cb: scheduled.append((delay, cb)) or 7
+
+        page.progress.visible = True
+        page.progress.mode = "indeterminate"
+        LaunchPage._schedule_progress_animate(page)
+        self.assertEqual(len(scheduled), 1)
+        self.assertLessEqual(scheduled[0][0], 100)
+
+        LaunchPage._animate_progress(page)
+        self.assertAlmostEqual(page._progress_phase, 0.06)
+        self.assertEqual(redraws, [True])
+
+        page.progress.mode = "determinate"
+        before = page._progress_phase
+        LaunchPage._animate_progress(page)
+        self.assertEqual(page._progress_phase, before)
 
     def test_version_helpers_accept_strings_and_dicts(self) -> None:
         self.assertEqual(_update_version_text({"version": "1.2.3"}), "1.2.3")
