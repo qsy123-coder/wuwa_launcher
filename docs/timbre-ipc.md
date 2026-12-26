@@ -71,8 +71,8 @@ Timbre 是 Tauri 2 应用，后端命令通过 WebView2 页面里的
 | `install_update` | 无 / `{}` | 当前已是最新（26.1223.0）时返回 `NotFound`：`not found: no newer Timbre to install` | 推测会安装 `look_at_releases`/`release_list` 得知的最新 Timbre 更新包；**更新到更新版本时的真实安装行为待补测** |
 | `open_installed` | 无 | `NotFound`：`not found: no other Timbre is installed` | 有独立安装的 Timbre 时行为待测 |
 
-壳子流程：启动后调 `look_at_releases {asked:false}`（或 `release_list {since:[]}`）
-检查；若 `update` 非空/有新版，显示「更新」按钮 → `release_notes {ids:[...]}` 展示
+壳子流程：启动后调 `look_at_releases {asked:true}` 检查（实测新进程首次 `{asked:false}`
+即使存在新版也可能返回 `update:null`，`{asked:true}` 才稳定返回 `update`）；若 `update` 非空/有新版，显示「更新」按钮 → `release_notes {ids:[...]}` 展示
 更新说明 → 用户点击后调用 `install_update`（无参）→ 停掉隐藏 Timbre、重启并重新
 握手。`com.timbre.app/config.json` 保持 `auto_update=false`，确保只检查不自动装。
 

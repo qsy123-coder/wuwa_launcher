@@ -1517,7 +1517,7 @@ class LaunchPage(tk.Canvas):
         self.window.update_button.configure(state="normal", text="已更新")
         self.window.hide_update_button()
         self._update_info = None
-        self._set_status("Timbre 更新完成，后台已重启。如版本仍未变化请重启启动器。")
+        self._set_status("Timbre 更新完成，新版本将在下次使用后台时自动加载。")
 
     def _update_failed(self, exc: Exception) -> None:
         self._updating = False

@@ -884,6 +884,17 @@ class TimbreClient:
             self._cleanup_transport()
             self.ensure()
 
+    def stand_down(self) -> None:
+        """Stop the hidden backend but leave this client ready to start later.
+
+        Used after a self-update so the new executable is unlocked and no new
+        Timbre window is launched during the update; the next IPC call starts
+        the updated hidden backend lazily.
+        """
+        with self._lock:
+            self._closed = False
+            self._cleanup_transport()
+
     # ----------------------------------------------------------------- invoke
     def invoke(
         self,

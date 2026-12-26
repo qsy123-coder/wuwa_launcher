@@ -1041,7 +1041,10 @@ class OvertoneLauncher:
         try:
             service = self.native_service()
             service.provision()
-            return service.check_updates(asked=False)
+            # ``asked=True`` performs a fresh release check and returns the
+            # update descriptor; ``asked=False`` on a fresh process can
+            # return ``update: null`` even when a newer release exists.
+            return service.check_updates(asked=True)
         except (TimbreError, AppError, OSError) as exc:
             startup_log.log(f"overtone-native: 检查更新失败: {exc}", "WARNING")
             return {"error": str(exc)}
@@ -1050,15 +1053,9 @@ class OvertoneLauncher:
         if not self.native_enabled():
             return None
         service = self.native_service()
-        service.provision()
-        result = service.install_update()
-        # A native update can replace timbre.exe; restart the hidden backend
-        # so the next call talks to the new build.
-        try:
-            service.client.restart()
-        except Exception as exc:
-            startup_log.log(f"overtone-native: 更新后重启 Timbre 失败: {exc}", "WARNING")
-        return result
+        from .timbre_update import install_update_silently
+
+        return install_update_silently(service)
 
     def _launch_native(
         self,

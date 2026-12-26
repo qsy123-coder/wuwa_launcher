@@ -1,0 +1,527 @@
+"""Run Timbre's native self-update without showing the Timbre manager.
+
+Timbre's ``install_update`` downloads its NSIS installer, updates the installed
+Timbre copy (``InstallLocation`` in the uninstall registry) and launches that
+copy at the end.  The launcher only uses its bundled hidden Timbre, so the
+visible manager window and the untouched bundled executable both need care:
+
+* a global :class:`TimbreWindowGuard` hides every ``timbre.exe`` window while
+  the installer runs, including the manager it launches;
+* the newly installed executable is copied over the bundled backend (after
+  stopping the updater-launched copy), so the next update check sees the new
+  version instead of prompting forever;
+* the hidden backend is then restarted from the updated bundled executable.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import os
+import shutil
+import threading
+import time
+from ctypes import wintypes
+from pathlib import Path
+
+from . import startup_log
+
+
+class _VS_FIXEDFILEINFO(ctypes.Structure):
+    _fields_ = [
+        ("dwSignature", wintypes.DWORD),
+        ("dwStrucVersion", wintypes.DWORD),
+        ("dwFileVersionMS", wintypes.DWORD),
+        ("dwFileVersionLS", wintypes.DWORD),
+        ("dwProductVersionMS", wintypes.DWORD),
+        ("dwProductVersionLS", wintypes.DWORD),
+        ("dwFileFlagsMask", wintypes.DWORD),
+        ("dwFileFlags", wintypes.DWORD),
+        ("dwFileOS", wintypes.DWORD),
+        ("dwFileType", wintypes.DWORD),
+        ("dwFileSubtype", wintypes.DWORD),
+        ("dwFileDateMS", wintypes.DWORD),
+        ("dwFileDateLS", wintypes.DWORD),
+    ]
+
+
+def read_file_version(path: Path | str) -> str:
+    """Read the Windows PE file version (e.g. ``"26.1224.0.0"``), or ``""``."""
+    target = Path(path)
+    if os.name != "nt" or not target.is_file():
+        return ""
+    try:
+        version = ctypes.WinDLL("version", use_last_error=True)
+        version.GetFileVersionInfoSizeW.restype = wintypes.DWORD
+        version.GetFileVersionInfoSizeW.argtypes = [
+            wintypes.LPCWSTR,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        version.GetFileVersionInfoW.restype = wintypes.BOOL
+        version.GetFileVersionInfoW.argtypes = [
+            wintypes.LPCWSTR,
+            wintypes.DWORD,
+            wintypes.DWORD,
+            ctypes.c_void_p,
+        ]
+        version.VerQueryValueW.restype = wintypes.BOOL
+        version.VerQueryValueW.argtypes = [
+            ctypes.c_void_p,
+            wintypes.LPCWSTR,
+            ctypes.POINTER(ctypes.c_void_p),
+            ctypes.POINTER(wintypes.UINT),
+        ]
+        size = int(version.GetFileVersionInfoSizeW(str(target), None))
+        if size <= 0:
+            return ""
+        buffer = ctypes.create_string_buffer(size)
+        if not version.GetFileVersionInfoW(str(target), 0, size, buffer):
+            return ""
+        pointer = ctypes.c_void_p()
+        length = wintypes.UINT()
+        if not version.VerQueryValueW(
+            buffer, "\\", ctypes.byref(pointer), ctypes.byref(length)
+        ):
+            return ""
+        if length.value < ctypes.sizeof(_VS_FIXEDFILEINFO):
+            return ""
+        info = ctypes.cast(
+            pointer, ctypes.POINTER(_VS_FIXEDFILEINFO)
+        ).contents
+        if int(info.dwSignature) != 0xFEEF04BD:
+            return ""
+        ms = int(info.dwFileVersionMS)
+        ls = int(info.dwFileVersionLS)
+        return f"{ms >> 16}.{ms & 0xFFFF}.{ls >> 16}.{ls & 0xFFFF}"
+    except Exception:
+        return ""
+
+
+def version_tuple(text: str | None) -> tuple[int, ...]:
+    parts: list[int] = []
+    for piece in str(text or "").strip().split("."):
+        try:
+            parts.append(int(piece))
+        except ValueError:
+            break
+    while len(parts) > 1 and parts[-1] == 0:
+        parts.pop()
+    return tuple(parts)
+
+
+def is_newer(candidate: str | None, current: str | None) -> bool:
+    cand = version_tuple(candidate)
+    cur = version_tuple(current)
+    if not cand:
+        return False
+    if not cur:
+        return True
+    width = max(len(cand), len(cur))
+    cand += (0,) * (width - len(cand))
+    cur += (0,) * (width - len(cur))
+    return cand > cur
+
+
+def _norm(path: Path | str) -> str:
+    try:
+        return os.path.normcase(str(Path(path).resolve()))
+    except OSError:
+        return os.path.normcase(str(path))
+
+
+def same_path(left: Path | str, right: Path | str) -> bool:
+    return _norm(left) == _norm(right)
+
+
+def _registry_install_dirs() -> list[Path]:
+    if os.name != "nt":
+        return []
+    try:
+        import winreg
+    except Exception:
+        return []
+    roots = [
+        (winreg.HKEY_CURRENT_USER, winreg.KEY_WOW64_64KEY),
+        (winreg.HKEY_CURRENT_USER, winreg.KEY_WOW64_32KEY),
+        (winreg.HKEY_LOCAL_MACHINE, winreg.KEY_WOW64_64KEY),
+        (winreg.HKEY_LOCAL_MACHINE, winreg.KEY_WOW64_32KEY),
+    ]
+    uninstall = r"Software\Microsoft\Windows\CurrentVersion\Uninstall"
+    found: list[Path] = []
+    seen: set[str] = set()
+    for hive, view in roots:
+        try:
+            root = winreg.OpenKey(hive, uninstall, 0, winreg.KEY_READ | view)
+        except OSError:
+            continue
+        with root:
+            index = 0
+            while True:
+                try:
+                    name = winreg.EnumKey(root, index)
+                    index += 1
+                except OSError:
+                    break
+                try:
+                    with winreg.OpenKey(root, name) as key:
+                        display = _reg_value(key, "DisplayName")
+                        if "timbre" not in display.lower():
+                            continue
+                        location = _reg_value(key, "InstallLocation")
+                        if not location:
+                            uninstaller = _reg_value(key, "UninstallString")
+                            if uninstaller:
+                                location = str(Path(uninstaller.strip('"')).parent)
+                        location = location.strip().strip('"')
+                        if not location:
+                            continue
+                        key_norm = os.path.normcase(location)
+                        if key_norm in seen:
+                            continue
+                        seen.add(key_norm)
+                        found.append(Path(location))
+                except OSError:
+                    continue
+    return found
+
+
+def _reg_value(key, name: str) -> str:
+    import winreg
+
+    try:
+        value, _kind = winreg.QueryValueEx(key, name)
+    except OSError:
+        return ""
+    return str(value or "")
+
+
+def install_dirs_from_registry() -> list[Path]:
+    """Installed Timbre directories recorded by the official installer."""
+    return _registry_install_dirs()
+
+
+def timbre_processes() -> list[tuple[int, str]]:
+    """Running ``timbre.exe`` processes as ``(pid, executable path)``."""
+    result: list[tuple[int, str]] = []
+    try:
+        import psutil
+
+        for proc in psutil.process_iter(["pid", "name", "exe"]):
+            try:
+                if str(proc.info.get("name") or "").lower() != "timbre.exe":
+                    continue
+                result.append(
+                    (
+                        int(proc.info["pid"]),
+                        str(proc.info.get("exe") or ""),
+                    )
+                )
+            except (psutil.Error, OSError):
+                continue
+    except Exception:
+        pass
+    return result
+
+
+def installer_processes() -> list[tuple[int, str]]:
+    """Running Timbre NSIS setup processes (``Timbre_*_setup.exe``)."""
+    result: list[tuple[int, str]] = []
+    try:
+        import psutil
+
+        for proc in psutil.process_iter(["pid", "name", "exe"]):
+            try:
+                name = str(proc.info.get("name") or "").lower()
+                exe = str(proc.info.get("exe") or "")
+                low_exe = exe.lower().replace("/", "\\")
+                if "timbre" in name and "setup" in name:
+                    result.append((int(proc.info["pid"]), exe))
+                elif (
+                    "timbre" in low_exe
+                    and "setup" in low_exe
+                    and low_exe.endswith(".exe")
+                ):
+                    result.append((int(proc.info["pid"]), exe))
+            except (psutil.Error, OSError):
+                continue
+    except Exception:
+        pass
+    return result
+
+
+def wait_for_installer_exit(timeout: float = 30.0) -> bool:
+    """Wait until the updater's setup process has finished."""
+    deadline = time.monotonic() + max(0.5, float(timeout))
+    while time.monotonic() < deadline:
+        if not installer_processes():
+            return True
+        time.sleep(0.2)
+    return False
+
+
+def _installed_candidates() -> list[Path]:
+    candidates: list[Path] = []
+    seen: set[str] = set()
+    for directory in list(install_dirs_from_registry()):
+        exe = Path(directory) / "timbre.exe"
+        key = _norm(exe)
+        if key not in seen:
+            seen.add(key)
+            candidates.append(exe)
+    for _pid, exe in timbre_processes():
+        if not exe:
+            continue
+        path = Path(exe)
+        key = _norm(path)
+        if key not in seen:
+            seen.add(key)
+            candidates.append(path)
+    return candidates
+
+
+def wait_for_installed_timbre(
+    target_exe: Path | str,
+    current_version: str,
+    before_pids: set[int] | None = None,
+    *,
+    timeout: float = 90.0,
+    poll_interval: float = 0.25,
+    observed: list[Path] | None = None,
+) -> Path | None:
+    """Wait for the installer to finish and return the newer executable path.
+
+    The updater's NSIS installer launches the installed copy when it finishes,
+    so a new ``timbre.exe`` process (or a changed version of the target exe)
+    means installation is complete.  A registry-installed executable whose
+    version changed during this update is a slower fallback.  An already newer
+    installed copy that existed *before* the update is ignored as a completion
+    signal (the installer would only be reinstalling the same version).
+    """
+    target = Path(target_exe)
+    before = set(before_pids or set())
+    before_candidates = {
+        _norm(path): read_file_version(path) for path in _installed_candidates()
+    }
+    stable_since: dict[str, float] = {}
+    deadline = time.monotonic() + max(1.0, float(timeout))
+    while time.monotonic() < deadline:
+        for seen in list(observed or []):
+            if is_newer(read_file_version(seen), current_version):
+                return Path(seen)
+        # A new timbre.exe process is the installer finishing and launching
+        # the installed copy.  Its path may equal the target (the launcher's
+        # dev copy and the installed copy can be the same file).
+        for pid, exe in timbre_processes():
+            if pid in before or not exe:
+                continue
+            path = Path(exe)
+            if is_newer(read_file_version(path), current_version):
+                return path
+        installer_running = bool(installer_processes())
+        if not installer_running:
+            if is_newer(read_file_version(target), current_version):
+                return target
+            for path in _installed_candidates():
+                if same_path(path, target):
+                    continue
+                key = _norm(path)
+                version = read_file_version(path)
+                if not is_newer(version, current_version):
+                    stable_since.pop(key, None)
+                    continue
+                # Only a candidate that appeared or changed during this
+                # update is evidence the installer finished; a previously
+                # newer installed copy may already exist before the installer
+                # runs.
+                if key in before_candidates and before_candidates[key] == version:
+                    continue
+                first = stable_since.get(key)
+                now = time.monotonic()
+                if first is None:
+                    stable_since[key] = now
+                elif now - first >= 1.5:
+                    return path
+        else:
+            stable_since.clear()
+        time.sleep(max(0.05, float(poll_interval)))
+    return None
+
+
+def kill_timbre_processes(
+    *, keep_pids: set[int] | None = None, only_path: Path | str | None = None
+) -> int:
+    """Stop running ``timbre.exe`` processes except *keep_pids*."""
+    keep = set(keep_pids or set())
+    only_norm = _norm(only_path) if only_path else ""
+    killed = 0
+    try:
+        import psutil
+    except Exception:
+        return 0
+    targets = []
+    for proc in psutil.process_iter(["pid", "name", "exe"]):
+        try:
+            if str(proc.info.get("name") or "").lower() != "timbre.exe":
+                continue
+            pid = int(proc.info["pid"])
+            if pid in keep or pid == os.getpid():
+                continue
+            exe = str(proc.info.get("exe") or "")
+            if only_norm and (not exe or _norm(exe) != only_norm):
+                continue
+            targets.append(proc)
+        except (psutil.Error, OSError):
+            continue
+    for proc in targets:
+        try:
+            proc.terminate()
+        except Exception:
+            pass
+    try:
+        _gone, alive = psutil.wait_procs(targets, timeout=2.0)
+    except Exception:
+        alive = targets
+    for proc in alive:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+    killed = len(targets)
+    return killed
+
+
+def replace_executable(source: Path | str, target: Path | str) -> None:
+    """Atomically copy *source* over *target*, retrying briefly while unlocked."""
+    src = Path(source)
+    dst = Path(target)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    temp = dst.with_name(f".{dst.name}.{os.getpid()}.new")
+    last_error: Exception | None = None
+    try:
+        shutil.copy2(src, temp)
+        for attempt in range(40):
+            try:
+                os.replace(temp, dst)
+                return
+            except PermissionError as exc:
+                last_error = exc
+                time.sleep(0.25)
+        raise last_error or PermissionError(f"无法替换 {dst}")
+    finally:
+        try:
+            if temp.exists():
+                temp.unlink()
+        except OSError:
+            pass
+
+
+def install_update_silently(service, *, timeout: float = 90.0) -> object:
+    """Call native ``install_update`` without leaving a visible Timbre window.
+
+    Returns the native installer result.  The bundled Timbre executable is
+    replaced with the freshly installed version and the hidden backend is
+    restarted from it before returning.
+    """
+    from .timbre_window import TimbreWindowGuard
+
+    client = service.client
+    target = Path(client.timbre_exe)
+    current_version = read_file_version(target)
+    before_pids = {pid for pid, _exe in timbre_processes()}
+    guard = TimbreWindowGuard.all_timbre(
+        max_seconds=max(180.0, float(timeout) + 90.0)
+    ).start()
+    observed: list[Path] = []
+    observed_lock = threading.Lock()
+    watch_stop = threading.Event()
+
+    def watch_new_timbre() -> None:
+        """Kill the manager the installer launches as soon as it appears."""
+        try:
+            import psutil
+        except Exception:
+            return
+        while not watch_stop.is_set():
+            for pid, exe in timbre_processes():
+                if pid in before_pids or not exe:
+                    continue
+                path = Path(exe)
+                if is_newer(read_file_version(path), current_version):
+                    with observed_lock:
+                        if not any(same_path(path, item) for item in observed):
+                            observed.append(path)
+                try:
+                    psutil.Process(pid).kill()
+                except Exception:
+                    pass
+            watch_stop.wait(0.01)
+
+    watcher = threading.Thread(
+        target=watch_new_timbre, name="timbre-update-watcher", daemon=True
+    )
+    watcher.start()
+    try:
+        service.provision()
+        startup_log.log(
+            f"timbre-update: 开始原生更新 current={current_version or '?'} "
+            f"target={target}"
+        )
+        result = service.install_update()
+        startup_log.log("timbre-update: 原生安装器完成，等待新版 Timbre ...")
+        with observed_lock:
+            seen_now = list(observed)
+        source = wait_for_installed_timbre(
+            target,
+            current_version,
+            before_pids,
+            timeout=timeout,
+            observed=seen_now,
+        )
+        if not wait_for_installer_exit(timeout=30.0):
+            startup_log.log(
+                "timbre-update: 安装器仍在运行，继续隐藏 Timbre 窗口并收尾",
+                "WARNING",
+            )
+    except BaseException:
+        guard.stop()
+        raise
+    finally:
+        watch_stop.set()
+        watcher.join(timeout=1.0)
+    try:
+        try:
+            client.stand_down()
+        except Exception:
+            try:
+                client.close()
+            except Exception:
+                pass
+        kill_timbre_processes()
+        time.sleep(0.25)
+        if source is None:
+            startup_log.log(
+                "timbre-update: 未发现更新后的 Timbre 可执行文件，保留现有后端文件",
+                "WARNING",
+            )
+        else:
+            new_version = read_file_version(source)
+            if not same_path(source, target):
+                replace_executable(source, target)
+                startup_log.log(
+                    f"timbre-update: 已同步新版 Timbre {new_version} "
+                    f"{source} -> {target}"
+                )
+            else:
+                startup_log.log(
+                    f"timbre-update: Timbre 已原地更新到 {new_version}"
+                )
+        kill_timbre_processes()
+        startup_log.log(
+            "timbre-update: 更新完成，隐藏后端将在下次使用时启动 "
+            f"version={read_file_version(target) or '?'}"
+        )
+        # Keep the global guard up briefly in case the installer launches a
+        # late helper window just after its setup process exits.
+        time.sleep(1.0)
+        return result
+    finally:
+        guard.stop()

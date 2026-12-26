@@ -40,7 +40,11 @@ class ReShadePackagingTests(unittest.TestCase):
             build_payload_tool.ROOT = base  # no assets/dlss5-runtimes here
             try:
                 build_payload_tool.build_payload(
-                    xxmi, None, out, with_shaders=False
+                    xxmi,
+                    None,
+                    out,
+                    with_shaders=False,
+                    overtone_payload=base / "missing-overtone",
                 )
             finally:
                 build_payload_tool.ROOT = old_root
@@ -71,7 +75,12 @@ class ReShadePackagingTests(unittest.TestCase):
             build_payload_tool.ROOT = base
             try:
                 build_payload_tool.build_payload(
-                    xxmi, None, out, with_shaders=False, timbre_dir=timbre
+                    xxmi,
+                    None,
+                    out,
+                    with_shaders=False,
+                    overtone_payload=base / "missing-overtone",
+                    timbre_dir=timbre,
                 )
             finally:
                 build_payload_tool.ROOT = old_root

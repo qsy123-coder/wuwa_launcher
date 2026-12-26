@@ -77,11 +77,53 @@ def _same_exe_pids(exe_path: str) -> set[int]:
     return pids
 
 
+def _all_timbre_pids() -> set[int]:
+    """Every process named ``timbre.exe`` (including an installed manager)."""
+    pids: set[int] = set()
+    try:
+        import psutil
+    except Exception:
+        return pids
+    try:
+        for proc in psutil.process_iter(["pid", "name"]):
+            try:
+                name = str(proc.info.get("name") or "").lower()
+            except (psutil.Error, OSError):
+                continue
+            if name == "timbre.exe":
+                pids.add(int(proc.info["pid"]))
+    except (psutil.Error, OSError):
+        pass
+    return pids
+
+
+def process_name(pid: int) -> str | None:
+    """Process image name, or ``None`` while it cannot be queried yet."""
+    try:
+        if int(pid) <= 0:
+            return None
+        import psutil
+
+        return str(psutil.Process(int(pid)).name()).lower()
+    except Exception:
+        return None
+
+
+def pid_is_timbre(pid: int) -> bool:
+    return process_name(pid) == "timbre.exe"
+
+
 def target_pids(
-    root_pid: int, exe_path: str = "", *, include_same_exe: bool = True
+    root_pid: int,
+    exe_path: str = "",
+    *,
+    include_same_exe: bool = True,
+    any_timbre: bool = False,
 ) -> set[int]:
     """The root process, its descendants, and anything running the same exe."""
     pids: set[int] = set()
+    if any_timbre:
+        pids |= _all_timbre_pids()
     if int(root_pid) <= 0:
         # pid 0 is the System Idle Process on Windows; it has no windows and
         # psutil reports every idle thread as a "child".
@@ -145,6 +187,40 @@ class _Hider:
         except Exception:
             pass
 
+    def hide_timbre_windows_fast(self, cache: dict[int, tuple[bool, float]]) -> None:
+        """Hide visible windows of any timbre.exe process (2 ms update sweep)."""
+        user32 = self.user32
+
+        def callback(hwnd, _lparam):
+            try:
+                if not user32.IsWindowVisible(hwnd):
+                    return True
+                pid = wintypes.DWORD()
+                user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+                pid_value = int(pid.value)
+                now = time.monotonic()
+                entry = cache.get(pid_value)
+                if entry is not None and entry[1] > now:
+                    is_timbre = entry[0]
+                else:
+                    name = process_name(pid_value)
+                    if name is None:
+                        return True
+                    is_timbre = name == "timbre.exe"
+                    if len(cache) > 1024:
+                        cache.clear()
+                    cache[pid_value] = (is_timbre, now + 0.5)
+                if is_timbre:
+                    self.hide(hwnd)
+            except Exception:
+                pass
+            return True
+
+        try:
+            user32.EnumWindows(ENUM_PROC(callback), 0)
+        except Exception:
+            pass
+
     def hide_all(self, pids: set[int]) -> None:
         if not pids:
             return
@@ -166,7 +242,7 @@ class _Hider:
 class TimbreWindowGuard:
     """Hide every window Timbre (or a child of it) creates until it exits."""
 
-    _SWEEP_INTERVAL = 0.02
+    _SWEEP_INTERVAL = 0.004
     _PID_REFRESH = 1.0
 
     def __init__(
@@ -175,16 +251,23 @@ class TimbreWindowGuard:
         *,
         max_seconds: float = 900.0,
         include_same_exe: bool = True,
+        any_timbre: bool = False,
     ) -> None:
         self.root_pid = int(root_pid)
         self.max_seconds = max_seconds
         self.include_same_exe = include_same_exe
+        self.any_timbre = bool(any_timbre)
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
+    @classmethod
+    def all_timbre(cls, *, max_seconds: float = 900.0) -> "TimbreWindowGuard":
+        """Hide every window of every timbre.exe, including an updater-launched one."""
+        return cls(0, max_seconds=max_seconds, any_timbre=True)
+
     # ------------------------------------------------------------------ api
     def start(self) -> "TimbreWindowGuard":
-        if self.root_pid <= 0 or self._thread is not None:
+        if (self.root_pid <= 0 and not self.any_timbre) or self._thread is not None:
             return self
         # One synchronous pass before the thread exists so a window that is
         # already up (a fast splash) does not survive the hand-off.
@@ -209,6 +292,7 @@ class TimbreWindowGuard:
         return target_pids(
             self.root_pid,
             include_same_exe=self.include_same_exe,
+            any_timbre=self.any_timbre,
         )
 
     # --------------------------------------------------------------- thread
@@ -224,12 +308,15 @@ class TimbreWindowGuard:
         stop = self._stop
 
         def on_event(_hook, _event, hwnd, _id, _child, _thread, _time):
-            if not hwnd or not pids:
+            if not hwnd:
                 return
             try:
                 pid = wintypes.DWORD()
                 user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-                if pid.value in pids:
+                pid_value = int(pid.value)
+                if pid_value in pids or (
+                    self.any_timbre and pid_is_timbre(pid_value)
+                ):
                     hider.hide(hwnd)
             except Exception:
                 pass
@@ -258,6 +345,7 @@ class TimbreWindowGuard:
                 pass
 
         msg = wintypes.MSG()
+        any_cache: dict[int, tuple[bool, float]] = {}
         try:
             while not stop.is_set() and time.monotonic() < deadline:
                 # Dispatch the WinEvent callbacks queued on this thread.
@@ -266,13 +354,23 @@ class TimbreWindowGuard:
                 ):
                     user32.TranslateMessage(ctypes.byref(msg))
                     user32.DispatchMessageW(ctypes.byref(msg))
+                if self.any_timbre:
+                    hider.hide_timbre_windows_fast(any_cache)
+                    try:
+                        user32.MsgWaitForMultipleObjects(
+                            0, None, False, 1, 0x1FFF
+                        )
+                    except Exception:
+                        stop.wait(0.001)
+                    continue
                 now = time.monotonic()
                 if now - refreshed_at >= self._PID_REFRESH or not pids:
                     refreshed_at = now
                     pids = self._pids()
                     if not pids:
                         break
-                hider.hide_all(pids)
+                if pids:
+                    hider.hide_all(pids)
                 # Sleep until a hook message arrives (a window was created or
                 # shown) or the sweep interval passes, so the event callback
                 # runs within a millisecond instead of after a full sleep.
