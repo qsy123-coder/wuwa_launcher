@@ -291,6 +291,7 @@ powershell -ExecutionPolicy Bypass -File .\build_overtone_only.ps1
 - `docs/overtone-native-shell-plan.md`：Overtone 原生壳子重构计划（Phase 0–5、决策、风险、验收清单）。
 - `docs/timbre-ipc.md` + `tools/timbre_probe.py`：Timbre 26.1223.0 IPC 契约与探测记录。
 - `docs/overtone-strict-hot-reload-prd.md`：Overtone 严格热重载 PRD。
+- `docs/ghosting-performance-plan.md`：Mod 管理/添加模组/任务栏最小化拖影与整体性能优化计划（Phase 1–5）。
 - `docs/release-notes-<版本>.md`：各版本发布说明（当前 0.6.0）。
 - `docs/wuwa-*.md`：双模式/三模式共存/一键便携等历史 PRD。
 - 关键实现入口：
