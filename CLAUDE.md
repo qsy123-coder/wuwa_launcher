@@ -35,7 +35,7 @@
 
 ## 2. 项目概述
 
-- **项目**：鸣潮 DX11 / DX12 三模式启动器（`wuwa-dx12-launcher`，当前版本 **0.6.2**），
+- **项目**：鸣潮 DX11 / DX12 三模式启动器（`wuwa-dx12-launcher`，当前版本 **0.6.3**），
   GPL-3.0-only，Windows 10/11 x64，Python 3.12。
 - **职责**：检测游戏 / XXMI / WWMI / ReShade / add-on，冻结 DX11 基线，准备各模式资产，
   一键结束进程、切换 `Win64` 文件、启动游戏并校验模块/日志；失败自动回滚。
@@ -166,7 +166,7 @@
 wuwa_launcher/
 ├── CLAUDE.md                 # 本文件（长期规则 + 文档索引）
 ├── README.md                 # 用户/开发者说明（功能、CLI、构建、FAQ）
-├── pyproject.toml            # 版本号（当前 0.6.2）、依赖、entry point
+├── pyproject.toml            # 版本号（当前 0.6.3）、依赖、entry point
 ├── run.py / run_tests.py     # 本地入口 / 单元测试入口（py -3.12）
 ├── build_release.ps1         # 发布包：管理员版 + 标准版 + zip + SHA256SUMS
 ├── build_portable.ps1        # 仅构建管理员版 WuWaLauncher.exe + payload
@@ -292,7 +292,7 @@ powershell -ExecutionPolicy Bypass -File .\build_overtone_only.ps1
 - `docs/timbre-ipc.md` + `tools/timbre_probe.py`：Timbre 26.1223.0 IPC 契约与探测记录。
 - `docs/overtone-strict-hot-reload-prd.md`：Overtone 严格热重载 PRD。
 - `docs/ghosting-performance-plan.md`：Mod 管理/添加模组/任务栏最小化拖影与整体性能优化计划（Phase 1–5）。
-- `docs/release-notes-<版本>.md`：各版本发布说明（当前 0.6.2）。
+- `docs/release-notes-<版本>.md`：各版本发布说明（当前 0.6.3）。
 - `docs/wuwa-*.md`：双模式/三模式共存/一键便携等历史 PRD。
 - 关键实现入口：
   - Overtone 壳子：`core/overtone_mode.py` → `core/timbre_service.py` → `core/timbre_client.py`
