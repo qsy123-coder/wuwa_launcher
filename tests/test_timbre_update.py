@@ -347,7 +347,7 @@ class NativeUpdateCheckTests(unittest.TestCase):
         '[[release]]\nproduct = "timbre"\nversion = "26.1223.0"\n'
     )
 
-    def _launcher(self, current: str):
+    def _launcher(self, current: str, runtime: str | None = None):
         from wuwa_dx12_launcher.core import overtone_mode
 
         launcher = object.__new__(OvertoneLauncher)
@@ -355,6 +355,8 @@ class NativeUpdateCheckTests(unittest.TestCase):
             "Config", (), {"overtone_native_backend": True}
         )()
         launcher.timbre_version = lambda: current
+        current_runtime = current if runtime is None else runtime
+        launcher.overtone_runtime_version = lambda _index="": current_runtime
         return launcher, overtone_mode
 
     def test_mirror_index_finds_update_without_timbre_ipc(self) -> None:
@@ -377,7 +379,10 @@ class NativeUpdateCheckTests(unittest.TestCase):
         service.provision.assert_not_called()
         service.check_updates.assert_not_called()
         self.assertEqual(result["update"]["version"], "26.1224.0")
+        self.assertTrue(result["update"]["timbre_newer"])
+        self.assertTrue(result["update"]["runtime_newer"])
         self.assertEqual(result["timbre"], "26.1223.0")
+        self.assertEqual(result["runtime"], "26.1223.0")
 
     def test_mirror_index_latest_returns_no_update(self) -> None:
         launcher, overtone_mode = self._launcher("26.1224.0")
@@ -396,6 +401,48 @@ class NativeUpdateCheckTests(unittest.TestCase):
             result = launcher.native_check_updates()
         self.assertIsNone(result.get("update"))
         self.assertEqual(result["timbre"], "26.1224.0")
+        self.assertEqual(result["runtime"], "26.1224.0")
+
+    def test_only_overtone_runtime_newer_still_reports_update(self) -> None:
+        launcher, overtone_mode = self._launcher("26.1224.0", "26.1223.0")
+        route = overtone_mode.update_network.NetworkRoute(
+            route="direct", ok=True, direct_ok=True
+        )
+        with mock.patch.object(
+            overtone_mode.update_network,
+            "choose_network_route",
+            return_value=route,
+        ), mock.patch.object(
+            overtone_mode.update_network,
+            "fetch_release_index",
+            return_value=(self.INDEX, "direct HTTP 200"),
+        ):
+            result = launcher.native_check_updates()
+        update = result["update"]
+        self.assertEqual(update["version"], "26.1224.0")
+        self.assertFalse(update["timbre_newer"])
+        self.assertTrue(update["runtime_newer"])
+        self.assertEqual(result["runtime"], "26.1223.0")
+
+    def test_only_timbre_newer_still_reports_update(self) -> None:
+        launcher, overtone_mode = self._launcher("26.1223.0", "26.1224.0")
+        route = overtone_mode.update_network.NetworkRoute(
+            route="direct", ok=True, direct_ok=True
+        )
+        with mock.patch.object(
+            overtone_mode.update_network,
+            "choose_network_route",
+            return_value=route,
+        ), mock.patch.object(
+            overtone_mode.update_network,
+            "fetch_release_index",
+            return_value=(self.INDEX, "direct HTTP 200"),
+        ):
+            result = launcher.native_check_updates()
+        update = result["update"]
+        self.assertEqual(update["version"], "26.1224.0")
+        self.assertTrue(update["timbre_newer"])
+        self.assertFalse(update["runtime_newer"])
 
     def test_offline_route_skips_index_fetch(self) -> None:
         launcher, overtone_mode = self._launcher("26.1223.0")

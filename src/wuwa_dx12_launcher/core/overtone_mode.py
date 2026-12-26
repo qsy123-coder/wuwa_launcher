@@ -1016,6 +1016,41 @@ class OvertoneLauncher:
                 detail=str(exc),
             ) from exc
 
+    def _overtone_payload_dir(self) -> Path | None:
+        """The Overtone payload directory Timbre actually deploys from."""
+        appdata = os.environ.get("APPDATA", "")
+        if appdata:
+            candidate = Path(appdata) / "Overtone" / "payload"
+            if candidate.is_dir():
+                return candidate
+        if self.payload_root is not None:
+            candidate = self.payload_root / "overtone"
+            if candidate.is_dir():
+                return candidate
+        configured = str(getattr(self.config, "overtone_payload", "") or "").strip()
+        if configured:
+            candidate = Path(configured)
+            if candidate.is_dir():
+                return candidate
+        return None
+
+    def overtone_runtime_version(self, index_text: str = "") -> str:
+        """Detect the local Overtone runtime version via its dxgi hash."""
+        payload_dir = self._overtone_payload_dir()
+        if payload_dir is not None and index_text:
+            dxgi = payload_dir / "overtone-dxgi.dll"
+            if dxgi.is_file():
+                try:
+                    digest = update_network.sha256_file(dxgi)
+                    detected = update_network.identify_runtime_version(
+                        index_text, digest
+                    )
+                    if detected:
+                        return detected
+                except OSError:
+                    pass
+        return OVERTONE_VERSION
+
     def timbre_version(self) -> str:
         """Display version of the Timbre executable this launcher uses."""
         try:
@@ -1081,27 +1116,47 @@ class OvertoneLauncher:
                     "offline": True,
                 }
             latest_map = update_network.parse_latest_products(index_text)
-            latest = (
-                latest_map.get("timbre")
-                or latest_map.get("runtime")
-                or ""
+            latest_timbre = latest_map.get("timbre") or ""
+            latest_runtime = latest_map.get("runtime") or ""
+            current_timbre = self.timbre_version()
+            current_runtime = self.overtone_runtime_version(index_text)
+            timbre_newer = bool(latest_timbre) and update_network.is_newer_version(
+                latest_timbre, current_timbre
             )
-            current = self.timbre_version()
+            runtime_newer = bool(latest_runtime) and update_network.is_newer_version(
+                latest_runtime, current_runtime
+            )
             startup_log.log(
                 "update-net: 官方索引最新 "
-                f"{latest or '?'}，本地 {current or '?'}（{detail}）"
+                f"Timbre={latest_timbre or '?'} Overtone={latest_runtime or '?'}，"
+                f"本地 Timbre={current_timbre or '?'} "
+                f"Overtone={current_runtime or '?'}"
+                f"（{detail}）"
             )
-            if latest and update_network.is_newer_version(latest, current):
+            if timbre_newer or runtime_newer:
+                version = latest_timbre if timbre_newer else latest_runtime
+                if runtime_newer and update_network.is_newer_version(
+                    latest_runtime, version
+                ):
+                    version = latest_runtime
                 return {
-                    "timbre": current,
-                    "runtime": current,
+                    "timbre": current_timbre,
+                    "runtime": current_runtime,
                     "update": {
-                        "version": latest,
-                        "product": "timbre",
+                        "version": version,
+                        "timbre_latest": latest_timbre,
+                        "runtime_latest": latest_runtime,
+                        "timbre_newer": timbre_newer,
+                        "runtime_newer": runtime_newer,
+                        "product": "timbre" if timbre_newer else "runtime",
                         "source": "mirror-index",
                     },
                 }
-            return {"timbre": current or latest, "update": None}
+            return {
+                "timbre": current_timbre or latest_timbre,
+                "runtime": current_runtime or latest_runtime,
+                "update": None,
+            }
         except Exception as exc:  # noqa: BLE001
             startup_log.log(f"overtone-native: 检查更新失败: {exc}", "WARNING")
             return {"error": str(exc)}

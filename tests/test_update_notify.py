@@ -141,6 +141,8 @@ class _FakePage:
     _schedule_update_spin_animate = LaunchPage._schedule_update_spin_animate
     _animate_update_spin = LaunchPage._animate_update_spin
     _trigger_overtone_update_check = LaunchPage._trigger_overtone_update_check
+    _show_update_latest_note = LaunchPage._show_update_latest_note
+    _clear_update_latest_note = LaunchPage._clear_update_latest_note
 
     def __init__(self, check_result=None, check_error=None) -> None:
         self._update_checked = False
@@ -153,9 +155,12 @@ class _FakePage:
         self._pending_update = False
         self._update_check_failed = False
         self._update_failure_reason = ""
+        self._update_session_latest = False
         self._update_defer_job = None
         self._update_spin_angle = 0
         self._update_spin_job = None
+        self._update_latest_note = ""
+        self._update_note_job = None
         self._busy = False
         self.status_text = ""
         self.progress = _FakeProgress()
@@ -474,11 +479,25 @@ class UpdateNotifyTests(unittest.TestCase):
         self.assertTrue(page._update_spinner_visible())
         self.assertEqual(len(page.thread_calls), 1)
         self.assertEqual(page.status_text, "")
+        page.run_after = False
         fn, done, _err = page.thread_calls[0]
         done(fn())
         self.assertFalse(page._update_checking)
         self.assertFalse(page._update_spinner_visible())
         self.assertIn("Overtone / Timbre 已是最新版本 26.1224.0", page.status_text)
+        self.assertEqual(page._update_latest_note, "已是最新版本")
+        page._clear_update_latest_note()
+        self.assertEqual(page._update_latest_note, "")
+
+        # Already verified latest in this session: selecting Overtone again
+        # shows only the note, no new check/spinner.
+        before = len(page.thread_calls)
+        page.run_after = False
+        page._trigger_overtone_update_check()
+        self.assertEqual(len(page.thread_calls), before)
+        self.assertFalse(page._update_checking)
+        self.assertFalse(page._update_spinner_visible())
+        self.assertEqual(page._update_latest_note, "已是最新版本")
 
     def test_indeterminate_progress_animation_advances_and_stops(self) -> None:
         page = object.__new__(_FakePage)
@@ -505,6 +524,39 @@ class UpdateNotifyTests(unittest.TestCase):
         before = page._progress_phase
         LaunchPage._animate_progress(page)
         self.assertEqual(page._progress_phase, before)
+
+    def test_update_prompt_lists_both_timbre_and_overtone(self) -> None:
+        page = _FakePage()
+        result = {
+            "timbre": "26.1223.0",
+            "runtime": "26.1223.0",
+            "update": {
+                "version": "26.1224.0",
+                "timbre_latest": "26.1224.0",
+                "runtime_latest": "26.1224.0",
+                "timbre_newer": True,
+                "runtime_newer": True,
+            },
+        }
+        prompt = page._update_prompt(result, "26.1224.0", "更新 26.1224.0")
+        self.assertIn("Timbre：26.1223.0 → 26.1224.0", prompt)
+        self.assertIn("Overtone 运行时：26.1223.0 → 26.1224.0", prompt)
+        self.assertIn("同时更新 Timbre 与 Overtone 运行时", prompt)
+
+        runtime_only = {
+            "timbre": "26.1224.0",
+            "runtime": "26.1223.0",
+            "update": {
+                "version": "26.1224.0",
+                "timbre_latest": "26.1224.0",
+                "runtime_latest": "26.1224.0",
+                "timbre_newer": False,
+                "runtime_newer": True,
+            },
+        }
+        prompt2 = page._update_prompt(runtime_only, "26.1224.0", "更新 26.1224.0")
+        self.assertIn("Timbre：26.1224.0（已是最新）", prompt2)
+        self.assertIn("将更新 Overtone 运行时", prompt2)
 
     def test_version_helpers_accept_strings_and_dicts(self) -> None:
         self.assertEqual(_update_version_text({"version": "1.2.3"}), "1.2.3")

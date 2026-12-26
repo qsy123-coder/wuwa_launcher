@@ -62,6 +62,52 @@ class IndexParsingTests(unittest.TestCase):
         self.assertTrue(update_network.is_newer_version("26.1224.0", ""))
 
 
+class RuntimeIndexTests(unittest.TestCase):
+    INDEX = """[[release]]
+product = "runtime"
+version = "26.1223.0"
+[[release.file]]
+name = "overtone-dxgi.dll"
+url = "https://example/old.dll"
+size = 10
+sha256 = "oldhash"
+[[release]]
+product = "runtime"
+version = "26.1224.0"
+[[release.file]]
+name = "overtone-dxgi.dll"
+url = "https://example/new.dll"
+size = 20
+sha256 = "newhash"
+[[release.file]]
+name = "overtone-start.dll"
+url = "https://example/start.dll"
+size = 5
+sha256 = "starthash"
+"""
+
+    def test_find_runtime_release_and_files(self) -> None:
+        rel = update_network.find_runtime_release(self.INDEX)
+        self.assertEqual(rel["version"], "26.1224.0")
+        names = [f["name"] for f in rel["files"]]
+        self.assertEqual(names, ["overtone-dxgi.dll", "overtone-start.dll"])
+        old = update_network.find_runtime_release(self.INDEX, "26.1223.0")
+        self.assertEqual(old["files"][0]["sha256"], "oldhash")
+
+    def test_identify_runtime_version_by_dxgi_hash(self) -> None:
+        self.assertEqual(
+            update_network.identify_runtime_version(self.INDEX, "NEWHASH"),
+            "26.1224.0",
+        )
+        self.assertEqual(
+            update_network.identify_runtime_version(self.INDEX, "oldhash"),
+            "26.1223.0",
+        )
+        self.assertEqual(
+            update_network.identify_runtime_version(self.INDEX, "unknown"), ""
+        )
+
+
 class InstallerEntryTests(unittest.TestCase):
     INDEX = """[[release]]
 product = "timbre"

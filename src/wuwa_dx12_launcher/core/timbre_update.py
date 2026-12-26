@@ -567,60 +567,148 @@ def install_update_from_index(
     index_text: str,
     *,
     route=None,
-    timeout: float = 300.0,
+    timeout: float = 900.0,
 ) -> dict[str, object]:
-    """Update Timbre from the official mirror CDN without GitHub/NSIS.
+    """Update Timbre and the Overtone runtime from the official mirror CDN.
 
-    Downloads the signed release index's Windows setup from ``dl.tonewright.dev``,
-    verifies its SHA-256, unpacks ``timbre.exe`` with the bundled 7-Zip, replaces
-    the launcher's Timbre executable and restarts the hidden backend.
+    * Timbre: downloads the x64 setup from ``dl.tonewright.dev``, verifies its
+      SHA-256, unpacks ``timbre.exe`` with the bundled 7-Zip and atomically
+      replaces the launcher's Timbre executable.
+    * Overtone: downloads every runtime file whose local SHA-256 differs from
+      the official index (dxgi/d3d12/start/settings/etc.), verifies SHA-256
+      and writes it into ``%APPDATA%/Overtone/payload`` (old files backed up).
+    * Updates the local release index (kept.toml) and restarts the hidden
+      backend.
     """
     from . import archive_extract, update_network
 
+    latest_map = update_network.parse_latest_products(index_text)
+    latest_timbre = latest_map.get("timbre") or ""
+    latest_runtime = latest_map.get("runtime") or ""
     installer = update_network.find_timbre_installer(index_text)
-    if installer is None:
-        raise RuntimeError("官方索引中没有可用的 Timbre 安装包")
+    runtime_release = update_network.find_runtime_release(index_text)
     seven = archive_extract.find_7z()
-    if seven is None:
-        raise RuntimeError("找不到内置 7-Zip，无法解包更新")
+
     client = service.client
     target = Path(client.timbre_exe)
-    current = read_file_version(target)
+    current_timbre = read_file_version(target)
+    appdata = os.environ.get("APPDATA") or str(
+        Path.home() / "AppData" / "Roaming"
+    )
+    runtime_dir = Path(appdata) / "Overtone" / "payload"
+    current_runtime = ""
+    if (runtime_dir / "overtone-dxgi.dll").is_file():
+        try:
+            current_runtime = update_network.identify_runtime_version(
+                index_text,
+                update_network.sha256_file(runtime_dir / "overtone-dxgi.dll"),
+            )
+        except OSError:
+            current_runtime = ""
+
+    timbre_needs = bool(
+        installer
+        and is_newer(str(installer.get("version") or latest_timbre), current_timbre)
+    )
+    if timbre_needs and seven is None:
+        raise RuntimeError("找不到内置 7-Zip，无法解包更新")
+
     work = Path(tempfile.mkdtemp(prefix="wuwa-timbre-update-"))
     try:
-        setup = work / str(installer["name"])
-        startup_log.log(
-            f"timbre-update: 从官方镜像下载 {installer['name']} "
-            f"({installer.get('size') or 0} bytes)"
-        )
-        via = update_network.download_file(
-            str(installer["url"]),
-            setup,
-            sha256=str(installer.get("sha256") or ""),
-            size=int(installer.get("size") or 0),
-            route=route,
-            timeout=timeout,
-        )
-        startup_log.log(f"timbre-update: 下载完成 {via}")
-        extract_dir = work / "extract"
-        extract_dir.mkdir(parents=True, exist_ok=True)
-        proc = subprocess.run(
-            [str(seven), "x", "-y", f"-o{extract_dir}", str(setup)],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            timeout=120,
-        )
-        if proc.returncode != 0:
-            raise RuntimeError(f"7-Zip 解包失败 rc={proc.returncode}")
-        source = extract_dir / "timbre.exe"
-        new_version = read_file_version(source)
-        if not source.is_file() or not new_version:
-            raise RuntimeError("安装包中没有有效的 timbre.exe")
-        if not is_newer(new_version, current):
-            raise RuntimeError(
-                f"安装包版本 {new_version} 不比当前 {current or '?'} 新"
+        source: Path | None = None
+        if timbre_needs and installer is not None:
+            setup = work / str(installer["name"])
+            startup_log.log(
+                f"timbre-update: 从官方镜像下载 {installer['name']} "
+                f"({installer.get('size') or 0} bytes)"
             )
+            via = update_network.download_file(
+                str(installer["url"]),
+                setup,
+                sha256=str(installer.get("sha256") or ""),
+                size=int(installer.get("size") or 0),
+                route=route,
+                timeout=timeout,
+            )
+            startup_log.log(f"timbre-update: 下载完成 {via}")
+            extract_dir = work / "extract"
+            extract_dir.mkdir(parents=True, exist_ok=True)
+            proc = subprocess.run(
+                [str(seven), "x", "-y", f"-o{extract_dir}", str(setup)],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                timeout=120,
+            )
+            if proc.returncode != 0:
+                raise RuntimeError(f"7-Zip 解包失败 rc={proc.returncode}")
+            source = extract_dir / "timbre.exe"
+            new_version = read_file_version(source)
+            if not source.is_file() or not new_version:
+                raise RuntimeError("安装包中没有有效的 timbre.exe")
+            if not is_newer(new_version, current_timbre):
+                raise RuntimeError(
+                    f"安装包版本 {new_version} 不比当前 {current_timbre or '?'} 新"
+                )
+        else:
+            startup_log.log(
+                f"timbre-update: Timbre 已是官方最新 {current_timbre or '?'}，跳过下载"
+            )
+
+        runtime_updates: list[tuple[dict, Path]] = []
+        if runtime_release and runtime_release.get("files"):
+            runtime_stage = work / "runtime"
+            runtime_stage.mkdir(parents=True, exist_ok=True)
+            for entry in runtime_release["files"]:
+                name = str(entry.get("name") or "")
+                if not name:
+                    continue
+                dest = runtime_dir / name
+                expected = str(entry.get("sha256") or "").lower()
+                if dest.is_file() and expected:
+                    try:
+                        if update_network.sha256_file(dest) == expected:
+                            continue
+                    except OSError:
+                        pass
+                staged = runtime_stage / name
+                startup_log.log(
+                    f"timbre-update: 下载 Overtone 运行时 {name} "
+                    f"({entry.get('size') or 0} bytes)"
+                )
+                via = update_network.download_file(
+                    str(entry["url"]),
+                    staged,
+                    sha256=expected,
+                    size=int(entry.get("size") or 0),
+                    route=route,
+                    timeout=timeout,
+                )
+                startup_log.log(f"timbre-update: {name} 下载完成 {via}")
+                runtime_updates.append((entry, staged))
+            startup_log.log(
+                f"timbre-update: Overtone 运行时待更新 {len(runtime_updates)} 个文件"
+            )
+        else:
+            startup_log.log(
+                "timbre-update: 官方索引缺少 runtime 文件清单，跳过 Overtone 运行时",
+                "WARNING",
+            )
+
+        if source is None and not runtime_updates:
+            startup_log.log(
+                f"timbre-update: Timbre {current_timbre or '?'} / "
+                f"Overtone {current_runtime or '?'} 均已是官方最新"
+            )
+            return {
+                "ok": True,
+                "up_to_date": True,
+                "version": latest_timbre or current_timbre,
+                "timbre_version": current_timbre,
+                "runtime_version": current_runtime,
+                "source": "mirror",
+            }
+
         try:
             client.stand_down()
         except Exception:
@@ -630,11 +718,74 @@ def install_update_from_index(
                 pass
         kill_timbre_processes()
         time.sleep(0.25)
-        replace_executable(source, target)
-        startup_log.log(
-            f"timbre-update: 已通过官方镜像更新 Timbre "
-            f"{current or '?'} -> {new_version}"
+
+        if source is not None:
+            replace_executable(source, target)
+            startup_log.log(
+                f"timbre-update: 已通过官方镜像更新 Timbre "
+                f"{current_timbre or '?'} -> {read_file_version(target)}"
+            )
+
+        if runtime_updates:
+            runtime_dir.mkdir(parents=True, exist_ok=True)
+            existing = [
+                entry.get("name")
+                for entry, _temp in runtime_updates
+                if (runtime_dir / str(entry.get("name"))).is_file()
+            ]
+            if existing:
+                stamp = time.strftime("%Y%m%d-%H%M%S")
+                backup_dir = (
+                    Path(appdata)
+                    / "Overtone"
+                    / f"payload-backup-{current_runtime or 'old'}-{stamp}"
+                )
+                backup_dir.mkdir(parents=True, exist_ok=True)
+                for name in existing:
+                    try:
+                        shutil.copy2(
+                            runtime_dir / str(name), backup_dir / str(name)
+                        )
+                    except OSError:
+                        pass
+                startup_log.log(
+                    "timbre-update: 已备份旧 Overtone 运行时 "
+                    f"{len(existing)} 个文件 -> {backup_dir}"
+                )
+            for entry, staged in runtime_updates:
+                name = str(entry.get("name"))
+                dest = runtime_dir / name
+                temp = dest.with_name(f".{name}.{os.getpid()}.new")
+                try:
+                    shutil.copy2(staged, temp)
+                    os.replace(temp, dest)
+                finally:
+                    try:
+                        if temp.exists():
+                            temp.unlink()
+                    except OSError:
+                        pass
+            startup_log.log(
+                f"timbre-update: 已更新 Overtone 运行时 "
+                f"{current_runtime or '?'} -> {latest_runtime or '?'}"
+            )
+
+        kept_target = (
+            Path(appdata) / "com.timbre.app" / "releases" / "kept.toml"
         )
+        try:
+            kept_target.parent.mkdir(parents=True, exist_ok=True)
+            temp_kept = kept_target.with_name(
+                f".{kept_target.name}.{os.getpid()}.tmp"
+            )
+            temp_kept.write_text(str(index_text), encoding="utf-8")
+            os.replace(temp_kept, kept_target)
+            startup_log.log("timbre-update: 已同步本地发布索引 kept.toml")
+        except OSError as exc:
+            startup_log.log(
+                f"timbre-update: 写入 kept.toml 失败: {exc}", "WARNING"
+            )
+
         kill_timbre_processes()
         last_error: Exception | None = None
         for attempt in range(3):
@@ -661,12 +812,18 @@ def install_update_from_index(
             kill_timbre_processes(keep_pids=keep)
             startup_log.log(
                 "timbre-update: 隐藏 Timbre 已自动重启 "
-                f"pid={hidden_pid or '?'} version={new_version}"
+                f"pid={hidden_pid or '?'} version="
+                f"{read_file_version(target) or '?'}"
             )
         return {
             "ok": True,
-            "version": display_version(source),
-            "previous": current or "",
+            "version": latest_timbre or latest_runtime,
+            "timbre_version": read_file_version(target),
+            "runtime_version": latest_runtime or current_runtime,
+            "timbre_updated": source is not None,
+            "runtime_updated": [
+                str(entry.get("name")) for entry, _temp in runtime_updates
+            ],
             "source": "mirror",
         }
     finally:

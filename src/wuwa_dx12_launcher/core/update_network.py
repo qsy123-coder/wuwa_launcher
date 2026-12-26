@@ -386,6 +386,100 @@ def mirror_url_for(url: str) -> str:
     return text
 
 
+def sha256_file(path: str | os.PathLike[str]) -> str:
+    import hashlib
+
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _runtime_releases(index_text: str) -> list[dict[str, Any]]:
+    try:
+        import tomllib
+    except Exception:  # pragma: no cover
+        return []
+    try:
+        data = tomllib.loads(str(index_text or ""))
+    except Exception:
+        return []
+    releases = data.get("release")
+    if not isinstance(releases, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for item in releases:
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("product") or "") != "runtime":
+            continue
+        out.append(item)
+    return out
+
+
+def identify_runtime_version(index_text: str, dxgi_sha256: str) -> str:
+    """Match a local ``overtone-dxgi.dll`` hash to its release version."""
+    target = str(dxgi_sha256 or "").lower().strip()
+    if not target:
+        return ""
+    for rel in _runtime_releases(index_text):
+        files = rel.get("file")
+        if not isinstance(files, list):
+            continue
+        for entry in files:
+            if not isinstance(entry, dict):
+                continue
+            if str(entry.get("name") or "") != "overtone-dxgi.dll":
+                continue
+            if str(entry.get("sha256") or "").lower() == target:
+                return str(rel.get("version") or "")
+    return ""
+
+
+def find_runtime_release(
+    index_text: str, version: str = ""
+) -> dict[str, Any] | None:
+    """Return the runtime release (latest or *version*) with its file list."""
+    releases = _runtime_releases(index_text)
+    if not releases:
+        return None
+    picked: dict[str, Any] | None = None
+    if version:
+        wanted = str(version).strip()
+        for rel in releases:
+            if str(rel.get("version") or "").strip() == wanted:
+                picked = rel
+                break
+    else:
+        picked = max(
+            releases,
+            key=lambda rel: _version_tuple(str(rel.get("version") or "")),
+        )
+    if picked is None:
+        return None
+    files: list[dict[str, Any]] = []
+    for entry in picked.get("file") or []:
+        if not isinstance(entry, dict):
+            continue
+        name = str(entry.get("name") or "").strip()
+        url = str(entry.get("url") or "").strip()
+        if not name or not url:
+            continue
+        files.append(
+            {
+                "name": name,
+                "url": url,
+                "sha256": str(entry.get("sha256") or "").lower(),
+                "size": int(entry.get("size") or 0),
+            }
+        )
+    return {
+        "version": str(picked.get("version") or ""),
+        "files": files,
+    }
+
+
 def find_timbre_installer(
     index_text: str, version: str = ""
 ) -> dict[str, Any] | None:
@@ -456,8 +550,8 @@ def download_file(
     sha256: str = "",
     size: int = 0,
     route: NetworkRoute | None = None,
-    timeout: float = 600.0,
-    chunk_size: int = 4 * 1024 * 1024,
+    timeout: float = 900.0,
+    chunk_size: int = 2 * 1024 * 1024,
 ) -> str:
     """Download *url* to *destination*, preferring the official mirror.
 
@@ -478,7 +572,12 @@ def download_file(
     total_size = int(size or 0)
     urls: list[str] = []
     mirror = mirror_url_for(url)
-    for candidate in (mirror, url):
+    mirror_query = (
+        mirror + ("&download=1" if "?" in mirror else "?download=1")
+        if mirror
+        else ""
+    )
+    for candidate in (mirror, mirror_query, url):
         if candidate and candidate not in urls:
             urls.append(candidate)
     routes: list[tuple[str, str | None]] = []
@@ -513,11 +612,11 @@ def download_file(
                             end = min(total_size - 1, offset + chunk_size - 1)
                             headers["Range"] = f"bytes={offset}-{end}"
                         last_chunk_error: Exception | None = None
-                        for attempt in range(4):
+                        for attempt in range(6):
                             try:
                                 with session.get(
                                     target_url,
-                                    timeout=(15.0, 60.0),
+                                    timeout=(8.0, 12.0),
                                     stream=True,
                                     headers=headers,
                                 ) as response:
@@ -560,8 +659,8 @@ def download_file(
                                     truncate_at = received
                                     handle.flush()
                                     handle.truncate(truncate_at)
-                                if attempt < 3:
-                                    time.sleep(1.0)
+                                if attempt < 5:
+                                    time.sleep(0.8)
                         if last_chunk_error is not None:
                             raise last_chunk_error
                         if not ranged:

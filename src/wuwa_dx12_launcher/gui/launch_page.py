@@ -417,12 +417,15 @@ class LaunchPage(tk.Canvas):
         self._pending_update = False
         self._update_check_failed = False
         self._update_failure_reason = ""
+        self._update_session_latest = False
         self._update_defer_job = None
         self._timbre_version_hint = ""
         self._progress_phase = 0.0
         self._progress_anim_job = None
         self._update_spin_angle = 0
         self._update_spin_job = None
+        self._update_latest_note = ""
+        self._update_note_job = None
         self._post = make_threadsafe_post(self)
 
         initial = "overtone" if self._overtone_only else (
@@ -756,6 +759,15 @@ class LaunchPage(tk.Canvas):
             )
             self.create_text(
                 spin_x + 20, meta_y + 15, text="检查更新中",
+                font=self._font_str(T.Fonts.small), fill=T.BLACK, anchor="w",
+            )
+        elif (
+            mode == "overtone"
+            and getattr(self, "_update_latest_note", "")
+        ):
+            self.create_text(
+                version_x + ver_w + 10, meta_y + 15,
+                text=self._update_latest_note,
                 font=self._font_str(T.Fonts.small), fill=T.BLACK, anchor="w",
             )
         hero_bottom = meta_y + 30 + 18
@@ -1347,10 +1359,42 @@ class LaunchPage(tk.Canvas):
                 text=self._start_text(key), state="normal", command=self._on_start
             )
 
+    def _clear_update_latest_note(self) -> None:
+        self._update_note_job = None
+        self._update_latest_note = ""
+        fn = getattr(self, "_request_redraw", None)
+        if callable(fn):
+            fn()
+
+    def _show_update_latest_note(self) -> None:
+        self._update_latest_note = "已是最新版本"
+        try:
+            previous = getattr(self, "_update_note_job", None)
+            if previous:
+                try:
+                    self.after_cancel(previous)
+                except Exception:
+                    pass
+            self._update_note_job = self.after(5000, self._clear_update_latest_note)
+        except Exception:
+            self._update_note_job = None
+        fn = getattr(self, "_request_redraw", None)
+        if callable(fn):
+            fn()
+
     def _trigger_overtone_update_check(self) -> None:
         if self._busy or self._updating or self._update_checking:
             return
         if not bool(getattr(self.app.config, "overtone_update_check", True)):
+            return
+        if getattr(self, "_update_session_latest", False):
+            # Already checked and both components are current in this session:
+            # show the short "已是最新版本" note without re-running the check.
+            show_note = getattr(self, "_show_update_latest_note", None)
+            if callable(show_note):
+                show_note()
+            return
+        if getattr(self, "_update_info", None) is not None:
             return
         self._check_updates_async(force=True, manual=True)
 
@@ -1709,6 +1753,7 @@ class LaunchPage(tk.Canvas):
 
     def _handle_update_failure(self, error_text: str) -> None:
         self._update_check_failed = True
+        self._update_session_latest = False
         self._update_failure_reason = str(error_text or "")
         if self._update_check_manual:
             self._set_status(
@@ -1756,6 +1801,7 @@ class LaunchPage(tk.Canvas):
         self._update_checked = True
         self._update_checking = True
         self._update_check_manual = manual_effective
+        self._update_latest_note = ""
         fn = getattr(self, "_request_redraw", None)
         if callable(fn):
             fn()
@@ -1813,6 +1859,7 @@ class LaunchPage(tk.Canvas):
             return
         self._update_check_failed = False
         self._update_failure_reason = ""
+        self._update_session_latest = False
         current = _version_text(result.get("timbre") or result.get("runtime"))
         if current:
             self._timbre_version_hint = current
@@ -1832,15 +1879,25 @@ class LaunchPage(tk.Canvas):
                 )
             except Exception:
                 pass
+            self._update_session_latest = True
             if self._update_check_manual:
                 suffix = f" {current}" if current else ""
                 self._set_status(
                     f"Overtone / Timbre 已是最新版本{suffix}"
                 )
+                try:
+                    mode = str(self.mode_var.get() or "")
+                except Exception:
+                    mode = ""
+                if mode == "overtone":
+                    show_note = getattr(self, "_show_update_latest_note", None)
+                    if callable(show_note):
+                        show_note()
             fn = getattr(self, "_request_redraw", None)
             if callable(fn):
                 fn()
             return
+        self._update_latest_note = ""
         self._update_info = update
         version = _update_version_text(update)
         label = f"更新 {version}".strip() if version else "更新"
@@ -1860,22 +1917,60 @@ class LaunchPage(tk.Canvas):
             fn()
 
     def _update_prompt(self, result, version: str, label: str) -> str:
-        current = _version_text(result.get("timbre") if isinstance(result, dict) else "")
+        data = result if isinstance(result, dict) else {}
+        current = _version_text(data.get("timbre"))
+        current_runtime = _version_text(data.get("runtime"))
+        update = data.get("update")
         lines = []
-        if version:
-            lines.append(f"检测到 Overtone / Timbre 新版本：{version}")
+        if isinstance(update, dict) and (
+            update.get("timbre_latest") or update.get("runtime_latest")
+        ):
+            lines.append(
+                f"检测到 Overtone / Timbre 新版本：{version}"
+                if version
+                else "检测到 Overtone / Timbre 新版本。"
+            )
+            latest_timbre = str(update.get("timbre_latest") or "")
+            latest_runtime = str(update.get("runtime_latest") or "")
+            timbre_newer = bool(update.get("timbre_newer"))
+            runtime_newer = bool(update.get("runtime_newer"))
+            if latest_timbre:
+                if timbre_newer:
+                    lines.append(
+                        f"Timbre：{current or '?'} → {latest_timbre}"
+                    )
+                else:
+                    lines.append(f"Timbre：{current or '?'}（已是最新）")
+            if latest_runtime:
+                if runtime_newer:
+                    lines.append(
+                        f"Overtone 运行时：{current_runtime or '?'} → {latest_runtime}"
+                    )
+                else:
+                    lines.append(
+                        f"Overtone 运行时：{current_runtime or '?'}（已是最新）"
+                    )
+            if timbre_newer and runtime_newer:
+                lines.append("将同时更新 Timbre 与 Overtone 运行时。")
+            elif timbre_newer:
+                lines.append("将更新 Timbre（Overtone 运行时已是最新）。")
+            elif runtime_newer:
+                lines.append("将更新 Overtone 运行时（Timbre 已是最新）。")
         else:
-            lines.append("检测到 Overtone / Timbre 新版本。")
-        if current and current != version:
-            lines.append(f"当前版本：{current}")
+            if version:
+                lines.append(f"检测到 Overtone / Timbre 新版本：{version}")
+            else:
+                lines.append("检测到 Overtone / Timbre 新版本。")
+            if current and current != version:
+                lines.append(f"当前版本：{current}")
         lines.append("")
         lines.append(
-            "将使用 Timbre 自己的更新包安装，安装完成后隐藏后台会自动重启。现在更新吗？"
+            "将使用官方更新包安装，安装完成后隐藏后台会自动重启。现在更新吗？"
         )
         lines.append(
             f"选择「稍后」会保留右上角带红点的「{label}」按钮，可随时手动更新。"
         )
-        return "\n".join(lines)
+        return chr(10).join(lines)
 
     def _prompt_update_available(self, result, version: str, label: str) -> None:
         if not self._alive() or self._updating:
@@ -1964,6 +2059,8 @@ class LaunchPage(tk.Canvas):
 
     def _update_done(self, result) -> None:
         self._updating = False
+        self._update_session_latest = True
+        self._update_check_failed = False
         self._hide_update_activity()
         self.window.update_button.configure(state="normal", text="已更新")
         self.window.hide_update_button()
