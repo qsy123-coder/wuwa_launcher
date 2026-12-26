@@ -137,6 +137,10 @@ class _FakePage:
     _retry_update_check = LaunchPage._retry_update_check
     _handle_update_failure = LaunchPage._handle_update_failure
     _animate_progress = LaunchPage._animate_progress
+    _update_spinner_visible = LaunchPage._update_spinner_visible
+    _schedule_update_spin_animate = LaunchPage._schedule_update_spin_animate
+    _animate_update_spin = LaunchPage._animate_update_spin
+    _trigger_overtone_update_check = LaunchPage._trigger_overtone_update_check
 
     def __init__(self, check_result=None, check_error=None) -> None:
         self._update_checked = False
@@ -150,6 +154,8 @@ class _FakePage:
         self._update_check_failed = False
         self._update_failure_reason = ""
         self._update_defer_job = None
+        self._update_spin_angle = 0
+        self._update_spin_job = None
         self._busy = False
         self.status_text = ""
         self.progress = _FakeProgress()
@@ -187,6 +193,9 @@ class _FakePage:
         self.status_text = text
 
     def _request_redraw(self) -> None:
+        self.redraws += 1
+
+    def _redraw(self) -> None:
         self.redraws += 1
 
     def refresh_values(self) -> None:
@@ -436,6 +445,40 @@ class UpdateNotifyTests(unittest.TestCase):
         self.assertEqual(page.window.update_button.text, "重试更新")
         self.assertTrue(page.window.update_button.has_dot)
         self.assertIn("更新失败", page.status_text)
+
+    def test_overtone_update_spinner_animates_only_while_checking(self) -> None:
+        page = _FakePage(check_result={"timbre": "26.1224.0", "update": None})
+        page.mode_var.set("overtone")
+        page._update_checking = True
+        self.assertTrue(page._update_spinner_visible())
+        redraws = page.redraws
+        LaunchPage._animate_update_spin(page)
+        self.assertEqual(page._update_spin_angle, 30)
+        self.assertGreater(page.redraws, redraws)
+
+        page.mode_var.set("dx11")
+        self.assertFalse(page._update_spinner_visible())
+        angle = page._update_spin_angle
+        LaunchPage._animate_update_spin(page)
+        self.assertEqual(page._update_spin_angle, angle)
+
+        page.mode_var.set("overtone")
+        page._update_checking = False
+        self.assertFalse(page._update_spinner_visible())
+
+    def test_switching_to_overtone_triggers_check_with_spinner(self) -> None:
+        page = _FakePage(check_result={"timbre": "26.1224.0", "update": None})
+        page.mode_var.set("overtone")
+        page._trigger_overtone_update_check()
+        self.assertTrue(page._update_checking)
+        self.assertTrue(page._update_spinner_visible())
+        self.assertEqual(len(page.thread_calls), 1)
+        self.assertEqual(page.status_text, "")
+        fn, done, _err = page.thread_calls[0]
+        done(fn())
+        self.assertFalse(page._update_checking)
+        self.assertFalse(page._update_spinner_visible())
+        self.assertIn("Overtone / Timbre 已是最新版本 26.1224.0", page.status_text)
 
     def test_indeterminate_progress_animation_advances_and_stops(self) -> None:
         page = object.__new__(_FakePage)

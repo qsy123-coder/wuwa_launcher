@@ -421,6 +421,8 @@ class LaunchPage(tk.Canvas):
         self._timbre_version_hint = ""
         self._progress_phase = 0.0
         self._progress_anim_job = None
+        self._update_spin_angle = 0
+        self._update_spin_job = None
         self._post = make_threadsafe_post(self)
 
         initial = "overtone" if self._overtone_only else (
@@ -742,9 +744,20 @@ class LaunchPage(tk.Canvas):
         w_game = self._draw_chip(
             pad + w_mods + 10, meta_y, self.hero_game_chip
         )
-        self._draw_chip(
-            pad + w_mods + 10 + w_game + 10, meta_y, self.hero_version_chip
-        )
+        version_x = pad + w_mods + 10 + w_game + 10
+        ver_w = self._draw_chip(version_x, meta_y, self.hero_version_chip)
+        if self._update_spinner_visible():
+            spin_x = version_x + ver_w + 10
+            spin_y = meta_y + 8
+            self.create_arc(
+                spin_x, spin_y, spin_x + 14, spin_y + 14,
+                start=self._update_spin_angle, extent=270, style="arc",
+                outline=T.BLACK, width=2,
+            )
+            self.create_text(
+                spin_x + 20, meta_y + 15, text="检查更新中",
+                font=self._font_str(T.Fonts.small), fill=T.BLACK, anchor="w",
+            )
         hero_bottom = meta_y + 30 + 18
         self.create_rectangle(0, 0, cw, hero_bottom, outline=T.BLACK, width=T.BORDER_W)
         y = hero_bottom
@@ -834,7 +847,7 @@ class LaunchPage(tk.Canvas):
             enabled = (not self._busy) and (not self._overtone_only or key == "overtone")
             self._add_region(
                 x0, y0, x1, y1, ("mode", key),
-                lambda k=key: self._select_mode(k), enabled,
+                lambda k=key: self._select_mode(k, user=True), enabled,
             )
         y = cards_top + card_h
 
@@ -1132,6 +1145,37 @@ class LaunchPage(tk.Canvas):
         else:
             self._scroll_thumb = (0.0, 0.0)
         self._schedule_progress_animate()
+        self._schedule_update_spin_animate()
+
+    def _update_spinner_visible(self) -> bool:
+        if not getattr(self, "_update_checking", False):
+            return False
+        try:
+            mode = str(self.mode_var.get() or "")
+        except Exception:
+            mode = ""
+        return mode == "overtone"
+
+    def _schedule_update_spin_animate(self) -> None:
+        if getattr(self, "_update_spin_job", None) is not None:
+            return
+        if not self._update_spinner_visible():
+            return
+        if not self._alive():
+            return
+        try:
+            self._update_spin_job = self.after(80, self._animate_update_spin)
+        except Exception:
+            self._update_spin_job = None
+
+    def _animate_update_spin(self) -> None:
+        self._update_spin_job = None
+        if not self._alive():
+            return
+        if not self._update_spinner_visible():
+            return
+        self._update_spin_angle = (self._update_spin_angle + 30) % 360
+        self._redraw()
 
     def _schedule_progress_animate(self) -> None:
         if getattr(self, "_progress_anim_job", None) is not None:
@@ -1284,7 +1328,7 @@ class LaunchPage(tk.Canvas):
         label = self.window._START_LABELS.get(key, key.upper())
         return f"用 {label} 开始游戏"
 
-    def _select_mode(self, key: str) -> None:
+    def _select_mode(self, key: str, *, user: bool = False) -> None:
         if self._busy:
             return
         if self._overtone_only and key != "overtone":
@@ -1296,10 +1340,19 @@ class LaunchPage(tk.Canvas):
         self._update_mode_specific()
         self._refresh_version_chip()
         self._update_retry_status_for_mode(key)
+        if user and key == "overtone":
+            self._trigger_overtone_update_check()
         if self._start_ready and not self._busy:
             self.primary.configure(
                 text=self._start_text(key), state="normal", command=self._on_start
             )
+
+    def _trigger_overtone_update_check(self) -> None:
+        if self._busy or self._updating or self._update_checking:
+            return
+        if not bool(getattr(self.app.config, "overtone_update_check", True)):
+            return
+        self._check_updates_async(force=True, manual=True)
 
     def _on_mode_var_changed(self, *_args) -> None:
         self._refresh_version_chip()
