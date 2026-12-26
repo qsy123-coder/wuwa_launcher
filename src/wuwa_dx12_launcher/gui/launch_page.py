@@ -403,6 +403,9 @@ class LaunchPage(tk.Canvas):
             self.app.config.mode = "overtone"
         self._update_checked = False
         self._update_checking = False
+        self._update_check_manual = False
+        self._update_retries = 0
+        self._update_retry_job = None
         self._update_info: object | None = None
         self._updating = False
         self._pending_update = False
@@ -485,6 +488,9 @@ class LaunchPage(tk.Canvas):
         )
         self.hero_mods_chip = _ChipProxy(self, "Mod 0 个", T.BLACK, T.WHITE)
         self.hero_game_chip = _ChipProxy(self, "游戏 检测中", T.BLACK, T.WHITE)
+        self.hero_version_chip = _ChipProxy(
+            self, "Overtone 检测中", T.BLACK, T.WHITE
+        )
 
         self.card_game = _StatusCardProxy(self, "游戏目录", self.open_settings)
         self.card_wwmi = _StatusCardProxy(self, "WWMI 目录", self.open_settings)
@@ -721,7 +727,12 @@ class LaunchPage(tk.Canvas):
         self._draw_chip(cw - pad, top + max(0, (title_lh - 30) // 2), self.hero_status_chip, anchor_right=True)
         meta_y = top + title_lh + 16
         w_mods = self._draw_chip(pad, meta_y, self.hero_mods_chip)
-        self._draw_chip(pad + w_mods + 10, meta_y, self.hero_game_chip)
+        w_game = self._draw_chip(
+            pad + w_mods + 10, meta_y, self.hero_game_chip
+        )
+        self._draw_chip(
+            pad + w_mods + 10 + w_game + 10, meta_y, self.hero_version_chip
+        )
         hero_bottom = meta_y + 30 + 18
         self.create_rectangle(0, 0, cw, hero_bottom, outline=T.BLACK, width=T.BORDER_W)
         y = hero_bottom
@@ -1369,12 +1380,59 @@ class LaunchPage(tk.Canvas):
                 self._set_chip(self.hero_status_chip, "需要处理", bg, T.WHITE)
 
     # ------------------------------------------------------------------ update
-    def _check_updates_async(self, force: bool = False) -> None:
+    def _set_version_chip(self, version: str) -> None:
+        version = str(version or "").strip()
+        if not hasattr(self, "hero_version_chip"):
+            return
+        self._set_chip(
+            self.hero_version_chip,
+            f"Overtone {version}" if version else "Overtone 版本未知",
+            T.BLACK if version else T.OCHRE,
+            T.WHITE,
+        )
+
+    def _current_status_text(self) -> str:
+        try:
+            return str(getattr(self.status, "text", "") or "")
+        except Exception:
+            return ""
+
+    def _schedule_update_retry(self) -> None:
+        if getattr(self, "_update_check_manual", False):
+            return
+        retries = int(getattr(self, "_update_retries", 0))
+        if retries >= 3:
+            return
+        self._update_retries = retries + 1
+        delay_ms = 3000 * self._update_retries
+        try:
+            previous = getattr(self, "_update_retry_job", None)
+            if previous:
+                try:
+                    self.after_cancel(previous)
+                except Exception:
+                    pass
+            self._update_retry_job = self.after(
+                delay_ms, self._retry_auto_update_check
+            )
+        except Exception:
+            pass
+
+    def _retry_auto_update_check(self) -> None:
+        self._update_retry_job = None
+        if not self._alive() or self._updating:
+            return
+        self._check_updates_async(force=True, manual=False)
+
+    def _check_updates_async(
+        self, force: bool = False, *, manual: bool | None = None
+    ) -> None:
         """Background check for an upstream Timbre update (never auto-installs).
 
         ``force=True`` is used by the top-bar refresh button so a manual
         refresh performs a fresh release check; an in-flight check is never
-        duplicated.  Every check that finds an update shows the red-dot button
+        duplicated.  An automatic check that fails is retried with a short
+        backoff.  Every check that finds an update shows the red-dot button
         and a prompt.
         """
         if self._update_checking:
@@ -1391,23 +1449,103 @@ class LaunchPage(tk.Canvas):
             return
         self._update_checked = True
         self._update_checking = True
+        self._update_check_manual = bool(force if manual is None else manual)
+        if not self._busy:
+            self._set_status(
+                "正在检查 Overtone / Timbre 更新 ..."
+                if self._update_check_manual
+                else "正在自动检查 Overtone / Timbre 更新 ..."
+            )
+        try:
+            from ..core import startup_log
+
+            startup_log.log(
+                "update-check: 开始检查 Overtone/Timbre 更新 "
+                f"mode={'manual' if self._update_check_manual else 'auto'}"
+            )
+        except Exception:
+            pass
         self._thread(checker, self._updates_checked, self._updates_check_failed)
 
-    def _updates_check_failed(self, _exc: Exception) -> None:
+    def _updates_check_failed(self, exc: Exception) -> None:
         self._update_checking = False
+        if not self._alive():
+            return
+        try:
+            from ..core import startup_log
+
+            startup_log.log(
+                f"update-check: 检查异常（"
+                f"{'手动' if self._update_check_manual else '自动'}）: {exc}",
+                "WARNING",
+            )
+        except Exception:
+            pass
+        if not self._update_check_manual:
+            self._schedule_update_retry()
+            if not self._busy:
+                self._set_status("自动检查更新失败，稍后自动重试 ...")
+        elif not self._busy:
+            self._set_status(f"检查 Overtone / Timbre 更新失败：{exc}")
 
     def _updates_checked(self, result) -> None:
         self._update_checking = False
         if not self._alive():
             return
         if not isinstance(result, dict) or result.get("error"):
+            error_text = (
+                str(result.get("error") or "检查失败")
+                if isinstance(result, dict)
+                else "没有返回检查结果"
+            )
+            try:
+                from ..core import startup_log
+
+                startup_log.log(
+                    f"update-check: 检查失败（"
+                    f"{'手动' if self._update_check_manual else '自动'}）: "
+                    f"{error_text}",
+                    "WARNING",
+                )
+            except Exception:
+                pass
+            if not self._update_check_manual:
+                self._schedule_update_retry()
+                if not self._busy:
+                    self._set_status("自动检查更新失败，稍后自动重试 ...")
+            elif not self._busy:
+                self._set_status(f"检查 Overtone / Timbre 更新失败：{error_text}")
             return
+        self._update_retries = 0
+        current = _version_text(result.get("timbre") or result.get("runtime"))
+        if current:
+            self._set_version_chip(current)
         update = result.get("update")
         if not update:
+            try:
+                from ..core import startup_log
+
+                startup_log.log(
+                    f"update-check: 当前已是最新版本 {current or '?'}"
+                )
+            except Exception:
+                pass
+            if not self._busy:
+                suffix = f" {current}" if current else ""
+                self._set_status(f"Overtone / Timbre 已是最新版本{suffix}")
             return
         self._update_info = update
         version = _update_version_text(update)
         label = f"更新 {version}".strip() if version else "更新"
+        try:
+            from ..core import startup_log
+
+            startup_log.log(
+                f"update-check: 发现新版本 {version or '?'} "
+                f"（当前 {current or '?'}）"
+            )
+        except Exception:
+            pass
         self.window.show_update_button(label[:18], self._on_update_click)
         self._prompt_update_available(result, version, label)
 
@@ -1517,7 +1655,8 @@ class LaunchPage(tk.Canvas):
         self.window.update_button.configure(state="normal", text="已更新")
         self.window.hide_update_button()
         self._update_info = None
-        self._set_status("Timbre 更新完成，新版本将在下次使用后台时自动加载。")
+        self._refresh_values()
+        self._set_status("Timbre 更新完成，后台已重启。如版本仍未变化请重启启动器。")
 
     def _update_failed(self, exc: Exception) -> None:
         self._updating = False
@@ -1732,6 +1871,18 @@ class LaunchPage(tk.Canvas):
                 f"Mod {mods.count if mods else 0} 个",
                 T.BLACK, T.WHITE,
             )
+            version = ""
+            getter = getattr(
+                getattr(self.app, "dual_mode", None),
+                "current_timbre_version",
+                None,
+            )
+            if callable(getter):
+                try:
+                    version = str(getter() or "")
+                except Exception:
+                    version = ""
+            self._set_version_chip(version)
             self._update_hero_mode()
         self.tier_var.set((config.resource_tier or "hd").upper())
         installed: list[str] = []

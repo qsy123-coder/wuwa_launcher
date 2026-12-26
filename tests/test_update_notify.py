@@ -69,15 +69,24 @@ class _FakePage:
     _on_update_click = LaunchPage._on_update_click
     _update_done = LaunchPage._update_done
     _update_failed = LaunchPage._update_failed
+    _set_version_chip = LaunchPage._set_version_chip
+    _current_status_text = LaunchPage._current_status_text
+    _schedule_update_retry = LaunchPage._schedule_update_retry
+    _retry_auto_update_check = LaunchPage._retry_auto_update_check
 
     def __init__(self, check_result=None, check_error=None) -> None:
         self._update_checked = False
         self._update_checking = False
+        self._update_check_manual = False
+        self._update_retries = 0
+        self._update_retry_job = None
         self._update_info = None
         self._updating = False
         self._pending_update = False
         self._busy = False
         self.status_text = ""
+        self.run_after = True
+        self.scheduled_after: list[tuple[int, object]] = []
         self.window = _FakeWindow()
         self.thread_calls: list[tuple] = []
         self.installer_calls = 0
@@ -107,8 +116,20 @@ class _FakePage:
     def _set_status(self, text: str) -> None:
         self.status_text = text
 
-    def after(self, _delay: int, callback) -> None:
-        callback()
+    def refresh_values(self) -> None:
+        pass
+
+    def _refresh_values(self) -> None:
+        pass
+
+    def after(self, delay: int, callback):
+        self.scheduled_after.append((delay, callback))
+        if self.run_after:
+            callback()
+        return len(self.scheduled_after)
+
+    def after_cancel(self, _job) -> None:
+        pass
 
     def _thread(self, fn, done, error) -> None:
         self.thread_calls.append((fn, done, error))
@@ -204,6 +225,7 @@ class UpdateNotifyTests(unittest.TestCase):
 
     def test_check_error_and_empty_update_keep_ui_quiet(self) -> None:
         error_page = _FakePage(check_error=RuntimeError("network down"))
+        error_page.run_after = False
         error_page._check_updates_async()
         fn, _done, error = error_page.thread_calls[0]
         with self.assertRaises(RuntimeError):
@@ -211,6 +233,17 @@ class UpdateNotifyTests(unittest.TestCase):
         error(RuntimeError("network down"))
         self.assertFalse(error_page._update_checking)
         self.assertFalse(error_page.window.button_shown)
+        # Automatic failures schedule a retry with backoff.
+        self.assertEqual(error_page._update_retries, 1)
+        self.assertEqual(len(error_page.scheduled_after), 1)
+        self.assertGreaterEqual(error_page.scheduled_after[0][0], 3000)
+
+        manual_page = _FakePage(check_result={"error": "offline"})
+        manual_page._check_updates_async(force=True, manual=True)
+        manual_page._updates_checked({"error": "offline"})
+        self.assertEqual(manual_page._update_retries, 0)
+        self.assertIn("更新失败", manual_page.status_text)
+        self.assertIn("offline", manual_page.status_text)
 
         empty_page = _FakePage(check_result={"update": None})
         with mock.patch.object(launch_page, "ask_confirm") as ask:

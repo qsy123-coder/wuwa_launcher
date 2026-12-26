@@ -97,14 +97,56 @@ def _all_timbre_pids() -> set[int]:
     return pids
 
 
+_K32_API = None
+
+
+def _k32_api():
+    global _K32_API
+    if _K32_API is None:
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        open_process = k32.OpenProcess
+        open_process.restype = wintypes.HANDLE
+        open_process.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        query_name = k32.QueryFullProcessImageNameW
+        query_name.restype = wintypes.BOOL
+        query_name.argtypes = [
+            wintypes.HANDLE,
+            wintypes.DWORD,
+            wintypes.LPWSTR,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        close_handle = k32.CloseHandle
+        close_handle.restype = wintypes.BOOL
+        close_handle.argtypes = [wintypes.HANDLE]
+        _K32_API = (open_process, query_name, close_handle)
+    return _K32_API
+
+
 def process_name(pid: int) -> str | None:
     """Process image name, or ``None`` while it cannot be queried yet."""
     try:
-        if int(pid) <= 0:
-            return None
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return None
+    if pid <= 0:
+        return None
+    try:
+        open_process, query_name, close_handle = _k32_api()
+        handle = open_process(0x1000, False, pid)  # QUERY_LIMITED_INFORMATION
+        if handle:
+            try:
+                buffer = ctypes.create_unicode_buffer(1024)
+                size = wintypes.DWORD(len(buffer))
+                if query_name(handle, 0, buffer, ctypes.byref(size)):
+                    return buffer.value.replace("/", "\\").rsplit("\\", 1)[-1].lower()
+            finally:
+                close_handle(handle)
+    except Exception:
+        pass
+    try:
         import psutil
 
-        return str(psutil.Process(int(pid)).name()).lower()
+        return str(psutil.Process(pid).name()).lower()
     except Exception:
         return None
 

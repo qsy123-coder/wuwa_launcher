@@ -25,6 +25,27 @@ class VersionTests(unittest.TestCase):
             "",
         )
 
+    def test_display_version_trims_trailing_zero_parts(self) -> None:
+        with mock.patch.object(
+            timbre_update, "read_file_version", return_value="26.1224.0.0"
+        ):
+            self.assertEqual(
+                timbre_update.display_version("timbre.exe"), "26.1224.0"
+            )
+        with mock.patch.object(timbre_update, "read_file_version", return_value=""):
+            self.assertEqual(timbre_update.display_version("timbre.exe"), "")
+
+    def test_launcher_timbre_version_reads_resolved_executable(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            (directory / "timbre.exe").write_bytes(b"MZ")
+            launcher = object.__new__(OvertoneLauncher)
+            launcher._resolve_timbre_dir = lambda: directory
+            with mock.patch.object(
+                timbre_update, "display_version", return_value="26.1224.0"
+            ):
+                self.assertEqual(launcher.timbre_version(), "26.1224.0")
+
 
 class WaitForInstalledTimbreTests(unittest.TestCase):
     def test_target_in_place_update_is_detected(self) -> None:
@@ -138,6 +159,7 @@ class _FakeClient:
         self.closed = False
         self.stood_down = False
         self.restarts = 0
+        self.fail_restarts = 0
         self._proc = None
 
     def close(self) -> None:
@@ -147,6 +169,9 @@ class _FakeClient:
         self.stood_down = True
 
     def restart(self) -> None:
+        if self.restarts < self.fail_restarts:
+            self.restarts += 1
+            raise RuntimeError("restart failed")
         self.restarts += 1
         self._proc = type("Proc", (), {"pid": 4321})()
 
@@ -220,10 +245,8 @@ class SilentInstallUpdateTests(unittest.TestCase):
             self.assertTrue(client.stood_down)
             self.assertFalse(client.closed)
             self.assertEqual(target.read_bytes(), b"new-timbre")
-            # No new Timbre is launched during the update; the next IPC call
-            # starts the updated hidden backend lazily.
-            self.assertEqual(client.restarts, 0)
-            self.assertIsNone(client._proc)
+            self.assertEqual(client.restarts, 1)
+            self.assertEqual(client._proc.pid, 4321)
             self.assertTrue(kill.called)
 
     def test_lazy_restart_does_not_launch_a_new_timbre_window(self) -> None:
@@ -252,9 +275,40 @@ class SilentInstallUpdateTests(unittest.TestCase):
             ), mock.patch.object(timbre_update.time, "sleep"):
                 timbre_update.install_update_silently(service)
             self.assertTrue(client.stood_down)
-            self.assertEqual(client.restarts, 0)
+            self.assertEqual(client.restarts, 1)
 
-    def test_missing_new_binary_still_stands_down_existing_backend(self) -> None:
+    def test_auto_restart_failure_is_logged_without_losing_update(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "timbre.exe"
+            target.write_bytes(b"old")
+            source = Path(tmp) / "new.exe"
+            source.write_bytes(b"new")
+            client = _FakeClient(target)
+            client.fail_restarts = 3
+            service = _FakeService(client)
+            guard = _FakeGuard()
+            with mock.patch.object(
+                timbre_window.TimbreWindowGuard,
+                "all_timbre",
+                return_value=guard,
+            ), mock.patch.object(
+                timbre_update, "timbre_processes", return_value=[]
+            ), mock.patch.object(
+                timbre_update,
+                "wait_for_installed_timbre",
+                return_value=source,
+            ), mock.patch.object(
+                timbre_update, "kill_timbre_processes", return_value=0
+            ), mock.patch.object(
+                timbre_update, "read_file_version", return_value=""
+            ), mock.patch.object(timbre_update.time, "sleep"):
+                result = timbre_update.install_update_silently(service)
+            self.assertEqual(result, {"ok": True})
+            self.assertEqual(target.read_bytes(), b"new")
+            self.assertEqual(client.restarts, 3)
+            self.assertTrue(guard.stopped)
+
+    def test_missing_new_binary_still_restarts_existing_backend(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             target = Path(tmp) / "timbre.exe"
             target.write_bytes(b"old")
@@ -282,7 +336,7 @@ class SilentInstallUpdateTests(unittest.TestCase):
             self.assertEqual(result, {"ok": True})
             self.assertEqual(target.read_bytes(), b"old")
             self.assertTrue(client.stood_down)
-            self.assertEqual(client.restarts, 0)
+            self.assertEqual(client.restarts, 1)
 
 
 class NativeUpdateCheckTests(unittest.TestCase):

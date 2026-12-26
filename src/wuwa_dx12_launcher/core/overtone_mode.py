@@ -1005,6 +1005,16 @@ class OvertoneLauncher:
                 detail=str(exc),
             ) from exc
 
+    def timbre_version(self) -> str:
+        """Display version of the Timbre executable this launcher uses."""
+        try:
+            from .timbre_update import display_version
+
+            exe = self._resolve_timbre_dir() / "timbre.exe"
+            return display_version(exe)
+        except Exception:
+            return ""
+
     def native_deploy(
         self, on_status: Callable[[str], None] | None = None
     ) -> list[dict[str, object]]:

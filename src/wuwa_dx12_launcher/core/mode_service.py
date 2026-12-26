@@ -194,6 +194,17 @@ class DualModeService:
             return None
         return launcher
 
+    def current_timbre_version(self) -> str:
+        """Locally installed Timbre/Overtone version for the launcher UI."""
+        try:
+            launcher = self._native_overtone_launcher()
+            if launcher is None:
+                return ""
+            getter = getattr(launcher, "timbre_version", None)
+            return str(getter() if callable(getter) else "")
+        except Exception:
+            return ""
+
     def check_overtone_update(self) -> dict[str, object]:
         """Check upstream Timbre/Overtone updates via the native backend."""
         try:

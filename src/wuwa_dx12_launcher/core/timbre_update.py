@@ -96,6 +96,16 @@ def read_file_version(path: Path | str) -> str:
         return ""
 
 
+def display_version(path: Path | str) -> str:
+    raw = read_file_version(path)
+    if not raw:
+        return ""
+    parts = raw.split(".")
+    while len(parts) > 3 and parts[-1] == "0":
+        parts.pop()
+    return ".".join(parts)
+
+
 def version_tuple(text: str | None) -> tuple[int, ...]:
     parts: list[int] = []
     for piece in str(text or "").strip().split("."):
@@ -515,13 +525,36 @@ def install_update_silently(service, *, timeout: float = 90.0) -> object:
                     f"timbre-update: Timbre 已原地更新到 {new_version}"
                 )
         kill_timbre_processes()
-        startup_log.log(
-            "timbre-update: 更新完成，隐藏后端将在下次使用时启动 "
-            f"version={read_file_version(target) or '?'}"
-        )
-        # Keep the global guard up briefly in case the installer launches a
-        # late helper window just after its setup process exits.
-        time.sleep(1.0)
+        last_error: Exception | None = None
+        for attempt in range(3):
+            try:
+                client.restart()
+                last_error = None
+                break
+            except Exception as exc:
+                last_error = exc
+                startup_log.log(
+                    f"timbre-update: 重启隐藏 Timbre 第 {attempt + 1} 次失败: {exc}",
+                    "WARNING",
+                )
+                kill_timbre_processes()
+                time.sleep(0.8)
+        if last_error is not None:
+            startup_log.log(
+                f"timbre-update: 自动重启隐藏 Timbre 失败，将在下次调用时重试: {last_error}",
+                "WARNING",
+            )
+        else:
+            hidden_pid = getattr(getattr(client, "_proc", None), "pid", None)
+            keep = {int(hidden_pid)} if hidden_pid else set()
+            kill_timbre_processes(keep_pids=keep)
+            startup_log.log(
+                "timbre-update: 隐藏 Timbre 已自动重启 "
+                f"pid={hidden_pid or '?'} version="
+                f"{read_file_version(target) or '?'}"
+            )
+        # Keep the global guard up briefly after the restart / installer exit.
+        time.sleep(2.0)
         return result
     finally:
         guard.stop()
