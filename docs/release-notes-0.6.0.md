@@ -105,9 +105,11 @@ Python 复刻 Timbre 的部署、启动、档位、Mod 导入/开关/库管理�
 
 - 游戏内 Overtone Home 热更新：新增 `core/overtone_hot.py`，在启动器拖入安装 / 「Timbre 导入」完成 `rescan → describe_library → rescan` 后，通过原生 `mod_index` 将落盘目录匹配到新增 Mod id，并按 Timbre `enable_on_import` 配置调用原生 `set_mod_states(ids, true)` 写入 `overtone.profile.toml`（原生递增 serial）；运行中的 Overtone `LibraryWatch`（`ReadDirectoryChangesW`）检测 profile 变化后自动 reload 并刷新 Home/Wardrobe，无需重启游戏或按 F10，启动器不手写 profile/serial。已用真实游戏（Overtone 注入、Home 面板打开）验收：启动器中拖入新增测试 Mod 后，profile `serial 660→661`，Overtone 日志出现 `the library moved: overtone.profile.toml` → `profile moved ... swapping` → `event=load serial=661`，Home 面板立即出现 `HotReloadProbe`；测试后已清理测试 Mod 并恢复 profile/Timbre 配置。新增 `tests/test_overtone_hot.py`（测试数 480）。
 
+- Mod 管理缩略图：新增 `core/mod_thumbs.py` 与 `FlatThumbnail` 单 Canvas 控件；优先显示 Timbre `mod_index.cover`（`.timbre/cover.jpg`、`.JASM_Cover.*`、`preview.*` 等），无 cover 字段时按 JASM 优先级（`.jasm_cover` > `preview` > `cover`，根目录及一层子目录）自动查找；Pillow 后台解码并居中裁剪为 96×60，`ImageTk.PhotoImage` 在主线程创建并缓存，刷新和搜索复用缓存；无图或解码失败显示黑底 ✦ 占位。真实启动器 Mod 管理页实测 13 个 Mod 中 11 个显示真实缩略图、2 个无图占位，搜索过滤与缓存复用正常；新增 `tests/test_mod_thumbs.py`（测试数 486）。
+
 ## 五、验证
 
-- 480 个单元测试通过（`py -3.12 run_tests.py`）。
+- 486 个单元测试通过（`py -3.12 run_tests.py`）。
 - 隔离环境实测（假游戏目录、临时 APPDATA）：隐藏 Timbre 启动 → `runtime_standing`
   → `deploy_runtime`（五件套）→ `set_tier` → `remove_runtime` → `check_updates`
   → `rescan` / `describe_library` / `set_mod_states` 全链路通过。

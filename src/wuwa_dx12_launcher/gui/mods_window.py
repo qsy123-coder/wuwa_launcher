@@ -10,6 +10,12 @@ import customtkinter as ctk
 
 from ..core.diagnostics import get_logger, log_error
 from ..core.errors import AppError
+from ..core.mod_thumbs import (
+    attach_cover_metadata,
+    cover_cache_key,
+    load_thumbnail,
+    resolve_mod_cover,
+)
 from ..core.overtone_mods import OvertoneModLibrary
 from . import theme as T
 from .widgets import (
@@ -18,6 +24,7 @@ from .widgets import (
     FlatLabel,
     FlatScrollFrame,
     FlatSwitch,
+    FlatThumbnail,
     ask_confirm,
     make_threadsafe_post,
     show_error,
@@ -38,6 +45,8 @@ class ModsPage(ctk.CTkFrame):
     """
 
     title = "Mod 管理"
+    _THUMB_WIDTH = 96
+    _THUMB_HEIGHT = 60
 
     def __init__(self, master, window: "AppWindow") -> None:
         super().__init__(master, fg_color=T.WHITE)
@@ -59,6 +68,10 @@ class ModsPage(ctk.CTkFrame):
         self._native_mods: list[dict[str, object]] = []
         self._native_data: dict[str, object] | None = None
         self._native_root = ""
+        self._thumb_widgets: dict[str, FlatThumbnail] = {}
+        self._photo_cache: dict[str, object] = {}
+        self._thumb_failed: set[str] = set()
+        self._thumb_generation = 0
         self._post = make_threadsafe_post(self)
 
         self.grid_columnconfigure(0, weight=1)
@@ -386,6 +399,14 @@ class ModsPage(ctk.CTkFrame):
             )
         scan = service.rescan()
         mods = service.mod_index()
+        if isinstance(mods, list):
+            root_hint = ""
+            try:
+                config = service.game_config() or {}
+                root_hint = str(config.get("mods_root") or "")
+            except Exception:
+                root_hint = ""
+            attach_cover_metadata(mods, root_hint or None)
         library = service.library()
         loadout = service.loadout()
         presets = service.presets()
@@ -442,6 +463,8 @@ class ModsPage(ctk.CTkFrame):
             return
         for child in self.list_frame.winfo_children():
             child.destroy()
+        self._thumb_generation += 1
+        self._thumb_widgets.clear()
         query = self.search_var.get().strip().lower()
         if query == self._search_hint.lower():
             query = ""
@@ -477,6 +500,7 @@ class ModsPage(ctk.CTkFrame):
             return
         for index, mod in enumerate(mods):
             self._add_native_row(index, mod)
+        self._start_thumb_loader(self._visible_thumb_items(mods))
         self._tag_atomic()
 
     def _add_native_row(self, index: int, mod: dict[str, object]) -> None:
@@ -487,11 +511,8 @@ class ModsPage(ctk.CTkFrame):
         row.grid(row=index, column=0, sticky="ew", padx=8, pady=5)
         row.grid_columnconfigure(2, weight=1)
 
-        FlatLabel(
-            row, text="✦", width=44, height=44,
-            font=ctk.CTkFont(size=16, weight="bold"),
-            fg_color=T.BLACK, text_color=T.WHITE, corner_radius=0,
-        ).grid(row=0, column=0, rowspan=2, padx=(12, 12), pady=10)
+        thumb = self._make_thumbnail(row, mod)
+        thumb.grid(row=0, column=0, rowspan=2, padx=(12, 12), pady=10)
 
         variable = ctk.BooleanVar(value=bool(mod.get("enabled")))
         switch = FlatSwitch(
@@ -536,6 +557,100 @@ class ModsPage(ctk.CTkFrame):
             font=T.Fonts.small,
             text_color=T.BLACK,
         ).grid(row=1, column=1, columnspan=2, sticky="ew", pady=(0, 10), padx=(0, 12))
+
+    def _thumb_widget_key(self, mod: dict[str, object]) -> str:
+        for field in ("path", "id", "relative", "folder_name"):
+            value = mod.get(field)
+            if value not in (None, ""):
+                return f"{field}:{value}"
+        return f"object:{id(mod)}"
+
+    def _make_thumbnail(self, parent, mod: dict[str, object]) -> FlatThumbnail:
+        widget = FlatThumbnail(
+            parent,
+            width=self._THUMB_WIDTH,
+            height=self._THUMB_HEIGHT,
+            placeholder="✦",
+        )
+        key = str(mod.get("_thumb_key") or "")
+        if key:
+            photo = self._photo_cache.get(key)
+            if photo is not None:
+                widget.set_photo(photo)
+        self._thumb_widgets[self._thumb_widget_key(mod)] = widget
+        return widget
+
+    def _visible_thumb_items(
+        self, mods: list[dict[str, object]]
+    ) -> list[tuple[str, str, str]]:
+        items: list[tuple[str, str, str]] = []
+        for mod in mods:
+            widget_key = self._thumb_widget_key(mod)
+            if widget_key not in self._thumb_widgets:
+                continue
+            key = str(mod.get("_thumb_key") or "")
+            path = str(mod.get("_thumb_path") or "")
+            if not key or not path:
+                continue
+            if key in self._photo_cache or key in self._thumb_failed:
+                continue
+            items.append((widget_key, path, key))
+        return items
+
+    def _start_thumb_loader(self, items: list[tuple[str, str, str]]) -> None:
+        if not items:
+            return
+        generation = self._thumb_generation
+
+        def worker() -> None:
+            for widget_key, path, key in items:
+                if generation != self._thumb_generation:
+                    return
+                try:
+                    image = load_thumbnail(
+                        path, self._THUMB_WIDTH, self._THUMB_HEIGHT
+                    )
+                except Exception:
+                    self._post(
+                        lambda key=key: self._mark_thumb_failed(key)
+                    )
+                    continue
+                self._post(
+                    lambda widget_key=widget_key, key=key, image=image: (
+                        self._apply_thumbnail(
+                            generation, widget_key, key, image
+                        )
+                    )
+                )
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _mark_thumb_failed(self, key: str) -> None:
+        if not self._alive():
+            return
+        self._thumb_failed.add(key)
+
+    def _apply_thumbnail(
+        self, generation: int, widget_key: str, key: str, image
+    ) -> None:
+        if not self._alive() or generation != self._thumb_generation:
+            return
+        try:
+            from PIL import ImageTk
+
+            photo = ImageTk.PhotoImage(image)
+        except Exception:
+            self._thumb_failed.add(key)
+            return
+        if len(self._photo_cache) > 256:
+            self._photo_cache.clear()
+        self._photo_cache[key] = photo
+        widget = self._thumb_widgets.get(widget_key)
+        if widget is not None:
+            try:
+                widget.set_photo(photo)
+            except Exception:
+                pass
 
     def _native_toggle(self, mod: dict[str, object], variable) -> None:
         if self._busy:
@@ -771,8 +886,14 @@ class ModsPage(ctk.CTkFrame):
             self.banner.configure(text=status_text(status), text_color=T.TEXT_MUTED)
             self._loaded = True
             return
+        attach_cover_metadata(
+            self._mods, getattr(self._library, "root", None)
+        )
+        self._thumb_generation += 1
+        self._thumb_widgets.clear()
         for index, mod in enumerate(self._mods):
             self._add_row(index, mod)
+        self._schedule_legacy_thumbs()
         self.banner.configure(
             text=status_text(status), text_color=T.TEXT_MUTED
         )
@@ -787,11 +908,8 @@ class ModsPage(ctk.CTkFrame):
         row.grid(row=index, column=0, sticky="ew", padx=8, pady=5)
         row.grid_columnconfigure(2, weight=1)
 
-        FlatLabel(
-            row, text="✦", width=44, height=44,
-            font=ctk.CTkFont(size=16, weight="bold"),
-            fg_color=T.BLACK, text_color=T.WHITE, corner_radius=0,
-        ).grid(row=0, column=0, rowspan=2, padx=(12, 12), pady=10)
+        thumb = self._make_thumbnail(row, mod)
+        thumb.grid(row=0, column=0, rowspan=2, padx=(12, 12), pady=10)
 
         variable = ctk.BooleanVar(value=bool(mod.get("enabled")))
         switch = FlatSwitch(
@@ -830,6 +948,15 @@ class ModsPage(ctk.CTkFrame):
             font=T.Fonts.small,
             text_color=T.BLACK,
         ).grid(row=1, column=1, columnspan=2, sticky="ew", pady=(0, 10), padx=(0, 12))
+
+    def _schedule_legacy_thumbs(self) -> None:
+        mods = list(getattr(self, "_mods", []) or [])
+        if not mods:
+            return
+        attach_cover_metadata(
+            mods, getattr(self._library, "root", None)
+        )
+        self._start_thumb_loader(self._visible_thumb_items(mods))
 
     # ------------------------------------------------------------------ actions
     def _on_switch(self, mod: dict[str, object], variable) -> None:

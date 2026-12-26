@@ -826,6 +826,73 @@ class FlatLabel(tk.Canvas):
             return ""
 
 
+class FlatThumbnail(tk.Canvas):
+    """Small flat image frame (single Canvas) for Mod cover thumbnails."""
+
+    def __init__(
+        self,
+        master,
+        *,
+        width: int = 96,
+        height: int = 60,
+        placeholder: str = "✦",
+        fg_color: str = T.BLACK,
+        text_color: str = T.WHITE,
+    ) -> None:
+        super().__init__(
+            master,
+            width=width,
+            height=height,
+            bg=fg_color,
+            bd=0,
+            highlightthickness=0,
+            takefocus=0,
+        )
+        self._thumb_width = int(width)
+        self._thumb_height = int(height)
+        self._placeholder = str(placeholder)
+        self._fg = fg_color
+        self._text_color = text_color
+        self._photo = None
+        self._has_photo = False
+        self.show_placeholder()
+
+    def show_placeholder(self) -> None:
+        self.delete("all")
+        self._photo = None
+        self._has_photo = False
+        w, h = self._thumb_width, self._thumb_height
+        self.configure(bg=self._fg)
+        try:
+            font = str(T.Fonts.section)
+        except Exception:
+            font = ("Segoe UI", 18, "bold")
+        self.create_text(
+            w / 2.0,
+            h / 2.0,
+            text=self._placeholder,
+            font=font,
+            fill=self._text_color,
+            anchor="center",
+        )
+        self.create_rectangle(
+            1, 1, w - 2, h - 2, outline=T.BLACK, width=T.BORDER_W
+        )
+
+    def set_photo(self, photo) -> None:
+        if photo is None:
+            self.show_placeholder()
+            return
+        self.delete("all")
+        self._photo = photo
+        self._has_photo = True
+        w, h = self._thumb_width, self._thumb_height
+        self.create_image(0, 0, anchor="nw", image=photo)
+        self.create_rectangle(
+            1, 1, w - 2, h - 2, outline=T.BLACK, width=T.BORDER_W
+        )
+
+
 class FlatFrame(tk.Frame):
     """Single-widget replacement for CTkFrame (flat fill + 2px outline)."""
 
