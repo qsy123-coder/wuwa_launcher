@@ -115,9 +115,11 @@ Python 复刻 Timbre 的部署、启动、档位、Mod 导入/开关/库管理�
 
 - 启动器 Logo 与打包图标：新增 `tools/generate_logo.py`、`assets/logo.png`、`assets/app.ico`（16/20/24/32/40/48/64/128/256 多尺寸，白底黑框大 W + 右上黄色块，呼应扁平黑白黄设计）；`gui/logo.py` 在启动时设置 Tk `iconbitmap` 与 AppUserModelID，Sidebar 品牌位改用自绘 `FlatLogo`；`build_portable.ps1` / `build_release.ps1` / `build_cloud_kit.ps1` 为 Nuitka 添加 `--windows-icon-from-ico=assets\app.ico` 并复制 `assets\app.ico` 到发布树（`build_overtone_only.ps1` 同步兜底）。真实打包验收：`build_release.ps1 -Stamp 20261226a -OvertonePayload .diag\pinned-overtone-261223` 生成 `WuWaLauncher-portable-0.6.0-20261226a.zip`，ExtractAssociatedIcon 确认 `WuWaLauncher.exe` 与 `WuWaLauncher-Standard.exe` 内嵌图标均为新 Logo；解压外 Standard exe 实机启动正常，标题栏与侧栏均显示 Logo；新增 `tests/test_logo.py`（测试数 526）。
 
+- Mod 管理删除与外部目录即时同步：每行新增「删除」按钮，确认后调用 Timbre 原生 `delete_mods` 将文件夹移入 Windows 回收站并同步更新 Overtone profile/loadout（旧后端回退使用 `SHFileOperationW` + `FOF_ALLOWUNDO`）；新增 `core/mod_watch.py` 监视 Mod 库根集合（0.3s 轮询 + 0.25s 稳定），在资源管理器 / JASM 等外部新增、删除、改名 Mod 文件夹后自动刷新 Mod 管理列表，无需手动点刷新。真实 GUI 验收（隔离 Mod 库 + 真实 Timbre）：外部新增 `ExternalAdd` 0.64s、外部删除 0.54s 自动同步；两 Mod 外部加入 0.54s 后点击「删除」→ 确认框「移到回收站」→ 列表 1.76s 更新且保留另一个 Mod，`DeleteMe` 已进入回收站；另验证启用中的 Mod 调用 `delete_mods` 后 loadout 归零、文件夹进入回收站；新增 `tests/test_mods_watch.py`（测试数 536）。
+
 ## 五、验证
 
-- 526 个单元测试通过（`py -3.12 run_tests.py`）。
+- 536 个单元测试通过（`py -3.12 run_tests.py`）。
 - 隔离环境实测（假游戏目录、临时 APPDATA）：隐藏 Timbre 启动 → `runtime_standing`
   → `deploy_runtime`（五件套）→ `set_tier` → `remove_runtime` → `check_updates`
   → `rescan` / `describe_library` / `set_mod_states` 全链路通过。

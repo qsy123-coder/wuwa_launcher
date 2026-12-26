@@ -141,6 +141,13 @@
      Timbre 游戏配置的 `mods_root`，避免解压前被隐藏 Timbre 初始化/更新检查锁阻塞；不建影子库、
      不再用 `timbre_guard` 内存补丁。
    - 拖入测试必须用隔离的 `%APPDATA%` + 临时 `mods_root`，不要污染用户真实 Mod 库。
+   - Mod 删除与目录监视：Mod 管理每行有「删除」按钮，确认后调用原生 `delete_mods {"ids":[id]}`
+     （Timbre 会把 Mod 文件夹移入 Windows 回收站并同步移除 profile/loadout；已实测启用中的 Mod
+     删除后 loadout=0，文件夹在回收站）；旧后端回退用 `core/recycle.py` 的
+     `SHFileOperationW(FO_DELETE, FOF_ALLOWUNDO)` 并 `sync_from_prefix()`。`core/mod_watch.ModsFolderWatcher`
+     每 0.3s 用 `iter_mod_roots` 快照监视 Mod 库（settle 0.25s），外部在文件夹层新增、删除、改名
+     Mod 后自动调用 `refresh()` 刷新 Mod 管理列表；`<Destroy>` 时停止线程，后台线程只通过
+     `_post` 投递 UI 回调。
 7. **DX11 / DX12 规则**：
    - DX11 只调用 XXMI 自带 `-x WWMI -n`，不自行注入 `3dmloader`（重复注入会 1114）；
      不改 `extra_libraries` / 签名 / `d3dx.ini`。
@@ -183,7 +190,7 @@ wuwa_launcher/
 │   │   ├── mods_window.py    # Mod 管理页（原生命令驱动；兼容别名 ModsWindow）
 │   │   ├── settings_page.py / backup_page.py / key_menu.py / widgets.py
 │   │   ├── simple_window.py / main_window.py  # 旧入口兼容别名
-├── tests/                    # 单元测试（当前 526 个，py -3.12 run_tests.py）
+├── tests/                    # 单元测试（当前 536 个，py -3.12 run_tests.py）
 ├── tools/                    # build_payload.py、timbre_probe.py、e2e_dual_mode.py 等
 ├── docs/                     # 计划/PRD/契约/发布说明
 ├── assets/                   # DLSS5 运行时等大文件（部分被 .gitignore 排除）
@@ -205,7 +212,7 @@ py -3.12 run.py --status
 py -3.12 run.py --switch overtone --no-launch
 py -3.12 run.py --diagnose
 
-# 单元测试（当前 526 个）
+# 单元测试（当前 536 个）
 py -3.12 run_tests.py
 
 # 发布打包（同一天重打包用 -Stamp 区分，别覆盖已发出的 zip）

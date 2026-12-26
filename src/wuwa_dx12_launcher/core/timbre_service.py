@@ -158,6 +158,14 @@ class TimbreService:
             or {}
         )
 
+    def delete_mods(self, ids: Iterable[int]) -> Any:
+        """Delete Mods through Timbre (moves their folders to the Recycle Bin)."""
+        return self.client.invoke(
+            "delete_mods",
+            {"ids": [int(item) for item in ids]},
+            timeout=120.0,
+        )
+
     def mod_pane(self, mod_id: int, names: list[str]) -> Any:
         return self.client.invoke(
             "mod_pane", {"id": int(mod_id), "names": [str(n) for n in names]}

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable
 
@@ -10,6 +11,7 @@ import customtkinter as ctk
 
 from ..core.diagnostics import get_logger, log_error
 from ..core.errors import AppError
+from ..core.mod_watch import ModsFolderWatcher
 from ..core.mod_thumbs import (
     attach_cover_metadata,
     cover_cache_key,
@@ -73,10 +75,14 @@ class ModsPage(ctk.CTkFrame):
         self._thumb_failed: set[str] = set()
         self._thumb_generation = 0
         self._post = make_threadsafe_post(self)
+        self._mods_watcher = ModsFolderWatcher(
+            self._watch_root, self._external_mods_changed
+        )
 
         self.grid_columnconfigure(0, weight=1)
         self.grid_rowconfigure(3, weight=1)
         self._build()
+        self.bind("<Destroy>", self._on_destroy, add="+")
 
     def prefetch(self) -> None:
         """Start the first load in the background before the page is opened."""
@@ -506,6 +512,7 @@ class ModsPage(ctk.CTkFrame):
         self.profile_label.configure(
             text=f"Timbre 原生后端 · {len(self._native_mods)} 个 Mod"
         )
+        self._start_mods_watcher()
         self.buttons[0].configure(text="刷新")
         self.buttons[1].configure(text="Timbre 导入")
         self.buttons[2].configure(text="重扫 Mod 库")
@@ -589,7 +596,15 @@ class ModsPage(ctk.CTkFrame):
                 mod, variable
             ),
         )
-        switch.grid(row=0, column=3, rowspan=2, padx=(12, 14))
+        switch.grid(row=0, column=3, rowspan=2, padx=(12, 8))
+        FlatButton(
+            row,
+            text="删除",
+            width=68,
+            height=32,
+            variant="secondary",
+            command=lambda mod=mod: self._native_delete_mod(mod),
+        ).grid(row=0, column=4, rowspan=2, padx=(0, 14))
 
         FlatLabel(
             row,
@@ -926,6 +941,7 @@ class ModsPage(ctk.CTkFrame):
 
         library, status = payload
         self._library = library
+        self._start_mods_watcher()
         self.library_label.configure(text=str(library.root))
         self.profile_label.configure(
             text=str(library.profile)
@@ -986,7 +1002,15 @@ class ModsPage(ctk.CTkFrame):
                 mod, variable
             ),
         )
-        switch.grid(row=0, column=3, rowspan=2, padx=(12, 14))
+        switch.grid(row=0, column=3, rowspan=2, padx=(12, 8))
+        FlatButton(
+            row,
+            text="删除",
+            width=68,
+            height=32,
+            variant="secondary",
+            command=lambda mod=mod: self._legacy_delete_mod(mod),
+        ).grid(row=0, column=4, rowspan=2, padx=(0, 14))
 
         FlatLabel(
             row,
@@ -1169,6 +1193,192 @@ class ModsPage(ctk.CTkFrame):
             self.app.launcher.open_path(root)
         except Exception as exc:
             show_error(self, exc)
+
+    # ---------------------------------------------------------- folder watch
+    def _watch_root(self) -> Path | None:
+        if self._native_mode:
+            raw = str(getattr(self, "_native_root", "") or "")
+            if not raw and not self._busy:
+                hint = getattr(
+                    getattr(self.app, "dual_mode", None),
+                    "native_mods_root",
+                    None,
+                )
+                if callable(hint):
+                    try:
+                        found = hint()
+                    except Exception:
+                        found = None
+                    if found:
+                        raw = str(found)
+            if raw and Path(raw).is_dir():
+                return Path(raw)
+            return None
+        library = self._library
+        if library is not None and Path(library.root).is_dir():
+            return Path(library.root)
+        return None
+
+    def _start_mods_watcher(self) -> None:
+        try:
+            self._mods_watcher.start()
+        except Exception as exc:
+            self._log.warning("启动 Mod 文件夹监视失败: %s", exc)
+
+    def _external_mods_changed(self) -> None:
+        # Watcher thread: never touch Tk here; queue a main-thread refresh.
+        self._post(self._handle_external_mods_change)
+
+    def _handle_external_mods_change(self) -> None:
+        if not self._alive():
+            return
+        if self._busy:
+            try:
+                self.after(400, self._handle_external_mods_change)
+            except Exception:
+                pass
+            return
+        try:
+            self.banner.configure(
+                text="检测到 Mod 文件夹变化，正在同步列表 ...",
+                text_color=T.TEXT_MUTED,
+            )
+        except Exception:
+            pass
+        self.refresh()
+
+    def _on_destroy(self, event=None) -> None:
+        if event is not None and getattr(event, "widget", None) is not self:
+            return
+        try:
+            self._mods_watcher.stop()
+        except Exception:
+            pass
+
+    # --------------------------------------------------------------- delete
+    @staticmethod
+    def _inside_root(path: Path, root: Path) -> bool:
+        try:
+            path.resolve().relative_to(root.resolve())
+            return True
+        except (OSError, ValueError):
+            return False
+
+    def _native_delete_mod(self, mod: dict[str, object]) -> None:
+        if self._busy:
+            return
+        raw_id = mod.get("id")
+        if raw_id is None:
+            self.banner.configure(
+                text="这个 Mod 还没有 Timbre 索引 id，无法删除。",
+                text_color=T.DANGER,
+            )
+            return
+        try:
+            mod_id = int(raw_id)
+        except (TypeError, ValueError):
+            self.banner.configure(text="Mod id 无效，无法删除。", text_color=T.DANGER)
+            return
+        name = str(
+            mod.get("name") or mod.get("folder_name") or mod_id
+        )
+        if not ask_confirm(
+            self,
+            "删除 Mod",
+            (
+                f"将把「{name}」移到回收站，并从 Overtone / Timbre 库中移除。\n\n"
+                "误删可以从 Windows 回收站恢复。继续吗？"
+            ),
+            confirm_text="移到回收站",
+            cancel_text="取消",
+            danger=True,
+        ):
+            return
+        self._set_busy(True, f"正在把「{name}」移到回收站 ...")
+
+        def work():
+            from ..core import startup_log
+
+            service = self._get_native_service()
+            if service is None:
+                raise AppError(
+                    "E046",
+                    "Overtone 原生后端未就绪",
+                    hint="确认便携包包含 payload\\timbre\\timbre.exe",
+                )
+            removed = service.delete_mods([mod_id])
+            startup_log.log(
+                f"mod-delete: 已移到回收站 id={mod_id} name={name} removed={removed}"
+            )
+            return {"name": name, "removed": removed}
+
+        self._thread(work, self._native_delete_done, self._action_failed)
+
+    def _native_delete_done(self, data) -> None:
+        self._set_busy(False)
+        name = ""
+        if isinstance(data, dict):
+            name = str(data.get("name") or "")
+        try:
+            self.banner.configure(
+                text=f"已将「{name}」移到回收站。" if name else "已移到回收站。",
+                text_color=T.SUCCESS,
+            )
+        except Exception:
+            pass
+        self.refresh()
+
+    def _legacy_delete_mod(self, mod: dict[str, object]) -> None:
+        if self._busy or self._library is None:
+            return
+        relative = str(mod.get("relative") or "")
+        if not relative:
+            return
+        root = Path(self._library.root)
+        target = root / relative
+        if not self._inside_root(target, root):
+            self.banner.configure(
+                text="Mod 路径不在 Mod 库内，已取消删除。", text_color=T.DANGER
+            )
+            return
+        name = str(mod.get("name") or mod.get("folder") or target.name)
+        if not ask_confirm(
+            self,
+            "删除 Mod",
+            f"将把「{name}」移到回收站，并从 Overtone 库中移除。\n\n继续吗？",
+            confirm_text="移到回收站",
+            cancel_text="取消",
+            danger=True,
+        ):
+            return
+        self._set_busy(True, f"正在把「{name}」移到回收站 ...")
+
+        def work():
+            from ..core.recycle import send_to_recycle_bin
+
+            if not send_to_recycle_bin(target):
+                raise AppError(
+                    "E046",
+                    f"移到回收站失败：{name}",
+                    hint="确认文件夹没有被其他程序占用后重试",
+                )
+            try:
+                self._library.sync_from_prefix()
+            except Exception:
+                pass
+            return name
+
+        self._thread(work, self._legacy_delete_done, self._action_failed)
+
+    def _legacy_delete_done(self, name) -> None:
+        self._set_busy(False)
+        try:
+            self.banner.configure(
+                text=f"已将「{name}」移到回收站。", text_color=T.SUCCESS
+            )
+        except Exception:
+            pass
+        self.refresh()
 
     def _failed(self, exc: Exception) -> None:
         if not self._alive():
