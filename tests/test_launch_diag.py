@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import itertools
 import unittest
 from types import SimpleNamespace
 from unittest import mock
@@ -113,6 +114,39 @@ class LaunchDiagnosticsTests(unittest.TestCase):
         ):
             overtone_mode._watch_pid_exit(123, "Client-Win64-Shipping.exe", 0.0)
         self.assertIn("exit_code=7", logs[-1])
+
+    def test_detect_client_restart_loop_spots_three_pids(self) -> None:
+        ticks = {"value": 0.0}
+
+        def monotonic():
+            ticks["value"] += 0.1
+            return ticks["value"]
+
+        with mock.patch.object(
+            overtone_mode,
+            "_client_pids",
+            side_effect=[[100], [100, 101], [100, 101, 102]],
+        ), mock.patch.object(
+            overtone_mode.time, "monotonic", side_effect=monotonic
+        ), mock.patch.object(overtone_mode.time, "sleep"):
+            churn, pids = overtone_mode._detect_client_restart_loop(
+                100, window=2.5
+            )
+        self.assertTrue(churn)
+        self.assertEqual(pids, [100, 101, 102])
+
+    def test_detect_client_restart_loop_accepts_stable_process(self) -> None:
+        ticks = itertools.count(0.0, 0.1)
+        with mock.patch.object(
+            overtone_mode, "_client_pids", return_value=[100]
+        ), mock.patch.object(
+            overtone_mode.time, "monotonic", side_effect=lambda: next(ticks)
+        ), mock.patch.object(overtone_mode.time, "sleep"):
+            churn, pids = overtone_mode._detect_client_restart_loop(
+                100, window=0.5
+            )
+        self.assertFalse(churn)
+        self.assertEqual(pids, [100])
 
     def test_processes_text_returns_json_rows(self) -> None:
         fake = SimpleNamespace(

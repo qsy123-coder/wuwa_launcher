@@ -1035,6 +1035,98 @@ def _ensure_game_process_watch() -> None:
     ).start()
 
 
+def _client_pids() -> list[int]:
+    pids: list[int] = []
+    for row in _game_process_rows():
+        if (str(row.get("name") or "").lower()) == "client-win64-shipping.exe":
+            try:
+                pids.append(int(row.get("pid") or 0))
+            except (TypeError, ValueError):
+                continue
+    return sorted(pid for pid in pids if pid)
+
+
+def _wait_native_game_process(timeout: float) -> tuple[bool, int | None]:
+    """Wait until Client-Win64-Shipping.exe exists (same rules as before)."""
+    from .launcher import GAME_PROCESS, WRAPPER_PROCESS, LaunchService
+
+    started_at = time.monotonic()
+    deadline = started_at + float(timeout)
+    wrapper_seen = False
+    wrapper_gone_at: float | None = None
+    started = False
+    while time.monotonic() < deadline:
+        names = LaunchService._process_names()
+        if GAME_PROCESS in names:
+            started = True
+            break
+        if WRAPPER_PROCESS in names:
+            wrapper_seen = True
+            wrapper_gone_at = None
+        elif wrapper_seen:
+            if wrapper_gone_at is None:
+                wrapper_gone_at = time.monotonic()
+            elif time.monotonic() - wrapper_gone_at > 20.0:
+                break
+        elif time.monotonic() - started_at > 90.0:
+            break
+        time.sleep(1.0)
+    if not started:
+        return False, None
+    pids = _client_pids()
+    if pids:
+        return True, pids[0]
+    for process in psutil.process_iter(["name", "pid"]):
+        try:
+            if (process.info.get("name") or "").lower() == GAME_PROCESS:
+                return True, int(process.info.get("pid") or 0) or None
+        except Exception:
+            continue
+    return True, None
+
+
+def _detect_client_restart_loop(
+    first_pid: int | None, window: float = 2.5
+) -> tuple[bool, list[int]]:
+    """Detect the wrapper's rapid Client self-restart chain.
+
+    On PC1-20-213 the UE bootstrap ``Wuthering Waves.exe`` strips
+    ``-dx12``/``-d3d12`` from the Client command line; the Client then spawns
+    a new copy of itself every ~0.5 s and exits with code 0 after ~2.4 s
+    without ever creating a window.  Three distinct PIDs inside *window*
+    seconds is enough to recognise it; a normal launch has one stable PID.
+    """
+    seen: set[int] = set()
+    if first_pid:
+        seen.add(int(first_pid))
+    first_gone = False
+    deadline = time.monotonic() + max(0.1, float(window))
+    while time.monotonic() < deadline:
+        current = set(_client_pids())
+        seen.update(current)
+        if first_pid and int(first_pid) not in current:
+            first_gone = True
+        if len(seen) >= 3:
+            return True, sorted(seen)
+        time.sleep(0.25)
+    return bool(first_gone and len(seen) >= 2), sorted(seen)
+
+
+def _wait_launch_run(
+    log_path: Path | None, offset: int, timeout: float = 45.0
+) -> dict[str, str] | None:
+    run: dict[str, str] | None = None
+    deadline = time.monotonic() + float(timeout)
+    while time.monotonic() < deadline:
+        text, _ = read_new_log(log_path, offset)
+        if text:
+            run = parse_run_line(text)
+            if run:
+                break
+        time.sleep(0.5)
+    return run
+
+
 @dataclass
 class OvertoneStatus:
     deployed: bool
@@ -1622,27 +1714,7 @@ class OvertoneLauncher:
 
         if on_status:
             on_status("已请求启动，等待 Client-Win64-Shipping.exe ...")
-        started_at = time.monotonic()
-        deadline = started_at + float(timeout)
-        wrapper_seen = False
-        wrapper_gone_at: float | None = None
-        started = False
-        while time.monotonic() < deadline:
-            names = LaunchService._process_names()
-            if GAME_PROCESS in names:
-                started = True
-                break
-            if "wuthering waves.exe" in names:
-                wrapper_seen = True
-                wrapper_gone_at = None
-            elif wrapper_seen:
-                if wrapper_gone_at is None:
-                    wrapper_gone_at = time.monotonic()
-                elif time.monotonic() - wrapper_gone_at > 20.0:
-                    break
-            elif time.monotonic() - started_at > 90.0:
-                break
-            time.sleep(1.0)
+        started, pid = _wait_native_game_process(timeout)
         if not started:
             raise AppError(
                 ErrorCode.GAME_START_TIMEOUT,
@@ -1650,28 +1722,117 @@ class OvertoneLauncher:
                 hint="确认 UAC 已允许；也可先打开一次官方启动器",
                 detail=f"native deploy steps={TimbreService.deploy_lines(steps)}",
             )
-
-        pid = None
-        for process in psutil.process_iter(["name", "pid"]):
-            try:
-                if (process.info.get("name") or "").lower() == GAME_PROCESS:
-                    pid = process.info.get("pid")
-                    break
-            except Exception:
-                continue
         _log_game_process_snapshot(f"after_play pid={pid}")
-
         if on_status:
             on_status("游戏已启动，等待 Overtone 日志 ...")
-        run: dict[str, str] | None = None
-        log_deadline = time.monotonic() + 45.0
-        while time.monotonic() < log_deadline:
-            text, _ = read_new_log(self.log_path, log_offset)
-            if text:
-                run = parse_run_line(text)
-                if run:
-                    break
-            time.sleep(0.5)
+        run: dict[str, str] | None = _wait_launch_run(
+            self.log_path, log_offset, 45.0
+        )
+
+        if stop_direct:
+            churn, churn_pids = False, [pid] if pid else []
+        else:
+            churn, churn_pids = _detect_client_restart_loop(pid, 2.5)
+            startup_log.log(
+                f"overtone-native: 启动早期检查 pid={pid} "
+                f"churn={churn} pids={churn_pids}"
+            )
+        if churn:
+            from .process_guard import ProcessGuard
+
+            startup_log.log(
+                "overtone-native: 检测到 wrapper 启动后客户端反复重启/退出 "
+                f"（pids={churn_pids}），改用直启客户端 "
+                "start_client_directly=true 重试",
+                "WARNING",
+            )
+            if on_status:
+                on_status("检测到客户端反复重启，正在改用直启模式重试 ...")
+            try:
+                guard = ProcessGuard()
+                stopped: list[int] = []
+                for _ in range(10):
+                    stopped += guard.stop()
+                    if guard.wait_stopped(1.0):
+                        break
+                startup_log.log(
+                    "overtone-native: 已结束反复重启的游戏进程 "
+                    f"{sorted(set(stopped))}"
+                )
+            except Exception as exc:  # noqa: BLE001
+                startup_log.log(
+                    f"overtone-native: 结束旧游戏进程失败: {exc}",
+                    "WARNING",
+                )
+            try:
+                direct_state = service.update_runtime_launcher(
+                    start_client_directly=True
+                )
+                stop_direct = True
+                startup_log.log(
+                    "overtone-native: 已设置 start_client_directly=true "
+                    + json.dumps(direct_state, ensure_ascii=False, default=str)
+                )
+            except TimbreError as exc:
+                raise AppError(
+                    ErrorCode.GAME_START_TIMEOUT,
+                    "切换直启客户端失败",
+                    detail=str(exc),
+                ) from exc
+            log_offset = (
+                self.log_path.stat().st_size
+                if self.log_path and self.log_path.is_file()
+                else 0
+            )
+            try:
+                play_result = service.play()
+                startup_log.log(
+                    "overtone-native: 直启 play_game 返回="
+                    + json.dumps(
+                        play_result, ensure_ascii=False, default=str
+                    )[:2000]
+                )
+            except TimbreUnavailable as exc:
+                raise AppError(
+                    ErrorCode.GAME_START_TIMEOUT,
+                    "直启客户端失败（Timbre 原生连接中断）",
+                    detail=str(exc),
+                ) from exc
+            except TimbreCommandError as exc:
+                raise AppError(
+                    ErrorCode.GAME_START_TIMEOUT,
+                    f"直启客户端失败：{exc.message}",
+                    detail=exc.raw or str(exc),
+                ) from exc
+            started, pid = _wait_native_game_process(timeout)
+            if not started:
+                raise AppError(
+                    ErrorCode.GAME_START_TIMEOUT,
+                    "直启后游戏未在限定时间内启动",
+                    hint="请导出诊断包查看 startup.log / overtone.log",
+                    detail=f"direct pids={_client_pids()}",
+                )
+            _log_game_process_snapshot(f"after_direct pid={pid}")
+            if on_status:
+                on_status("直启客户端已启动，等待 Overtone 日志 ...")
+            run = _wait_launch_run(self.log_path, log_offset, 45.0)
+            churn2, churn_pids2 = _detect_client_restart_loop(pid, 2.5)
+            startup_log.log(
+                f"overtone-native: 直启早期检查 pid={pid} "
+                f"churn={churn2} pids={churn_pids2}"
+            )
+            if churn2:
+                startup_log.log(
+                    "overtone-native: 直启后仍检测到客户端反复重启",
+                    "ERROR",
+                )
+                raise AppError(
+                    ErrorCode.GAME_START_TIMEOUT,
+                    "Overtone 客户端反复重启，未能进入游戏",
+                    hint="请导出诊断包查看 startup.log / overtone.log",
+                    detail=f"direct pids={churn_pids2}",
+                )
+
         if on_status:
             if run:
                 on_status(f"Overtone {run['version']} 已注入（PID {run['pid']}）")
