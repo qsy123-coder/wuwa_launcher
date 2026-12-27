@@ -61,6 +61,7 @@ The payload is byte-identical to the files Overtone 26.1224.0 deploys itself.
 from __future__ import annotations
 
 import atexit
+import json
 import os
 import re
 import tempfile
@@ -825,6 +826,215 @@ def parse_run_line(text: str) -> dict[str, str] | None:
     }
 
 
+_GAME_PROCESS_NAMES = {
+    "client-win64-shipping.exe",
+    "wuthering waves.exe",
+}
+_GAME_WATCH_LOCK = threading.Lock()
+_GAME_WATCH_STARTED = False
+
+
+def _process_row(process: psutil.Process) -> dict[str, object]:
+    try:
+        info = process.info
+        created = info.get("create_time")
+        return {
+            "pid": int(info.get("pid") or 0),
+            "ppid": info.get("ppid"),
+            "name": info.get("name") or "",
+            "exe": info.get("exe") or "",
+            "cmdline": " ".join(
+                str(item) for item in (info.get("cmdline") or [])
+            )[:500],
+            "created": (
+                time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(created))
+                if created
+                else ""
+            ),
+        }
+    except (psutil.Error, OSError, ValueError, TypeError):
+        return {}
+
+
+def _parent_info(pid: object) -> dict[str, object]:
+    try:
+        parent = psutil.Process(int(pid or 0))
+        return {
+            "pid": parent.pid,
+            "name": parent.name(),
+            "exe": parent.exe(),
+            "cmdline": " ".join(parent.cmdline())[:300],
+        }
+    except Exception as exc:  # noqa: BLE001
+        return {"pid": pid, "error": f"{type(exc).__name__}: {exc}"}
+
+
+def _game_process_rows() -> list[dict[str, object]]:
+    rows: list[dict[str, object]] = []
+    try:
+        iterator = psutil.process_iter(
+            ["pid", "ppid", "name", "exe", "cmdline", "create_time"]
+        )
+    except Exception:  # noqa: BLE001
+        return rows
+    for process in iterator:
+        try:
+            name = (process.info.get("name") or "").lower()
+            if name not in _GAME_PROCESS_NAMES:
+                continue
+        except (psutil.Error, OSError):
+            continue
+        row = _process_row(process)
+        if row:
+            rows.append(row)
+    rows.sort(key=lambda item: int(item.get("pid") or 0))
+    return rows
+
+
+def _visible_windows_for(pids: set[int]) -> list[dict[str, object]]:
+    if os.name != "nt" or not pids:
+        return []
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.windll.user32
+        enum_proc = ctypes.WINFUNCTYPE(
+            wintypes.BOOL, wintypes.HWND, wintypes.LPARAM
+        )
+        found: list[dict[str, object]] = []
+
+        def callback(hwnd, _lparam):  # type: ignore[no-untyped-def]
+            pid = wintypes.DWORD()
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            if int(pid.value) in pids and user32.IsWindowVisible(hwnd):
+                length = user32.GetWindowTextLengthW(hwnd)
+                title = ctypes.create_unicode_buffer(length + 2)
+                user32.GetWindowTextW(hwnd, title, length + 2)
+                cls = ctypes.create_unicode_buffer(256)
+                user32.GetClassNameW(hwnd, cls, 256)
+                found.append(
+                    {
+                        "pid": int(pid.value),
+                        "title": title.value,
+                        "class": cls.value,
+                    }
+                )
+            return True
+
+        user32.EnumWindows(enum_proc(callback), 0)
+        return found
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def _log_game_process_snapshot(tag: str) -> None:
+    try:
+        rows = _game_process_rows()
+        windows = _visible_windows_for(
+            {int(item["pid"]) for item in rows if item.get("pid")}
+        )
+        startup_log.log(
+            f"overtone-native: 进程快照[{tag}] count={len(rows)} "
+            f"windows={json.dumps(windows, ensure_ascii=False)} "
+            f"rows={json.dumps(rows, ensure_ascii=False)[:4000]}"
+        )
+    except Exception as exc:  # noqa: BLE001
+        startup_log.log(
+            f"overtone-native: 进程快照失败 {type(exc).__name__}: {exc}",
+            "WARNING",
+        )
+
+
+def _watch_pid_exit(pid: int, name: str, started: float) -> None:
+    try:
+        process = psutil.Process(pid)
+        code = process.wait(timeout=300)
+        startup_log.log(
+            f"overtone-native: 进程退出 pid={pid} name={name} "
+            f"exit_code={code} lived={time.monotonic() - started:.2f}s"
+        )
+    except psutil.TimeoutExpired:
+        pass
+    except psutil.NoSuchProcess:
+        startup_log.log(
+            f"overtone-native: 进程已消失 pid={pid} name={name} "
+            f"lived={time.monotonic() - started:.2f}s"
+        )
+    except Exception as exc:  # noqa: BLE001
+        startup_log.log(
+            f"overtone-native: 等待进程退出失败 pid={pid}: "
+            f"{type(exc).__name__}: {exc}",
+            "WARNING",
+        )
+
+
+def _game_process_watch_loop(duration: float = 300.0) -> None:
+    started = time.monotonic()
+    startup_log.log(
+        f"overtone-native: 游戏进程监视启动 duration={duration:.0f}s"
+    )
+    seen: dict[int, dict[str, object]] = {}
+    spawn_count = 0
+    window_keys: set[tuple[int, str]] = set()
+    for row in _game_process_rows():
+        pid = int(row.get("pid") or 0)
+        if pid:
+            seen[pid] = row
+    _log_game_process_snapshot("watch-start")
+    while time.monotonic() - started < duration:
+        current_rows = _game_process_rows()
+        current = {int(row.get("pid") or 0): row for row in current_rows}
+        for pid, row in current.items():
+            if pid in seen:
+                continue
+            seen[pid] = row
+            spawn_count += 1
+            if spawn_count <= 80:
+                enriched = dict(row)
+                enriched["parent"] = _parent_info(row.get("ppid"))
+                startup_log.log(
+                    "overtone-native: 进程出现 "
+                    + json.dumps(enriched, ensure_ascii=False)
+                )
+            threading.Thread(
+                target=_watch_pid_exit,
+                args=(pid, str(row.get("name") or ""), time.monotonic()),
+                name=f"overtone-wait-{pid}",
+                daemon=True,
+            ).start()
+        for pid in list(seen):
+            if pid not in current:
+                seen.pop(pid, None)
+        if current:
+            for window in _visible_windows_for(set(current)):
+                key = (int(window["pid"]), str(window["title"]))
+                if key not in window_keys:
+                    window_keys.add(key)
+                    startup_log.log(
+                        "overtone-native: 游戏窗口出现 "
+                        + json.dumps(window, ensure_ascii=False)
+                    )
+        time.sleep(0.25)
+    startup_log.log(
+        "overtone-native: 游戏进程监视结束 "
+        f"共出现={spawn_count} 仍在={len(_game_process_rows())}"
+    )
+
+
+def _ensure_game_process_watch() -> None:
+    global _GAME_WATCH_STARTED
+    with _GAME_WATCH_LOCK:
+        if _GAME_WATCH_STARTED:
+            return
+        _GAME_WATCH_STARTED = True
+    threading.Thread(
+        target=_game_process_watch_loop,
+        name="overtone-game-watch",
+        daemon=True,
+    ).start()
+
+
 @dataclass
 class OvertoneStatus:
     deployed: bool
@@ -1321,9 +1531,18 @@ class OvertoneLauncher:
         else:
             selected = requested or "sd"
         explicit = user_set and bool(requested)
+        startup_log.log(
+            "overtone-native: 档位选择 "
+            f"requested={requested or '-'} chosen={chosen or '-'} "
+            f"selected={selected} explicit={explicit} user_set={user_set} "
+            f"follow_game={bool(follow_game)}"
+        )
         if explicit:
             try:
                 service.set_tier(selected)
+                startup_log.log(
+                    f"overtone-native: keep_play_tier 已调用 tier={selected}"
+                )
             except TimbreError as exc:
                 raise AppError(
                     ErrorCode.SWITCH_FAILED,
@@ -1343,6 +1562,17 @@ class OvertoneLauncher:
                     f"overtone-native: 设置直启失败（继续默认封装启动）: {exc}",
                     "WARNING",
                 )
+        try:
+            pre_launcher = service.runtime_launcher()
+            startup_log.log(
+                "overtone-native: runtime_launcher(启动前)="
+                + json.dumps(pre_launcher, ensure_ascii=False, default=str)
+            )
+        except TimbreError as exc:
+            startup_log.log(
+                f"overtone-native: 读取启动前 runtime_launcher 失败: {exc}",
+                "WARNING",
+            )
 
         log_offset = (
             self.log_path.stat().st_size
@@ -1363,8 +1593,19 @@ class OvertoneLauncher:
                 "Overtone 运行时部署失败（Timbre 原生）",
                 detail=str(play_error),
             ) from play_error
+        startup_log.log(
+            "overtone-native: 调用 play_game deploy_steps="
+            + json.dumps(steps, ensure_ascii=False, default=str)[:2000]
+        )
         try:
             play_result = service.play()
+            startup_log.log(
+                "overtone-native: play_game 返回="
+                + json.dumps(play_result, ensure_ascii=False, default=str)[
+                    :2000
+                ]
+            )
+            _ensure_game_process_watch()
         except TimbreUnavailable as exc:
             raise AppError(
                 ErrorCode.GAME_START_TIMEOUT,
@@ -1418,6 +1659,7 @@ class OvertoneLauncher:
                     break
             except Exception:
                 continue
+        _log_game_process_snapshot(f"after_play pid={pid}")
 
         if on_status:
             on_status("游戏已启动，等待 Overtone 日志 ...")
@@ -1440,6 +1682,14 @@ class OvertoneLauncher:
             launcher_state = service.runtime_launcher()
         except TimbreError:
             launcher_state = {}
+        startup_log.log(
+            "overtone-native: runtime_launcher(启动后)="
+            + json.dumps(launcher_state, ensure_ascii=False, default=str)
+        )
+        startup_log.log(
+            f"overtone-native: launch_result pid={pid} run="
+            + json.dumps(run, ensure_ascii=False)
+        )
         launch_args = str(launcher_state.get("launch_arguments") or "")
         return {
             "mode": "overtone",

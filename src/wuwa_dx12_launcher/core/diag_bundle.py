@@ -35,7 +35,7 @@ if TYPE_CHECKING:
     from ..app import Application
 
 _MAX_COPY = 8 * 1024 * 1024
-_LOG_SUFFIXES = {".log", ".txt", ".json"}
+_LOG_SUFFIXES = {".log", ".txt", ".json", ".xml"}
 
 
 # --------------------------------------------------------------------- utils
@@ -222,6 +222,18 @@ def _log_sources(app: Any | None) -> list[tuple[Path, str]]:
         # graphics API / DLSS feature it created.
         for item in sorted(_iter_dir(Path(game) / "Client" / "Saved" / "Logs"))[-2:]:
             add(item, "game")
+        for item in sorted(
+            _iter_dir(Path(game) / "Client" / "Saved" / "Crashes")
+        )[-12:]:
+            add(item, "crash")
+        crashes = Path(game) / "Client" / "Saved" / "Crashes"
+        try:
+            if crashes.is_dir():
+                for item in sorted(crashes.rglob("*"))[:12]:
+                    if item.is_file():
+                        add(item, "crash")
+        except OSError:
+            pass
         # DX12 add-on output lives only in Win64; without it a failed DX12
         # launch cannot be explained from the bundle.
         for name in (
@@ -237,8 +249,17 @@ def _log_sources(app: Any | None) -> list[tuple[Path, str]]:
         # Overtone's own run log says whether the host injected and how many
         # mods the profile chose; Timbre's log says whether intake described
         # the new mods.  Neither is under the launcher's data folder.
-        add(Path(local) / "Overtone" / "wuwa" / "overtone.log", "overtone")
-        add(Path(local) / "Overtone" / "timbre.log", "timbre")
+        overtone_dir = Path(local) / "Overtone"
+        add(overtone_dir / "wuwa" / "overtone.log", "overtone")
+        add(overtone_dir / "timbre.log", "timbre")
+        for item in _iter_dir(overtone_dir):
+            add(item, "overtone")
+        for item in _iter_dir(overtone_dir / "wuwa"):
+            add(item, "overtone")
+        for item in _iter_dir(
+            Path(local) / "CrashReportClient" / "Saved" / "Logs"
+        ):
+            add(item, "crash")
     return found
 
 
@@ -601,6 +622,77 @@ def _system_text() -> str:
     return "\n".join(lines)
 
 
+def _processes_text() -> str:
+    """One JSON row per process with parent, exe and command line."""
+    rows: list[str] = []
+    try:
+        import psutil
+
+        for process in psutil.process_iter(
+            [
+                "pid",
+                "ppid",
+                "name",
+                "exe",
+                "cmdline",
+                "create_time",
+                "username",
+            ]
+        ):
+            try:
+                info = process.info
+                created = info.get("create_time")
+                rows.append(
+                    json.dumps(
+                        {
+                            "pid": info.get("pid"),
+                            "ppid": info.get("ppid"),
+                            "name": info.get("name"),
+                            "exe": info.get("exe") or "",
+                            "cmdline": " ".join(
+                                str(item) for item in (info.get("cmdline") or [])
+                            )[:500],
+                            "created": (
+                                datetime.fromtimestamp(created).isoformat(
+                                    timespec="seconds"
+                                )
+                                if created
+                                else ""
+                            ),
+                            "username": info.get("username") or "",
+                        },
+                        ensure_ascii=False,
+                        default=str,
+                    )
+                )
+            except (psutil.Error, OSError, ValueError, TypeError):
+                continue
+    except Exception as exc:  # noqa: BLE001
+        return f"<psutil unavailable: {type(exc).__name__}: {exc}>"
+    return "\n".join(rows)
+
+
+def _events_text() -> str:
+    """Recent Windows Application events (game crashes / process exits)."""
+    if os.name != "nt":
+        return "(not Windows)"
+    script = (
+        "$since=(Get-Date).AddMinutes(-30);"
+        "try {"
+        "Get-WinEvent -FilterHashtable @{LogName='Application';StartTime=$since} "
+        "-ErrorAction SilentlyContinue | "
+        "Where-Object { ($_.Level -ge 1 -and $_.Level -le 3) -or "
+        "$_.ProviderName -match 'Application Error|Application Hang|"
+        "Windows Error Reporting' } | "
+        "Select-Object -First 100 TimeCreated,ProviderName,Id,"
+        "LevelDisplayName,Message | Format-List"
+        "} catch { $_ | Out-String }"
+    )
+    return _run(
+        ["powershell", "-NoProfile", "-Command", script], timeout=25.0
+    )
+
+
 def _wwmi_text(app: Any | None) -> str:
     """WWMI layout + d3dx.ini switches, so a silent 3DMigoto is visible."""
     lines = ["WWMI layout:"]
@@ -772,18 +864,27 @@ def _files_json(app: Any | None) -> str:
         wwmi_dir = _attr(config, "wwmi_dir", "") or ""
         xxmi_exe = _attr(config, "xxmi_exe", "") or ""
         if game_root:
+            game_path = Path(game_root)
             paths.extend(
                 [
-                    Path(game_root),
-                    Path(game_root) / "Wuthering Waves.exe",
-                    Path(game_root) / "Client" / "Binaries" / "Win64",
-                    Path(game_root)
+                    game_path,
+                    game_path / "Wuthering Waves.exe",
+                    game_path / "launcherDownloadConfig.json",
+                    game_path / "Client" / "Binaries" / "Win64",
+                    game_path
                     / "Client"
                     / "Saved"
                     / "Config"
                     / "WindowsNoEditor"
                     / "Engine.ini",
-                    Path(game_root) / "Client" / "Config" / "UserEngine.ini",
+                    game_path / "Client" / "Config" / "UserEngine.ini",
+                    game_path / "Client" / "Saved" / "Logs",
+                    game_path / "Client" / "Saved" / "Crashes",
+                    game_path
+                    / "Client"
+                    / "Binaries"
+                    / "Win64"
+                    / "CrashSightLog",
                 ]
             )
         if wwmi_dir:
@@ -804,8 +905,53 @@ def _files_json(app: Any | None) -> str:
         paths.extend(
             [Path(_attr(portable, "payload", ".")), Path(_attr(portable, "data", "."))]
         )
+    appdata = os.environ.get("APPDATA")
+    if appdata:
+        paths.extend(
+            [
+                Path(appdata) / "com.timbre.app" / "games" / "wuwa" / "config.json",
+                Path(appdata) / "Overtone" / "settings.ini",
+                Path(appdata) / "Overtone" / "payload.ini",
+                Path(appdata) / "com.timbre.app" / "releases" / "kept.toml",
+            ]
+        )
+    local = os.environ.get("LOCALAPPDATA")
+    if local:
+        paths.extend(
+            [
+                Path(local) / "Overtone",
+                Path(local) / "Overtone" / "wuwa",
+                Path(local) / "CrashReportClient" / "Saved" / "Logs",
+            ]
+        )
     for path in paths:
         lines.append(json.dumps(_file_info(path), ensure_ascii=False))
+        try:
+            if path.is_dir():
+                entries: list[dict[str, object]] = []
+                for child in sorted(path.iterdir())[:40]:
+                    try:
+                        stat = child.stat()
+                        entries.append(
+                            {
+                                "name": child.name,
+                                "is_dir": child.is_dir(),
+                                "size": stat.st_size,
+                                "mtime": datetime.fromtimestamp(
+                                    stat.st_mtime
+                                ).isoformat(timespec="seconds"),
+                            }
+                        )
+                    except OSError as exc:
+                        entries.append({"name": child.name, "error": str(exc)})
+                lines.append(
+                    json.dumps(
+                        {"dir_listing": str(path), "entries": entries},
+                        ensure_ascii=False,
+                    )
+                )
+        except OSError:
+            pass
     return "\n".join(lines)
 
 
@@ -822,6 +968,8 @@ def _readme(reason: str, sources: list[tuple[Path, str]]) -> str:
             "  python.txt     解释器、依赖、tkinter、环境变量（密钥类已脱敏）",
             "  probe.txt      系统/显卡/杀软探测与路径检查",
             "  system.txt     进程列表",
+            "  processes.txt  进程父子关系、exe 与命令行（每行一个 JSON）",
+            "  events.txt     Windows 应用程序事件日志（崩溃/进程退出）",
             "  files.json     关键文件存在性与大小",
             "  nvidia-sm.txt  英伟达 AI 插帧（Smooth Motion）是否进入游戏进程",
             "  wwmi.txt       WWMI 目录结构、d3dx.ini 关键开关、Mod 数量",
@@ -1124,6 +1272,8 @@ def build_diagnostics(
 
     _safe_json(stage / "summary.json", _summary(app, reason, stage))
     _safe_write(stage / "system.txt", _system_text())
+    _safe_write(stage / "processes.txt", _processes_text())
+    _safe_write(stage / "events.txt", _events_text())
     _safe_write(stage / "python.txt", _python_text())
     _safe_write(stage / "probe.txt", _probe_text(app))
     _safe_write(stage / "files.json", _files_json(app))
@@ -1160,8 +1310,33 @@ def build_diagnostics(
             )
     appdata = os.environ.get("APPDATA")
     if appdata:
-        config_entries.append(
-            (Path(appdata) / "Overtone" / "settings.ini", "Overtone-settings.ini")
+        config_entries.extend(
+            [
+                (Path(appdata) / "Overtone" / "settings.ini", "Overtone-settings.ini"),
+                (Path(appdata) / "Overtone" / "payload.ini", "Overtone-payload.ini"),
+                (
+                    Path(appdata) / "com.timbre.app" / "games" / "wuwa" / "config.json",
+                    "Timbre-wuwa-config.json",
+                ),
+                (
+                    Path(appdata) / "com.timbre.app" / "releases" / "kept.toml",
+                    "Overtone-kept.toml",
+                ),
+            ]
+        )
+    game_root = _attr(_attr(app, "config", None), "game_root", "") or ""
+    if game_root:
+        config_entries.extend(
+            [
+                (
+                    Path(game_root) / "Client" / "Config" / "UserEngine.ini",
+                    "UserEngine.ini",
+                ),
+                (
+                    Path(game_root) / "launcherDownloadConfig.json",
+                    "launcherDownloadConfig.json",
+                ),
+            ]
         )
     local_appdata = os.environ.get("LOCALAPPDATA")
     if local_appdata:
