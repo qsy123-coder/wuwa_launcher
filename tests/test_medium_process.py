@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import ctypes
+import os
 import unittest
+from ctypes import wintypes
 from types import SimpleNamespace
 from unittest import mock
 
@@ -144,6 +147,23 @@ class SpawnMediumTests(unittest.TestCase):
         self.assertIn("进程已提权", messages)
         self.assertIn("同会话中权限候选进程 0 个", messages)
         self.assertIn("exit_code=1", messages)
+
+    @unittest.skipUnless(os.name == "nt", "Windows only")
+    def test_synthesized_token_has_user_default_dacl(self):
+        mp._configure()
+        token, error = mp._synthesized_medium_token()
+        self.assertIsNotNone(token, error)
+        try:
+            ok, dacl_error = mp._apply_user_default_dacl(token)
+            self.assertTrue(ok, dacl_error)
+            size = wintypes.DWORD(0)
+            mp._advapi32.GetTokenInformation(
+                token, 6, None, 0, ctypes.byref(size)
+            )
+            self.assertGreater(size.value, 0)
+        finally:
+            if token:
+                mp._kernel32.CloseHandle(token)
 
 
 class LaunchElevationTests(unittest.TestCase):

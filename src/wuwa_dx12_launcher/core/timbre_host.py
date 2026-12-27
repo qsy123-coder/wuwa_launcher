@@ -196,36 +196,204 @@ def _token_summary() -> str:
         return f"unknown({type(exc).__name__}: {exc})"
 
 
-def _whoami_groups() -> str:
+def _run_capture_file(command: list[str], limit: int) -> str:
+    """Run *command* with NUL stdin and a temp file for stdout.
+
+    Restricted medium tokens derived from an elevated Administrator token can
+    fail ``CreatePipe`` with WinError 5 because the token default DACL does
+    not grant the caller; file redirection avoids Python's anonymous pipes
+    and passes ``stdin=DEVNULL`` so ``subprocess._get_handles`` never calls
+    ``CreatePipe`` either.
+    """
+    import locale
+    import tempfile
+
+    temp_path: str | None = None
     try:
-        result = subprocess.run(
-            ["whoami.exe", "/groups"],
-            capture_output=True,
-            timeout=5,
-            text=True,
-            errors="replace",
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        directory = startup_log.log_dir()
+        fd, temp_path = tempfile.mkstemp(
+            prefix="timbre-host-diag-",
+            suffix=".txt",
+            dir=str(directory) if directory is not None else None,
         )
-        text = (result.stdout or "") + (result.stderr or "")
-        return text.strip()[:4000] or f"<no output rc={result.returncode}>"
+        os.close(fd)
+        with open(temp_path, "wb") as sink:
+            result = subprocess.run(
+                command,
+                stdin=subprocess.DEVNULL,
+                stdout=sink,
+                stderr=subprocess.STDOUT,
+                timeout=5,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        with open(temp_path, "rb") as source:
+            raw = source.read(limit * 4)
+        text = raw.decode(
+            locale.getpreferredencoding(False) or "utf-8", errors="replace"
+        )
+        return text.strip()[:limit] or f"<no output rc={result.returncode}>"
     except Exception as exc:  # noqa: BLE001
         return f"<failed: {type(exc).__name__}: {exc}>"
+    finally:
+        if temp_path:
+            try:
+                os.unlink(temp_path)
+            except OSError:
+                pass
+
+
+def _whoami_groups() -> str:
+    return _run_capture_file(["whoami.exe", "/groups"], 4000)
 
 
 def _icacls(path: Path) -> str:
-    try:
-        result = subprocess.run(
-            ["icacls.exe", str(path)],
-            capture_output=True,
-            timeout=5,
-            text=True,
-            errors="replace",
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    return _run_capture_file(["icacls.exe", str(path)], 3000)
+
+
+class _NativeProcess:
+    """Minimal Popen-compatible wrapper around a Win32 process handle."""
+
+    def __init__(self, pid: int, handle) -> None:
+        self.pid = int(pid)
+        self._handle = handle
+        self._returncode: int | None = None
+        self._kernel32 = None
+
+    def _api(self):
+        if self._kernel32 is None:
+            import ctypes
+            from ctypes import wintypes
+
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel32.WaitForSingleObject.argtypes = [
+                wintypes.HANDLE,
+                wintypes.DWORD,
+            ]
+            kernel32.WaitForSingleObject.restype = wintypes.DWORD
+            kernel32.GetExitCodeProcess.argtypes = [
+                wintypes.HANDLE,
+                ctypes.POINTER(wintypes.DWORD),
+            ]
+            kernel32.GetExitCodeProcess.restype = wintypes.BOOL
+            kernel32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+            kernel32.TerminateProcess.restype = wintypes.BOOL
+            kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+            self._kernel32 = kernel32
+        return self._kernel32
+
+    def poll(self) -> int | None:
+        if self._returncode is not None:
+            return self._returncode
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            kernel32 = self._api()
+            if kernel32.WaitForSingleObject(self._handle, 0) == 0:
+                code = wintypes.DWORD(0)
+                if kernel32.GetExitCodeProcess(
+                    self._handle, ctypes.byref(code)
+                ):
+                    self._returncode = int(code.value)
+                else:
+                    self._returncode = -1
+        except Exception:  # noqa: BLE001
+            return None
+        return self._returncode
+
+    def wait(self, timeout: float | None = None) -> int:
+        import subprocess
+
+        kernel32 = self._api()
+        wait_ms = (
+            0xFFFFFFFF
+            if timeout is None
+            else max(0, int(float(timeout) * 1000))
         )
-        text = (result.stdout or "") + (result.stderr or "")
-        return text.strip()[:3000] or f"<no output rc={result.returncode}>"
-    except Exception as exc:  # noqa: BLE001
-        return f"<failed: {type(exc).__name__}: {exc}>"
+        wait = kernel32.WaitForSingleObject(self._handle, wait_ms)
+        if wait != 0:
+            raise subprocess.TimeoutExpired(f"pid={self.pid}", timeout)
+        return self.poll() if self.poll() is not None else -1
+
+    def terminate(self) -> None:
+        self._terminate()
+
+    def kill(self) -> None:
+        self._terminate()
+
+    def _terminate(self) -> None:
+        try:
+            self._api().TerminateProcess(self._handle, 1)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def __del__(self) -> None:
+        try:
+            if self._handle:
+                self._api().CloseHandle(self._handle)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _create_process_native(
+    exe: Path, cwd: Path, env: dict[str, str]
+) -> _NativeProcess:
+    """Start *exe* with CreateProcessW (no pipes, no Python handle setup)."""
+    import ctypes
+    from ctypes import wintypes
+
+    from . import medium_process
+
+    medium_process._configure()
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateProcessW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.LPWSTR,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        wintypes.BOOL,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        wintypes.LPCWSTR,
+        ctypes.POINTER(medium_process.STARTUPINFOW),
+        ctypes.POINTER(medium_process.PROCESS_INFORMATION),
+    ]
+    kernel32.CreateProcessW.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    startup = medium_process.STARTUPINFOW()
+    startup.cb = ctypes.sizeof(startup)
+    startup.dwFlags = 0x1
+    startup.wShowWindow = 0
+    info = medium_process.PROCESS_INFORMATION()
+    command_line = ctypes.create_unicode_buffer(f'"{exe}"')
+    block = medium_process._environment_block(env)
+    flags = (
+        medium_process._CREATE_UNICODE_ENVIRONMENT
+        | medium_process._CREATE_NO_WINDOW
+        | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    )
+    created = kernel32.CreateProcessW(
+        str(exe),
+        command_line,
+        None,
+        None,
+        False,
+        flags,
+        ctypes.byref(block),
+        str(cwd),
+        ctypes.byref(startup),
+        ctypes.byref(info),
+    )
+    if not created:
+        error = ctypes.get_last_error()
+        raise ctypes.WinError(error)
+    try:
+        if info.hThread:
+            kernel32.CloseHandle(info.hThread)
+    except Exception:  # noqa: BLE001
+        pass
+    return _NativeProcess(int(info.dwProcessId), info.hProcess)
 
 
 def _describe_path(path: Path) -> str:
@@ -293,6 +461,7 @@ def run_host(request_path: Path | str) -> int:
         kwargs: dict[str, object] = {
             "cwd": str(cwd),
             "env": env,
+            "stdin": subprocess.DEVNULL,
             "stdout": subprocess.DEVNULL,
             "stderr": subprocess.DEVNULL,
         }
@@ -306,9 +475,23 @@ def run_host(request_path: Path | str) -> int:
                 flags |= subprocess.CREATE_NEW_PROCESS_GROUP
             kwargs["creationflags"] = flags
         step = "popen_timbre"
+        native_used = False
         startup_log.log(f"timbre-host: 准备启动 Timbre exe={exe} cwd={cwd}")
-        proc = subprocess.Popen([str(exe)], **kwargs)  # type: ignore[arg-type]
-        startup_log.log(f"timbre-host: Timbre 进程已创建 pid={proc.pid}")
+        try:
+            proc = subprocess.Popen([str(exe)], **kwargs)  # type: ignore[arg-type]
+        except OSError as popen_exc:
+            startup_log.log(
+                "timbre-host: subprocess.Popen 失败 "
+                f"{type(popen_exc).__name__}: {popen_exc}，改用 CreateProcessW",
+                "WARNING",
+            )
+            step = "native_create_process"
+            native_used = True
+            proc = _create_process_native(exe, cwd, env)
+        startup_log.log(
+            f"timbre-host: Timbre 进程已创建 pid={proc.pid} 方式="
+            f"{'native' if native_used else 'popen'}"
+        )
         if hide:
             step = "hide_windows"
             try:

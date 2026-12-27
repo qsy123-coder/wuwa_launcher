@@ -31,8 +31,12 @@ _CREATE_UNICODE_ENVIRONMENT = 0x00000400
 _CREATE_NO_WINDOW = 0x08000000
 _TOKEN_ELEVATION = 20
 _TOKEN_INTEGRITY_LEVEL = 25
+_TOKEN_USER = 1
+_TOKEN_DEFAULT_DACL = 6
 _TOKEN_ADJUST_PRIVILEGES = 0x0020
 _TOKEN_ADJUST_DEFAULT = 0x0080
+_GENERIC_ALL_ACCESS = 0x10000000
+_ACL_REVISION = 2
 _SE_GROUP_INTEGRITY = 0x00000020
 _SE_PRIVILEGE_ENABLED = 0x00000002
 _DISABLE_MAX_PRIVILEGE = 0x00000001
@@ -57,6 +61,14 @@ class SID_AND_ATTRIBUTES(ctypes.Structure):
 
 class TOKEN_MANDATORY_LABEL(ctypes.Structure):
     _fields_ = [("Label", SID_AND_ATTRIBUTES)]
+
+
+class TOKEN_USER(ctypes.Structure):
+    _fields_ = [("User", SID_AND_ATTRIBUTES)]
+
+
+class TOKEN_DEFAULT_DACL(ctypes.Structure):
+    _fields_ = [("DefaultDacl", ctypes.c_void_p)]
 
 
 class LUID(ctypes.Structure):
@@ -222,6 +234,19 @@ def _configure() -> None:
     _advapi32.ConvertStringSidToSidW.restype = wintypes.BOOL
     _advapi32.GetLengthSid.argtypes = [ctypes.c_void_p]
     _advapi32.GetLengthSid.restype = wintypes.DWORD
+    _advapi32.InitializeAcl.argtypes = [
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        wintypes.DWORD,
+    ]
+    _advapi32.InitializeAcl.restype = wintypes.BOOL
+    _advapi32.AddAccessAllowedAce.argtypes = [
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+    ]
+    _advapi32.AddAccessAllowedAce.restype = wintypes.BOOL
     _advapi32.GetSidSubAuthorityCount.argtypes = [ctypes.c_void_p]
     _advapi32.GetSidSubAuthorityCount.restype = ctypes.POINTER(wintypes.BYTE)
     _advapi32.GetSidSubAuthority.argtypes = [
@@ -386,6 +411,76 @@ def _enable_privileges(*names: str) -> None:
             _kernel32.CloseHandle(token)
 
 
+def _apply_user_default_dacl(token) -> tuple[bool, str]:
+    """Give *token* a default DACL that includes its own user SID.
+
+    A restricted token derived from an elevated built-in Administrator token
+    can carry a default DACL that only names Administrators (which is now a
+    deny-only SID).  Creating anonymous pipes or other objects with the
+    default DACL then fails with WinError 5, breaking Python subprocess setup
+    inside the medium host.  Granting the token user's SID (plus SYSTEM) full
+    access restores the normal per-user default ACL.
+    """
+    size = wintypes.DWORD(0)
+    _advapi32.GetTokenInformation(
+        token, _TOKEN_USER, None, 0, ctypes.byref(size)
+    )
+    if not size.value:
+        return False, f"TokenUser size error={ctypes.get_last_error()}"
+    user_buf = ctypes.create_string_buffer(size.value)
+    if not _advapi32.GetTokenInformation(
+        token, _TOKEN_USER, user_buf, size.value, ctypes.byref(size)
+    ):
+        return False, f"TokenUser={ctypes.get_last_error()}"
+    user_sid = ctypes.cast(
+        user_buf, ctypes.POINTER(TOKEN_USER)
+    ).contents.User.Sid
+    if not user_sid:
+        return False, "TokenUser sid null"
+    system_sid = ctypes.c_void_p()
+    if not _advapi32.ConvertStringSidToSidW(
+        "S-1-5-18", ctypes.byref(system_sid)
+    ):
+        return False, f"ConvertStringSidToSid(SYSTEM)={ctypes.get_last_error()}"
+    acl = ctypes.create_string_buffer(256)
+    try:
+        if not _advapi32.InitializeAcl(
+            ctypes.byref(acl), len(acl), _ACL_REVISION
+        ):
+            return False, f"InitializeAcl={ctypes.get_last_error()}"
+        if not _advapi32.AddAccessAllowedAce(
+            ctypes.byref(acl),
+            _ACL_REVISION,
+            _GENERIC_ALL_ACCESS,
+            user_sid,
+        ):
+            return False, f"AddAccessAllowedAce(user)={ctypes.get_last_error()}"
+        if not _advapi32.AddAccessAllowedAce(
+            ctypes.byref(acl),
+            _ACL_REVISION,
+            _GENERIC_ALL_ACCESS,
+            system_sid,
+        ):
+            return False, f"AddAccessAllowedAce(system)={ctypes.get_last_error()}"
+        default_dacl = TOKEN_DEFAULT_DACL(
+            ctypes.cast(acl, ctypes.c_void_p)
+        )
+        if not _advapi32.SetTokenInformation(
+            token,
+            _TOKEN_DEFAULT_DACL,
+            ctypes.byref(default_dacl),
+            ctypes.sizeof(default_dacl),
+        ):
+            return (
+                False,
+                f"SetTokenInformation(TokenDefaultDacl)={ctypes.get_last_error()}",
+            )
+        return True, ""
+    finally:
+        if system_sid:
+            _kernel32.LocalFree(system_sid)
+
+
 def _synthesized_medium_token() -> tuple[wintypes.HANDLE | None, str]:
     """Create a restricted Medium-integrity token from the current token."""
     _enable_privileges(
@@ -441,6 +536,12 @@ def _synthesized_medium_token() -> tuple[wintypes.HANDLE | None, str]:
         finally:
             if sid_ptr:
                 _kernel32.LocalFree(sid_ptr)
+        dacl_ok, dacl_error = _apply_user_default_dacl(restricted)
+        if not dacl_ok:
+            _log_route(
+                f"medium-process: 设置派生令牌默认 DACL 失败：{dacl_error}",
+                "WARNING",
+            )
         return restricted, ""
     finally:
         if base:
