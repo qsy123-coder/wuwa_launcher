@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import itertools
+import os
 import unittest
 from types import SimpleNamespace
 from unittest import mock
@@ -147,6 +148,12 @@ class LaunchDiagnosticsTests(unittest.TestCase):
             )
         self.assertFalse(churn)
         self.assertEqual(pids, [100])
+
+    @unittest.skipUnless(os.name == "nt", "Windows only")
+    def test_process_token_summary_reports_elevation_and_integrity(self) -> None:
+        text = overtone_mode._process_token_summary(os.getpid())
+        self.assertIn("elevated=", text)
+        self.assertIn("integrity=", text)
 
     def test_processes_text_returns_json_rows(self) -> None:
         fake = SimpleNamespace(

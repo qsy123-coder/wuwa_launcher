@@ -35,7 +35,7 @@ if TYPE_CHECKING:
     from ..app import Application
 
 _MAX_COPY = 8 * 1024 * 1024
-_LOG_SUFFIXES = {".log", ".txt", ".json", ".xml"}
+_LOG_SUFFIXES = {".log", ".txt", ".json", ".xml", ".ini", ".bat"}
 
 
 # --------------------------------------------------------------------- utils
@@ -219,9 +219,29 @@ def _log_sources(app: Any | None) -> list[tuple[Path, str]]:
         for item in sorted(_iter_dir(win64 / "CrashSightLog"))[-3:]:
             add(item, "crash")
         # UE's own log says whether the engine reached rendering and which
-        # graphics API / DLSS feature it created.
-        for item in sorted(_iter_dir(Path(game) / "Client" / "Saved" / "Logs"))[-2:]:
+        # graphics API / DLSS feature it created.  Include the newest logs
+        # by mtime (cgsdk_.log is the Kuro SDK log and sorts before Client*).
+        logs_dir = Path(game) / "Client" / "Saved" / "Logs"
+        try:
+            recent_logs = sorted(
+                _iter_dir(logs_dir),
+                key=lambda p: p.stat().st_mtime,
+                reverse=True,
+            )[:6]
+        except OSError:
+            recent_logs = sorted(_iter_dir(logs_dir))[-2:]
+        for item in recent_logs:
             add(item, "game")
+        add(logs_dir / "cgsdk_.log", "game")
+        for sub in ("LauncherBridge", "PatchTemp", "Resources"):
+            try:
+                sub_dir = Path(game) / "Client" / "Saved" / sub
+                if sub_dir.is_dir():
+                    for item in sorted(sub_dir.rglob("*"))[:30]:
+                        if item.is_file():
+                            add(item, "launcher")
+            except OSError:
+                pass
         for item in sorted(
             _iter_dir(Path(game) / "Client" / "Saved" / "Crashes")
         )[-12:]:
@@ -684,7 +704,8 @@ def _events_text() -> str:
         "Where-Object { (($_.Level -ge 1 -and $_.Level -le 3) -or "
         "$_.ProviderName -match 'Application Error|Application Hang|"
         "Windows Error Reporting') -and "
-        "$_.ProviderName -ne 'VBScriptDeprecationAlert' } | "
+        "$_.ProviderName -ne 'VBScriptDeprecationAlert' -and "
+        "$_.ProviderName -ne 'Microsoft-Windows-Security-SPP' } | "
         "Select-Object -First 100 TimeCreated,ProviderName,Id,"
         "LevelDisplayName,Message | Format-List"
         "} catch { $_ | Out-String }"
@@ -880,7 +901,27 @@ def _files_json(app: Any | None) -> str:
                     / "Engine.ini",
                     game_path / "Client" / "Config" / "UserEngine.ini",
                     game_path / "Client" / "Saved" / "Logs",
+                    game_path / "Client" / "Saved" / "Logs" / "cgsdk_.log",
                     game_path / "Client" / "Saved" / "Crashes",
+                    game_path / "Client" / "Saved",
+                    game_path / "Client" / "Saved" / "PatchTemp",
+                    game_path / "Client" / "Saved" / "Resources",
+                    game_path / "Client" / "Saved" / "LauncherBridge",
+                    game_path / "Client" / "Saved" / "KRLauncherGameRestarting.lock",
+                    game_path
+                    / "Client"
+                    / "Saved"
+                    / "Config"
+                    / "WindowsNoEditor"
+                    / "GameUserSettings.ini",
+                    game_path
+                    / "Client"
+                    / "Saved"
+                    / "Config"
+                    / "WindowsNoEditor"
+                    / "Engine.ini",
+                    game_path / "Client" / "Resources",
+                    game_path / "Client" / "Binaries" / "Win64" / "reboot.bat",
                     game_path
                     / "Client"
                     / "Binaries"
@@ -1332,6 +1373,24 @@ def build_diagnostics(
                 (
                     Path(game_root) / "Client" / "Config" / "UserEngine.ini",
                     "UserEngine.ini",
+                ),
+                (
+                    Path(game_root)
+                    / "Client"
+                    / "Saved"
+                    / "Config"
+                    / "WindowsNoEditor"
+                    / "GameUserSettings.ini",
+                    "GameUserSettings.ini",
+                ),
+                (
+                    Path(game_root)
+                    / "Client"
+                    / "Saved"
+                    / "Config"
+                    / "WindowsNoEditor"
+                    / "Engine.ini",
+                    "Engine.ini",
                 ),
                 (
                     Path(game_root) / "launcherDownloadConfig.json",

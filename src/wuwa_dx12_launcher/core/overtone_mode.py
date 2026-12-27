@@ -931,6 +931,10 @@ def _visible_windows_for(pids: set[int]) -> list[dict[str, object]]:
 def _log_game_process_snapshot(tag: str) -> None:
     try:
         rows = _game_process_rows()
+        for row in rows:
+            pid = int(row.get("pid") or 0)
+            if pid:
+                row["token"] = _process_token_summary(pid)
         windows = _visible_windows_for(
             {int(item["pid"]) for item in rows if item.get("pid")}
         )
@@ -944,6 +948,49 @@ def _log_game_process_snapshot(tag: str) -> None:
             f"overtone-native: 进程快照失败 {type(exc).__name__}: {exc}",
             "WARNING",
         )
+
+
+def _process_token_summary(pid: int) -> str:
+    """Return elevation and integrity level of *pid* (diagnostic only)."""
+    if os.name != "nt":
+        return ""
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        from . import medium_process
+
+        medium_process._configure()
+        handle = medium_process._kernel32.OpenProcess(0x1000, False, int(pid))
+        if not handle:
+            return f"open_error={ctypes.get_last_error()}"
+        token = wintypes.HANDLE()
+        try:
+            if not medium_process._advapi32.OpenProcessToken(
+                handle, 0x0008, ctypes.byref(token)
+            ):
+                return f"token_error={ctypes.get_last_error()}"
+            elevated = medium_process._token_elevated(token)
+            rid = medium_process._token_integrity_rid(token)
+            integrity = f"0x{rid:x}" if rid is not None else "unknown"
+            return f"elevated={elevated} integrity={integrity}"
+        finally:
+            if token:
+                medium_process._kernel32.CloseHandle(token)
+    except Exception as exc:  # noqa: BLE001
+        return f"unknown({type(exc).__name__}: {exc})"
+
+
+def _wait_pid_gone(pid: int | None, timeout: float = 3.5) -> None:
+    """Let the looping client exit naturally so its real exit code is logged."""
+    target = int(pid or 0)
+    if target <= 0:
+        return
+    deadline = time.monotonic() + max(0.0, float(timeout))
+    while time.monotonic() < deadline:
+        if target not in _client_pids():
+            return
+        time.sleep(0.2)
 
 
 def _watch_pid_exit(pid: int, name: str, started: float) -> None:
@@ -993,6 +1040,7 @@ def _game_process_watch_loop(duration: float = 300.0) -> None:
             if spawn_count <= 80:
                 enriched = dict(row)
                 enriched["parent"] = _parent_info(row.get("ppid"))
+                enriched["token"] = _process_token_summary(pid)
                 startup_log.log(
                     "overtone-native: 进程出现 "
                     + json.dumps(enriched, ensure_ascii=False)
@@ -1748,6 +1796,9 @@ class OvertoneLauncher:
             )
             if on_status:
                 on_status("检测到客户端反复重启，正在改用直启模式重试 ...")
+            _log_game_process_snapshot(f"wrapper_loop pid={pid}")
+            _wait_pid_gone(pid, 3.5)
+            _log_game_process_snapshot("wrapper_loop_after_wait")
             try:
                 guard = ProcessGuard()
                 stopped: list[int] = []
@@ -1824,14 +1875,93 @@ class OvertoneLauncher:
             if churn2:
                 startup_log.log(
                     "overtone-native: 直启后仍检测到客户端反复重启",
-                    "ERROR",
+                    "WARNING",
                 )
-                raise AppError(
-                    ErrorCode.GAME_START_TIMEOUT,
-                    "Overtone 客户端反复重启，未能进入游戏",
-                    hint="请导出诊断包查看 startup.log / overtone.log",
-                    detail=f"direct pids={churn_pids2}",
+                _log_game_process_snapshot(f"direct_loop pid={pid}")
+                _wait_pid_gone(pid, 3.5)
+                _log_game_process_snapshot("direct_loop_after_wait")
+                try:
+                    guard = ProcessGuard()
+                    stopped = []
+                    for _ in range(10):
+                        stopped += guard.stop()
+                        if guard.wait_stopped(1.0):
+                            break
+                    startup_log.log(
+                        "overtone-native: 已结束直启循环的游戏进程 "
+                        f"{sorted(set(stopped))}"
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    startup_log.log(
+                        f"overtone-native: 结束直启循环进程失败: {exc}",
+                        "WARNING",
+                    )
+                from .launcher import shell_execute_runas
+
+                client_exe = (
+                    Path(self.game.win64) / "Client-Win64-Shipping.exe"
                 )
+                elevated_args = ["-dx12"]
+                if not follow_game:
+                    elevated_args.append(f"-krqlv={selected}")
+                log_offset = (
+                    self.log_path.stat().st_size
+                    if self.log_path and self.log_path.is_file()
+                    else 0
+                )
+                if on_status:
+                    on_status("检测到直启仍循环，正在以管理员权限直接启动客户端 ...")
+                try:
+                    result = shell_execute_runas(
+                        client_exe, elevated_args, self.game.win64
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    raise AppError(
+                        ErrorCode.GAME_START_TIMEOUT,
+                        "提权直启客户端失败",
+                        detail=f"{type(exc).__name__}: {exc}",
+                    ) from exc
+                startup_log.log(
+                    f"overtone-native: 提权直启 ShellExecuteW={result} "
+                    f"exe={client_exe} args={elevated_args}"
+                )
+                if result <= 32:
+                    raise AppError(
+                        ErrorCode.GAME_START_TIMEOUT,
+                        "提权直启客户端失败",
+                        hint="确认 UAC 已允许；也可先打开一次官方启动器",
+                        detail=f"ShellExecuteW={result} args={elevated_args}",
+                    )
+                started, pid = _wait_native_game_process(timeout)
+                if not started:
+                    raise AppError(
+                        ErrorCode.GAME_START_TIMEOUT,
+                        "提权直启后游戏未在限定时间内启动",
+                        hint="请导出诊断包查看 startup.log / overtone.log",
+                        detail=f"elevated pids={_client_pids()}",
+                    )
+                _log_game_process_snapshot(f"after_elevated pid={pid}")
+                run = _wait_launch_run(self.log_path, log_offset, 45.0)
+                churn3, churn_pids3 = _detect_client_restart_loop(pid, 2.5)
+                startup_log.log(
+                    f"overtone-native: 提权直启早期检查 pid={pid} "
+                    f"churn={churn3} pids={churn_pids3}"
+                )
+                if churn3:
+                    startup_log.log(
+                        "overtone-native: 提权直启后仍检测到客户端反复重启",
+                        "ERROR",
+                    )
+                    raise AppError(
+                        ErrorCode.GAME_START_TIMEOUT,
+                        "提权直启后客户端仍反复重启，未能进入游戏",
+                        hint="请导出诊断包查看 startup.log / overtone.log",
+                        detail=f"elevated pids={churn_pids3}",
+                    )
+                startup_log.log(
+                    "overtone-native: 提权直启客户端稳定，继续启动流程"
+                )
+                stop_direct = True
 
         if on_status:
             if run:
