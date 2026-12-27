@@ -10,6 +10,7 @@ from unittest import mock
 from wuwa_dx12_launcher.core.config import AppConfig, AppPaths
 from wuwa_dx12_launcher.core.mode_assets import ModePlan
 from wuwa_dx12_launcher.core.mode_switcher import ModeSwitcher
+from wuwa_dx12_launcher.core import overtone_mode
 from wuwa_dx12_launcher.core.overtone_mode import OvertoneLauncher
 from wuwa_dx12_launcher.core.paths import build_game_paths
 
@@ -38,10 +39,15 @@ class NativeConfigTests(unittest.TestCase):
 
     def test_from_dict_coerces_bools(self) -> None:
         config = AppConfig.from_dict(
-            {"overtone_native_backend": False, "overtone_update_check": 0}
+            {
+                "overtone_native_backend": False,
+                "overtone_update_check": 0,
+                "overtone_elevated_direct": 1,
+            }
         )
         self.assertIs(config.overtone_native_backend, False)
         self.assertIs(config.overtone_update_check, False)
+        self.assertIs(config.overtone_elevated_direct, True)
 
 
 class FakeService:
@@ -195,6 +201,85 @@ class NativeLaunchTests(unittest.TestCase):
             self.assertNotIn(("set_tier", "hd"), service.calls)
             self.assertIn(("play",), service.calls)
             self.assertEqual(payload["tier"], "sd")
+
+    def test_saved_elevated_direct_skips_timbre_play(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            root = make_game(base)
+            config = AppConfig(
+                overtone_native_backend=True,
+                resource_tier="hd",
+                resource_tier_user_set=True,
+                overtone_elevated_direct=True,
+            )
+            launcher = OvertoneLauncher(config, build_game_paths(root))
+            service = FakeService()
+            with (
+                mock.patch.object(launcher, "native_service", return_value=service),
+                mock.patch.object(launcher, "native_provision"),
+                mock.patch(
+                    "wuwa_dx12_launcher.core.launcher.LaunchService.is_game_running",
+                    return_value=(False, ""),
+                ),
+                mock.patch(
+                    "wuwa_dx12_launcher.core.launcher.shell_execute_runas",
+                    return_value=42,
+                ) as runas,
+                mock.patch.object(
+                    overtone_mode,
+                    "_wait_native_game_process",
+                    return_value=(True, 4321),
+                ),
+                mock.patch.object(
+                    overtone_mode,
+                    "_detect_client_restart_loop",
+                    return_value=(False, [4321]),
+                ),
+                mock.patch.object(overtone_mode, "_ensure_game_process_watch"),
+                mock.patch.object(overtone_mode, "_log_game_process_snapshot"),
+                mock.patch(
+                    "wuwa_dx12_launcher.core.overtone_mode.read_new_log",
+                    return_value=(RUN_LINE, len(RUN_LINE)),
+                ),
+                mock.patch(
+                    "wuwa_dx12_launcher.core.overtone_mode.parse_run_line",
+                    return_value={
+                        "version": "26.1223.0",
+                        "pid": "4321",
+                        "line": RUN_LINE,
+                    },
+                ),
+                mock.patch("wuwa_dx12_launcher.core.overtone_mode.time.sleep"),
+            ):
+                payload = launcher.launch(tier="hd")
+            self.assertNotIn(("play",), service.calls)
+            self.assertIn(("deploy",), service.calls)
+            runas.assert_called_once()
+            args = runas.call_args[0]
+            self.assertTrue(
+                str(args[0]).endswith("Client-Win64-Shipping.exe")
+            )
+            self.assertEqual(list(args[1]), ["-dx12", "-krqlv=hd"])
+            self.assertTrue(payload["direct"])
+            self.assertEqual(payload["pid"], 4321)
+
+    def test_remember_elevated_direct_persists_config(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            root = make_game(base)
+            config_path = base / "config.json"
+            config = AppConfig(overtone_elevated_direct=False)
+            launcher = OvertoneLauncher(
+                config, build_game_paths(root), config_path=config_path
+            )
+            launcher._remember_elevated_direct()
+            self.assertTrue(config.overtone_elevated_direct)
+            self.assertTrue(config_path.is_file())
+            stored = AppConfig.load(config_path)
+            self.assertTrue(stored.overtone_elevated_direct)
+            launcher._forget_elevated_direct()
+            self.assertFalse(config.overtone_elevated_direct)
+            self.assertFalse(AppConfig.load(config_path).overtone_elevated_direct)
 
 
 class FakeOvertoneLauncher:

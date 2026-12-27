@@ -892,40 +892,63 @@ def _game_process_rows() -> list[dict[str, object]]:
 
 
 def _visible_windows_for(pids: set[int]) -> list[dict[str, object]]:
+    """Visible top-level windows of *pids*, including child control texts."""
     if os.name != "nt" or not pids:
         return []
     try:
-        import ctypes
-        from ctypes import wintypes
+        from . import window_probe
 
-        user32 = ctypes.windll.user32
-        enum_proc = ctypes.WINFUNCTYPE(
-            wintypes.BOOL, wintypes.HWND, wintypes.LPARAM
+        return window_probe.enumerate_windows(
+            pids=set(pids), visible_only=True, max_windows=80
         )
-        found: list[dict[str, object]] = []
-
-        def callback(hwnd, _lparam):  # type: ignore[no-untyped-def]
-            pid = wintypes.DWORD()
-            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-            if int(pid.value) in pids and user32.IsWindowVisible(hwnd):
-                length = user32.GetWindowTextLengthW(hwnd)
-                title = ctypes.create_unicode_buffer(length + 2)
-                user32.GetWindowTextW(hwnd, title, length + 2)
-                cls = ctypes.create_unicode_buffer(256)
-                user32.GetClassNameW(hwnd, cls, 256)
-                found.append(
-                    {
-                        "pid": int(pid.value),
-                        "title": title.value,
-                        "class": cls.value,
-                    }
-                )
-            return True
-
-        user32.EnumWindows(enum_proc(callback), 0)
-        return found
     except Exception:  # noqa: BLE001
         return []
+
+
+def _is_dialog_like_window(window: dict[str, object]) -> bool:
+    cls = str(window.get("class") or "")
+    title = str(window.get("title") or "").strip()
+    if cls in {"#32770", "#32768"}:
+        return True
+    if cls and cls != "UnrealWindow" and not title:
+        return True
+    return bool(cls and cls != "UnrealWindow" and window.get("texts"))
+
+
+def _save_dialog_screenshot(window: dict[str, object]) -> str:
+    """Save a PNG of a dialog window under the launcher log directory."""
+    try:
+        raw_hwnd = str(window.get("hwnd") or "").strip()
+        if not raw_hwnd:
+            return ""
+        hwnd = (
+            int(raw_hwnd, 16)
+            if raw_hwnd.lower().startswith("0x")
+            else int(raw_hwnd)
+        )
+        box = None
+        rect = window.get("rect")
+        if isinstance(rect, (list, tuple)) and len(rect) == 4:
+            box = tuple(int(value) for value in rect)
+        directory = startup_log.log_dir()
+        if directory is None:
+            return ""
+        target_dir = Path(directory)
+        target_dir.mkdir(parents=True, exist_ok=True)
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        target = (
+            target_dir
+            / f"dialog-{window.get('pid')}-{hwnd:x}-{stamp}.png"
+        )
+        from . import window_probe
+
+        if window_probe.capture_window_png(hwnd, target, rect=box):
+            return str(target)
+    except Exception as exc:  # noqa: BLE001
+        startup_log.log(
+            f"overtone-native: 捕获对话框截图失败: {exc}", "WARNING"
+        )
+    return ""
 
 
 def _log_game_process_snapshot(tag: str) -> None:
@@ -1056,13 +1079,21 @@ def _game_process_watch_loop(duration: float = 300.0) -> None:
                 seen.pop(pid, None)
         if current:
             for window in _visible_windows_for(set(current)):
-                key = (int(window["pid"]), str(window["title"]))
-                if key not in window_keys:
-                    window_keys.add(key)
-                    startup_log.log(
-                        "overtone-native: 游戏窗口出现 "
-                        + json.dumps(window, ensure_ascii=False)
-                    )
+                key = (
+                    int(window["pid"]),
+                    str(window.get("hwnd") or window.get("title") or ""),
+                )
+                if key in window_keys:
+                    continue
+                window_keys.add(key)
+                if _is_dialog_like_window(window):
+                    shot = _save_dialog_screenshot(window)
+                    if shot:
+                        window["screenshot"] = shot
+                startup_log.log(
+                    "overtone-native: 游戏窗口出现 "
+                    + json.dumps(window, ensure_ascii=False)
+                )
         time.sleep(0.25)
     startup_log.log(
         "overtone-native: 游戏进程监视结束 "
@@ -1229,6 +1260,7 @@ class OvertoneLauncher:
         intake_state: Path | str | None = None,
         cache_root: Path | str | None = None,
         payload_root: Path | str | None = None,
+        config_path: Path | str | None = None,
     ) -> None:
         self.config = config
         self.game = game
@@ -1238,9 +1270,95 @@ class OvertoneLauncher:
         self.intake_state = Path(intake_state) if intake_state else None
         self.cache_root = Path(cache_root) if cache_root else None
         self.payload_root = Path(payload_root) if payload_root else None
+        self.config_path = Path(config_path) if config_path else None
         self.log_path = overtone_log_path()
         self._native_service: TimbreService | None = None
         self._runtime_version_cache = ""
+
+    def _config_file(self) -> Path | None:
+        if self.config_path is not None:
+            return self.config_path
+        if self.intake_state is not None:
+            return self.intake_state.parent / "config.json"
+        return None
+
+    def _remember_elevated_direct(self) -> None:
+        if bool(getattr(self.config, "overtone_elevated_direct", False)):
+            return
+        try:
+            self.config.overtone_elevated_direct = True
+            target = self._config_file()
+            if target is not None:
+                self.config.save(target)
+            startup_log.log(
+                "overtone-native: 已保存提权直启模式 "
+                f"overtone_elevated_direct=true config={target}"
+            )
+        except Exception as exc:  # noqa: BLE001
+            startup_log.log(
+                f"overtone-native: 保存提权直启模式失败: {exc}", "WARNING"
+            )
+
+    def _forget_elevated_direct(self) -> None:
+        try:
+            if not bool(getattr(self.config, "overtone_elevated_direct", False)):
+                return
+            self.config.overtone_elevated_direct = False
+            target = self._config_file()
+            if target is not None:
+                self.config.save(target)
+            startup_log.log(
+                "overtone-native: 已清除提权直启模式 "
+                f"overtone_elevated_direct=false config={target}"
+            )
+        except Exception as exc:  # noqa: BLE001
+            startup_log.log(
+                f"overtone-native: 清除提权直启模式失败: {exc}", "WARNING"
+            )
+
+    def _start_client_elevated(
+        self, selected: str, follow_game: bool | None
+    ) -> dict[str, object]:
+        """Launch Client-Win64-Shipping.exe directly with the launcher token."""
+        from .launcher import shell_execute_runas
+
+        client_exe = Path(self.game.win64) / "Client-Win64-Shipping.exe"
+        elevated_args = ["-dx12"]
+        if not follow_game:
+            elevated_args.append(f"-krqlv={selected}")
+        if not client_exe.is_file():
+            raise AppError(
+                ErrorCode.GAME_NOT_FOUND,
+                f"启动目标不存在：{client_exe}",
+                hint="检查游戏目录是否完整",
+            )
+        try:
+            result = shell_execute_runas(
+                client_exe, elevated_args, self.game.win64
+            )
+        except Exception as exc:  # noqa: BLE001
+            raise AppError(
+                ErrorCode.GAME_START_TIMEOUT,
+                "提权直启客户端失败",
+                detail=f"{type(exc).__name__}: {exc}",
+            ) from exc
+        startup_log.log(
+            f"overtone-native: 提权直启 ShellExecuteW={result} "
+            f"exe={client_exe} args={elevated_args}"
+        )
+        if result <= 32:
+            raise AppError(
+                ErrorCode.GAME_START_TIMEOUT,
+                "提权直启客户端失败",
+                hint="确认 UAC 已允许；也可先打开一次官方启动器",
+                detail=f"ShellExecuteW={result} args={elevated_args}",
+            )
+        return {
+            "elevated_direct": True,
+            "shell_execute": result,
+            "exe": str(client_exe),
+            "args": elevated_args,
+        }
 
     # ------------------------------------------------------------------ native
     def native_enabled(self) -> bool:
@@ -1694,6 +1812,14 @@ class OvertoneLauncher:
             if direct is None
             else direct
         )
+        elevated_direct = bool(
+            getattr(self.config, "overtone_elevated_direct", False)
+        )
+        if elevated_direct:
+            startup_log.log(
+                "overtone-native: 配置 overtone_elevated_direct=true，"
+                "跳过 Timbre play_game，直接以管理员权限启动 Client"
+            )
         if stop_direct:
             try:
                 service.update_runtime_launcher(start_client_directly=True)
@@ -1738,13 +1864,25 @@ class OvertoneLauncher:
             + json.dumps(steps, ensure_ascii=False, default=str)[:2000]
         )
         try:
-            play_result = service.play()
-            startup_log.log(
-                "overtone-native: play_game 返回="
-                + json.dumps(play_result, ensure_ascii=False, default=str)[
-                    :2000
-                ]
-            )
+            if elevated_direct:
+                _ensure_game_process_watch()
+                play_result = self._start_client_elevated(
+                    selected, follow_game
+                )
+                startup_log.log(
+                    "overtone-native: 提权直启(已保存配置) 返回="
+                    + json.dumps(
+                        play_result, ensure_ascii=False, default=str
+                    )[:2000]
+                )
+            else:
+                play_result = service.play()
+                startup_log.log(
+                    "overtone-native: play_game 返回="
+                    + json.dumps(
+                        play_result, ensure_ascii=False, default=str
+                    )[:2000]
+                )
             _ensure_game_process_watch()
         except TimbreUnavailable as exc:
             raise AppError(
@@ -1764,6 +1902,13 @@ class OvertoneLauncher:
             on_status("已请求启动，等待 Client-Win64-Shipping.exe ...")
         started, pid = _wait_native_game_process(timeout)
         if not started:
+            if elevated_direct:
+                startup_log.log(
+                    "overtone-native: 已保存的提权直启未等到游戏进程，"
+                    "清除该配置以便下次回退",
+                    "WARNING",
+                )
+                self._forget_elevated_direct()
             raise AppError(
                 ErrorCode.GAME_START_TIMEOUT,
                 "游戏未在限定时间内启动",
@@ -1777,7 +1922,28 @@ class OvertoneLauncher:
             self.log_path, log_offset, 45.0
         )
 
-        if stop_direct:
+        if elevated_direct:
+            churn, churn_pids = _detect_client_restart_loop(pid, 2.5)
+            startup_log.log(
+                f"overtone-native: 提权直启(已保存配置)早期检查 pid={pid} "
+                f"churn={churn} pids={churn_pids}"
+            )
+            if churn:
+                startup_log.log(
+                    "overtone-native: 已保存的提权直启仍反复重启，"
+                    "清除该配置以便下次回退到 Timbre 启动流程",
+                    "WARNING",
+                )
+                _log_game_process_snapshot(f"elevated_saved_loop pid={pid}")
+                self._forget_elevated_direct()
+                raise AppError(
+                    ErrorCode.GAME_START_TIMEOUT,
+                    "提权直启后客户端仍反复重启，未能进入游戏",
+                    hint="请导出诊断包查看 startup.log / overtone.log",
+                    detail=f"elevated pids={churn_pids}",
+                )
+            stop_direct = True
+        elif stop_direct:
             churn, churn_pids = False, [pid] if pid else []
         else:
             churn, churn_pids = _detect_client_restart_loop(pid, 2.5)
@@ -1896,11 +2062,6 @@ class OvertoneLauncher:
                         f"overtone-native: 结束直启循环进程失败: {exc}",
                         "WARNING",
                     )
-                from .launcher import shell_execute_runas
-
-                client_exe = (
-                    Path(self.game.win64) / "Client-Win64-Shipping.exe"
-                )
                 elevated_args = ["-dx12"]
                 if not follow_game:
                     elevated_args.append(f"-krqlv={selected}")
@@ -1911,27 +2072,9 @@ class OvertoneLauncher:
                 )
                 if on_status:
                     on_status("检测到直启仍循环，正在以管理员权限直接启动客户端 ...")
-                try:
-                    result = shell_execute_runas(
-                        client_exe, elevated_args, self.game.win64
-                    )
-                except Exception as exc:  # noqa: BLE001
-                    raise AppError(
-                        ErrorCode.GAME_START_TIMEOUT,
-                        "提权直启客户端失败",
-                        detail=f"{type(exc).__name__}: {exc}",
-                    ) from exc
-                startup_log.log(
-                    f"overtone-native: 提权直启 ShellExecuteW={result} "
-                    f"exe={client_exe} args={elevated_args}"
+                play_result = self._start_client_elevated(
+                    selected, follow_game
                 )
-                if result <= 32:
-                    raise AppError(
-                        ErrorCode.GAME_START_TIMEOUT,
-                        "提权直启客户端失败",
-                        hint="确认 UAC 已允许；也可先打开一次官方启动器",
-                        detail=f"ShellExecuteW={result} args={elevated_args}",
-                    )
                 started, pid = _wait_native_game_process(timeout)
                 if not started:
                     raise AppError(
@@ -1962,6 +2105,7 @@ class OvertoneLauncher:
                     "overtone-native: 提权直启客户端稳定，继续启动流程"
                 )
                 stop_direct = True
+                self._remember_elevated_direct()
 
         if on_status:
             if run:

@@ -123,6 +123,11 @@ class AppConfig:
     # 启动器启动后自动检查上游 Timbre 更新（只检查显示更新按钮，不自动安装）。
     overtone_update_check: bool = True
     overtone_start_client_directly: bool = False
+    # 提权直启：本机实测 Timbre 中权限 play_game（无论 wrapper 还是直启
+    # Client-Win64-Shipping.exe）都会触发 Client 自启循环，只有由已提权的
+    # 启动器用 ShellExecuteW(runas) 直接启动 Client 才能进入游戏。成功一次后
+    # 自动置 True，下次跳过 Timbre play_game 直接提权启动。
+    overtone_elevated_direct: bool = False
     # 实验开关：不传 -krqlv，让游戏沿用自己保存的画质档位。实测 3.8.x 的
     # Kuro 封装在缺少 -krqlv 时会卡在引擎初始化前（Client.log 0 字节、
     # 0 DXGI factories、60 秒后进程被关），所以默认关闭，只在排查时打开。
@@ -224,6 +229,7 @@ class AppConfig:
                 "overtone_native_backend",
                 "overtone_update_check",
                 "overtone_start_client_directly",
+                "overtone_elevated_direct",
                 "resource_tier_user_set",
                 "overtone_follow_game_tier",
                 "overtone_tier_fallback",

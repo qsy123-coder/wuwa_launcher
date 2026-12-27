@@ -161,7 +161,12 @@ def _log_sources(app: Any | None) -> list[tuple[Path, str]]:
             if not path.is_file():
                 return
             lowered = path.name.lower()
-            if path.suffix.lower() not in _LOG_SUFFIXES and ".log." not in lowered:
+            suffix = path.suffix.lower()
+            if suffix == ".png":
+                # Dialog screenshots captured by the Overtone process watcher.
+                if not lowered.startswith(("dialog-", "window-")):
+                    return
+            elif suffix not in _LOG_SUFFIXES and ".log." not in lowered:
                 return
             key = str(path.resolve()).lower()
             if key in seen:
@@ -690,6 +695,129 @@ def _processes_text() -> str:
     except Exception as exc:  # noqa: BLE001
         return f"<psutil unavailable: {type(exc).__name__}: {exc}>"
     return "\n".join(rows)
+
+
+_GAME_WINDOW_PROCESSES = {
+    "client-win64-shipping.exe",
+    "wuthering waves.exe",
+    "krwebclient.exe",
+    "krsdkexternal.exe",
+}
+_DIALOG_TITLE_HINTS = (
+    "error",
+    "failed",
+    "warning",
+    "crash",
+    "cannot",
+    "unable",
+    "错误",
+    "失败",
+    "警告",
+    "提示",
+    "异常",
+    "崩溃",
+    "无法",
+)
+
+
+def _process_names_by_pid() -> dict[int, str]:
+    names: dict[int, str] = {}
+    try:
+        import psutil
+
+        for process in psutil.process_iter(["pid", "name"]):
+            try:
+                names[int(process.info["pid"])] = str(
+                    process.info.get("name") or ""
+                )
+            except (psutil.Error, OSError, ValueError, TypeError):
+                continue
+    except Exception:  # noqa: BLE001
+        pass
+    return names
+
+
+def _windows_text() -> str:
+    """Every visible top-level window with child control texts (dialogs)."""
+    if os.name != "nt":
+        return "(not Windows)"
+    try:
+        from . import window_probe
+
+        rows = window_probe.enumerate_windows(
+            pids=None, visible_only=True, max_windows=400
+        )
+    except Exception as exc:  # noqa: BLE001
+        return f"<window enumeration failed: {type(exc).__name__}: {exc}>"
+    names = _process_names_by_pid()
+    lines: list[str] = []
+    for row in rows:
+        item = dict(row)
+        item["process"] = names.get(int(row.get("pid") or 0), "")
+        lines.append(json.dumps(item, ensure_ascii=False, default=str))
+    return "\n".join(lines) or "(no visible windows)"
+
+
+def _capture_windows(stage: Path) -> list[str]:
+    """Screenshot game windows and dialogs so empty-title popups are readable."""
+    if os.name != "nt":
+        return []
+    try:
+        from . import window_probe
+
+        rows = window_probe.enumerate_windows(
+            pids=None, visible_only=True, max_windows=400
+        )
+    except Exception as exc:  # noqa: BLE001
+        _safe_write(
+            stage / "windows" / "INDEX.txt",
+            f"<window enumeration failed: {type(exc).__name__}: {exc}>",
+        )
+        return []
+    names = _process_names_by_pid()
+    lines: list[str] = []
+    for row in rows:
+        pid = int(row.get("pid") or 0)
+        name = names.get(pid, "")
+        title = str(row.get("title") or "")
+        cls = str(row.get("class") or "")
+        text = str(row.get("text") or "")
+        haystack = f"{title} {text}".lower()
+        interesting = (
+            name.lower() in _GAME_WINDOW_PROCESSES
+            or cls == "#32770"
+            or any(hint in haystack for hint in _DIALOG_TITLE_HINTS)
+        )
+        if not interesting:
+            continue
+        raw_hwnd = str(row.get("hwnd") or "")
+        try:
+            hwnd = (
+                int(raw_hwnd, 16)
+                if raw_hwnd.lower().startswith("0x")
+                else int(raw_hwnd)
+            )
+        except ValueError:
+            continue
+        rect = row.get("rect")
+        box = (
+            tuple(int(value) for value in rect)
+            if isinstance(rect, (list, tuple)) and len(rect) == 4
+            else None
+        )
+        filename = f"win-{pid}-{hwnd:x}.png"
+        saved = window_probe.capture_window_png(
+            hwnd, stage / "windows" / filename, rect=box
+        )
+        item = dict(row)
+        item["process"] = name
+        item["screenshot"] = filename if saved else ""
+        lines.append(json.dumps(item, ensure_ascii=False, default=str))
+    _safe_write(
+        stage / "windows" / "INDEX.txt",
+        "\n".join(lines) or "(no game or dialog windows)",
+    )
+    return lines
 
 
 def _events_text() -> str:
@@ -1315,6 +1443,8 @@ def build_diagnostics(
     _safe_json(stage / "summary.json", _summary(app, reason, stage))
     _safe_write(stage / "system.txt", _system_text())
     _safe_write(stage / "processes.txt", _processes_text())
+    _safe_write(stage / "windows.txt", _windows_text())
+    _capture_windows(stage)
     _safe_write(stage / "events.txt", _events_text())
     _safe_write(stage / "python.txt", _python_text())
     _safe_write(stage / "probe.txt", _probe_text(app))
@@ -1395,6 +1525,16 @@ def build_diagnostics(
                 (
                     Path(game_root) / "launcherDownloadConfig.json",
                     "launcherDownloadConfig.json",
+                ),
+                (
+                    Path(game_root)
+                    / "Client"
+                    / "Binaries"
+                    / "Win64"
+                    / "ThirdParty"
+                    / "KrPcSdk_Mainland"
+                    / "Config.txt",
+                    "KrPcSdk-Config.txt",
                 ),
             ]
         )

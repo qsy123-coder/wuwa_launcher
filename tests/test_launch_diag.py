@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import itertools
 import os
+import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from wuwa_dx12_launcher.core import diag_bundle, overtone_mode
+from wuwa_dx12_launcher.core import diag_bundle, overtone_mode, window_probe
 from wuwa_dx12_launcher.core import startup_log
 
 
@@ -173,6 +175,137 @@ class LaunchDiagnosticsTests(unittest.TestCase):
             text = diag_bundle._processes_text()
         self.assertIn('"ppid": 4', text)
         self.assertIn("Client-Win64-Shipping.exe", text)
+
+    def test_dialog_like_window_detection(self) -> None:
+        self.assertTrue(
+            overtone_mode._is_dialog_like_window(
+                {"class": "#32770", "title": ""}
+            )
+        )
+        self.assertTrue(
+            overtone_mode._is_dialog_like_window(
+                {"class": "CustomClass", "title": "", "texts": []}
+            )
+        )
+        self.assertFalse(
+            overtone_mode._is_dialog_like_window(
+                {"class": "UnrealWindow", "title": "鸣潮"}
+            )
+        )
+
+    def test_watch_loop_logs_dialog_text_and_screenshot(self) -> None:
+        rows_new = [
+            {
+                "pid": 50,
+                "ppid": 40,
+                "name": "Client-Win64-Shipping.exe",
+                "exe": r"C:\game\Client-Win64-Shipping.exe",
+                "cmdline": "",
+                "created": "",
+            }
+        ]
+        calls = {"n": 0}
+
+        def fake_rows():
+            calls["n"] += 1
+            return [] if calls["n"] == 1 else rows_new
+
+        dialog = {
+            "pid": 50,
+            "hwnd": "0x1234",
+            "title": "",
+            "class": "#32770",
+            "rect": [100, 100, 500, 300],
+            "texts": [{"class": "Static", "text": "SDK 初始化失败，请重新初始化"}],
+            "text": "SDK 初始化失败，请重新初始化",
+        }
+        logs: list[str] = []
+        with mock.patch.object(
+            overtone_mode, "_game_process_rows", side_effect=fake_rows
+        ), mock.patch.object(
+            overtone_mode, "_log_game_process_snapshot"
+        ), mock.patch.object(
+            overtone_mode,
+            "_parent_info",
+            return_value={"pid": 40, "name": "WuWaLauncher-Standard.exe"},
+        ), mock.patch.object(
+            overtone_mode, "_visible_windows_for", return_value=[dialog]
+        ), mock.patch.object(
+            overtone_mode,
+            "_save_dialog_screenshot",
+            return_value=r"C:\logs\dialog-50-1234.png",
+        ) as shot, mock.patch.object(
+            overtone_mode, "_watch_pid_exit"
+        ), mock.patch.object(
+            overtone_mode.threading, "Thread"
+        ) as thread, mock.patch.object(
+            overtone_mode.time, "sleep"
+        ), mock.patch.object(
+            overtone_mode.time, "monotonic", side_effect=[0.0, 0.0, 0.0, 1.0]
+        ):
+            thread.return_value.start.return_value = None
+            with mock.patch.object(
+                overtone_mode.startup_log,
+                "log",
+                side_effect=lambda *a, **k: logs.append(str(a[0])),
+            ):
+                overtone_mode._game_process_watch_loop(duration=0.05)
+        shot.assert_called_once()
+        text = "\n".join(logs)
+        self.assertIn("#32770", text)
+        self.assertIn("SDK 初始化失败", text)
+        self.assertIn("dialog-50-1234.png", text)
+
+    def test_windows_text_reports_control_texts(self) -> None:
+        row = {
+            "hwnd": "0x2222",
+            "pid": os.getpid(),
+            "title": "",
+            "class": "#32770",
+            "visible": True,
+            "enabled": True,
+            "rect": [1, 2, 300, 200],
+            "owner": "0x1111",
+            "texts": [{"class": "Static", "text": "请重新启动游戏"}],
+            "text": "请重新启动游戏",
+        }
+        with mock.patch.object(
+            window_probe, "enumerate_windows", return_value=[row]
+        ):
+            text = diag_bundle._windows_text()
+        self.assertIn('"class": "#32770"', text)
+        self.assertIn("请重新启动游戏", text)
+        self.assertIn('"process":', text)
+
+    def test_capture_windows_saves_dialog_screenshot_index(self) -> None:
+        row = {
+            "hwnd": "0x2222",
+            "pid": 6452,
+            "title": "",
+            "class": "#32770",
+            "visible": True,
+            "enabled": True,
+            "rect": [1, 2, 300, 200],
+            "owner": "",
+            "texts": [{"class": "Static", "text": "SDK 初始化失败"}],
+            "text": "SDK 初始化失败",
+        }
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(
+            window_probe, "enumerate_windows", return_value=[row]
+        ), mock.patch.object(
+            window_probe, "capture_window_png", return_value=True
+        ) as grab:
+            index = diag_bundle._capture_windows(Path(tmp))
+            self.assertTrue((Path(tmp) / "windows" / "INDEX.txt").is_file())
+        grab.assert_called_once()
+        self.assertEqual(len(index), 1)
+        self.assertIn("win-6452-2222.png", index[0])
+        self.assertIn("SDK 初始化失败", index[0])
+
+    @unittest.skipUnless(os.name == "nt", "Windows only")
+    def test_enumerate_windows_for_self_pid_returns_list(self) -> None:
+        rows = window_probe.enumerate_windows(pids={os.getpid()})
+        self.assertIsInstance(rows, list)
 
 
 if __name__ == "__main__":

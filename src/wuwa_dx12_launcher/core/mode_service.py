@@ -150,6 +150,7 @@ class DualModeService:
             # Share the launcher's description vault, so a Mod JASM wipes is
             # restored by the bridge exactly as the GUI does.
             cache_root=self.paths.cache,
+            config_path=self.paths.config,
         )
         switcher = ModeSwitcher(
             self.config,
