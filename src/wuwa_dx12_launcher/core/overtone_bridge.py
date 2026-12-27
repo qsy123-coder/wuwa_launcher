@@ -276,7 +276,7 @@ def _pending_from_snapshot(
         # The vault pass above may have just restored the description; the
         # snapshot was taken before it ran, so trust the filesystem.  A
         # description an older release quarantined as ``*.newer-*.bak`` may be
-        # readable under this build again (e.g. 92 -> 97): put it back first so
+        # readable under this build again (e.g. 92 -> 98): put it back first so
         # Timbre treats an ini-less native Mod as a drop.
         if not description_is_current(path) and recover_quarantined_descriptions(path):
             _log(f"已恢复旧版移开的描述 {item[2]}")

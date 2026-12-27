@@ -348,7 +348,7 @@ class SettingsPage(ctk.CTkFrame):
         FlatLabel(
             auto,
             text=(
-                "开启后不再部署内置 26.1223.0 运行时，也不校验固定哈希；"
+                "开启后不再部署内置 26.1224.0 运行时，也不校验固定哈希；"
                 "五个文件取自 %APPDATA%\\Overtone\\payload，由官方 Timbre 随版本更新。"
                 "自动导入交给官方 Timbre（上面的自动导入选项在此模式下不生效），"
                 "游戏运行中的热导入也会停用。官方新版已带 zh-CN 翻译表，"

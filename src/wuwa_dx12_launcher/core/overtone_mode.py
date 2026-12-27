@@ -1,14 +1,14 @@
-"""Overtone DX12 launch mode, replicated from Timbre 26.1223.0.
+"""Overtone DX12 launch mode, replicated from Timbre 26.1224.0.
 
-The runtime this launcher ships is the official Overtone 26.1223.0 build.
+The runtime this launcher ships is the official Overtone 26.1224.0 build.
 Since 26.1212 the host carries its own zh-CN locale table and the settings
 table carries a matching ``translations`` block, so the overlay is localized
 by ``[Overtone] Language=zh-CN`` in ``%APPDATA%\\Overtone\\settings.ini``
-with no fan patch; there is no zh-CN patch for 26.1223.0.  Every pinned file
-below is the official 26.1223.0 payload's own bytes.
+with no fan patch; there is no zh-CN patch for 26.1224.0.  Every pinned file
+below is the official 26.1224.0 payload's own bytes.
 
 Timbre's ``overtone-launch`` starts Wuthering Waves on DirectX 12 like this
-(deployment verified against official Timbre 26.1223.0's ``deploy_runtime``
+(deployment verified against official Timbre 26.1224.0's ``deploy_runtime``
 on a WuWa profile):
 
    ==========================  ===========================  ==============================
@@ -52,10 +52,10 @@ start stub stands"), and ``dxgi.dll``/``d3d12.dll`` carry the runtime.
 
 3. Confirm the run from ``%LOCALAPPDATA%\\Overtone\\wuwa\\overtone.log``:
 
-   ``=== run started 2026-11-21 00:29:29 by overtone 26.1223.0 in Wuthering
+   ``=== run started 2026-11-21 00:29:29 by overtone 26.1224.0 in Wuthering
    Waves, process 35872 ===``
 
-The payload is byte-identical to the files Overtone 26.1223.0 deploys itself.
+The payload is byte-identical to the files Overtone 26.1224.0 deploys itself.
 """
 
 from __future__ import annotations
@@ -84,13 +84,13 @@ from .timbre_client import (
 from .timbre_service import TimbreService
 
 # payload name -> (deployed name, SHA-256)
-# All five files are the official Overtone 26.1223.0 payload, byte for byte;
+# All five files are the official Overtone 26.1224.0 payload, byte for byte;
 # the official host has its own zh-CN translation table (the launcher writes
 # [Overtone] Language=zh-CN).  dxcompiler.dll is Microsoft's pinned DXC.
 OVERTONE_FILES: dict[str, tuple[str, str]] = {
     "overtone-dxgi.dll": (
         "dxgi.dll",
-        "bff04947e71806bcf4bc4692419eae89229a92cf338d6895b48c0bfc6d6fa7ad",
+        "db6bb9664a1ea4fca9e56dc2f6d3828d9c5626d48e2f83c5be7820507c806618",
     ),
     "overtone-d3d12.dll": (
         "d3d12.dll",
@@ -112,7 +112,7 @@ OVERTONE_FILES: dict[str, tuple[str, str]] = {
 
 OVERTONE_DEPLOYED = {src: dst for src, (dst, _) in OVERTONE_FILES.items()}
 OVERTONE_PINS = {src: digest for src, (_, digest) in OVERTONE_FILES.items()}
-OVERTONE_VERSION = "26.1223.0"
+OVERTONE_VERSION = "26.1224.0"
 
 # Overtone persists the Settings page in %APPDATA%\Overtone\settings.ini under
 # [Runtime.<game>] (NoProximityFade lands there when its hotkey is used).  The

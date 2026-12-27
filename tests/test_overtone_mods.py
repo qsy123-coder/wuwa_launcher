@@ -73,7 +73,7 @@ def add_mod(
     if converted:
         display = name or split_disabled(folder)[0]
         (path / "overtone.mod.toml").write_text(
-            "format = 97\n"
+            "format = 98\n"
             f'id     = "{mod_id}"\n'
             f'name   = "{display}"\n'
             'object = "lily"\n',
@@ -127,12 +127,12 @@ class DisplayNameTests(unittest.TestCase):
             root = Path(tmp)
             mod = add_mod(root, "character/lily/DISABLED_Beta", "bbb")
             (mod / "overtone.mod.toml").write_text(
-                'format = 97\nid = "bbb"\nobject = "lily"\n', encoding="utf-8"
+                'format = 98\nid = "bbb"\nobject = "lily"\n', encoding="utf-8"
             )
             self.assertTrue(ensure_disabled_description_name(mod))
             text = (mod / "overtone.mod.toml").read_text(encoding="utf-8")
             self.assertIn('name   = "Beta"', text)
-            self.assertTrue(text.startswith("format = 97\nid"))
+            self.assertTrue(text.startswith("format = 98\nid"))
 
     def test_prefixed_name_is_stripped(self) -> None:
         for prefixed in ("DISABLED_Beta", "DISABLED-Beta", "DISABLEDBeta"):
@@ -141,7 +141,7 @@ class DisplayNameTests(unittest.TestCase):
                     root = Path(tmp)
                     mod = add_mod(root, "character/lily/DISABLED_Beta", "bbb")
                     (mod / "overtone.mod.toml").write_text(
-                        f'format = 97\nid = "bbb"\nname = "{prefixed}"\n',
+                        f'format = 98\nid = "bbb"\nname = "{prefixed}"\n',
                         encoding="utf-8",
                     )
                     self.assertTrue(ensure_disabled_description_name(mod))
@@ -154,12 +154,12 @@ class DisplayNameTests(unittest.TestCase):
             root = Path(tmp)
             enabled = add_mod(root, "character/lily/Alpha", "aaa")
             (enabled / "overtone.mod.toml").write_text(
-                'format = 97\nid = "aaa"\n', encoding="utf-8"
+                'format = 98\nid = "aaa"\n', encoding="utf-8"
             )
             self.assertFalse(ensure_disabled_description_name(enabled))
             custom = add_mod(root, "character/lily/DISABLED_Gamma", "ccc")
             (custom / "overtone.mod.toml").write_text(
-                'format = 97\nid = "ccc"\nname = "My Skin"\n', encoding="utf-8"
+                'format = 98\nid = "ccc"\nname = "My Skin"\n', encoding="utf-8"
             )
             self.assertFalse(ensure_disabled_description_name(custom))
             self.assertIn(
@@ -173,7 +173,7 @@ class DisplayNameTests(unittest.TestCase):
             write_profile(root)
             mod = add_mod(root, "character/lily/DISABLED_Beta", "bbb")
             (mod / "overtone.mod.toml").write_text(
-                'format = 97\nid = "bbb"\n', encoding="utf-8"
+                'format = 98\nid = "bbb"\n', encoding="utf-8"
             )
             report = OvertoneModLibrary(root).sync_from_prefix()
             self.assertTrue(report.written)
@@ -494,7 +494,7 @@ selected = [
                 calls.append(lib.root)
                 for path in described:
                     (path / "overtone.mod.toml").write_text(
-                        'format = 97\nid = "bbb"\nname = "Beta"\nobject = "lily"\n',
+                        'format = 98\nid = "bbb"\nname = "Beta"\nobject = "lily"\n',
                         encoding="utf-8",
                     )
 
@@ -626,7 +626,7 @@ grouping = 1
 """
 
 
-def marker_mod(root: Path, relative: str, fmt: int, derive: int = 496) -> Path:
+def marker_mod(root: Path, relative: str, fmt: int, derive: int = 506) -> Path:
     path = root / relative
     path.mkdir(parents=True)
     (path / ".JASM_ModConfig.json").write_text("{}", encoding="utf-8")
@@ -641,7 +641,7 @@ def marker_mod(root: Path, relative: str, fmt: int, derive: int = 496) -> Path:
     return path
 
 
-def write_marker(root: Path, description: int, derive: int = 496) -> Path:
+def write_marker(root: Path, description: int, derive: int = 506) -> Path:
     state = root / ".overtone"
     state.mkdir(parents=True, exist_ok=True)
     path = state / "library.toml"
@@ -665,7 +665,7 @@ class InstallerWrapperTests(unittest.TestCase):
                 "[TextureOverrideF]\n", encoding="utf-8"
             )
             (nested / "overtone.mod.toml").write_text(
-                'format = 97\nid = "x"\n', encoding="utf-8"
+                'format = 98\nid = "x"\n', encoding="utf-8"
             )
             self.assertEqual(iter_mod_roots(root), [nested])
 
@@ -813,7 +813,7 @@ class LibraryMarkerTests(unittest.TestCase):
             lowered = normalize_library_marker(root)
             self.assertIn("derive", lowered)
             text = marker.read_text(encoding="utf-8")
-            self.assertIn("derive = 496", text)
+            self.assertIn("derive = 506", text)
             self.assertNotIn("derive = 600", text)
 
     def test_nested_stale_import_keeps_the_marker(self) -> None:
@@ -863,7 +863,7 @@ class QuarantineRecoveryTests(unittest.TestCase):
         return mod
 
     def test_older_backup_is_restored_when_readable(self) -> None:
-        """Format 92 (from a newer Timbre) <= 97: restore so Timbre sees the Mod."""
+        """Format 92 (from a newer Timbre) <= 98: restore so Timbre sees the Mod."""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             mod = self._mod_with_backup(root, 92)
@@ -873,7 +873,7 @@ class QuarantineRecoveryTests(unittest.TestCase):
             self.assertFalse(
                 (mod / "overtone.mod.toml.newer-20261224-143907.bak").exists()
             )
-            # 92 is still older than 97: Timbre must carry it to 97.
+            # 92 is still older than 98: Timbre must carry it to 98.
             self.assertFalse(description_is_current(mod))
 
     def test_newer_backup_is_left_alone(self) -> None:
@@ -891,7 +891,7 @@ class QuarantineRecoveryTests(unittest.TestCase):
             root = Path(tmp)
             mod = self._mod_with_backup(root, 92)
             live = mod / "overtone.mod.toml"
-            live.write_text('format = 97\nid = "live"\n', encoding="utf-8")
+            live.write_text('format = 98\nid = "live"\n', encoding="utf-8")
             self.assertEqual(recover_quarantined_descriptions(root), [])
             self.assertIn('id = "live"', live.read_text(encoding="utf-8"))
             self.assertTrue(

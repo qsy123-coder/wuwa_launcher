@@ -46,26 +46,26 @@ JASM_CONFIG = ".JASM_ModConfig.json"
 DISABLED_PREFIX = "DISABLED_"
 BACKUP_KEEP = 30
 
-# Overtone 26.1223.0 reads description format 97, which the bundled
-# Timbre 26.1223.0 writes.  The library
+# Overtone 26.1224.0 reads description format 98, which the bundled
+# Timbre 26.1224.0 writes.  The library
 # records the newest writer of each subsystem in ``.overtone/library.toml``;
 # a newer Overtone/Timbre leaves e.g. ``description = 120`` or ``derive = 600``
 # there and then the pinned zh-CN runtime goes read-only ("a newer build
 # wrote this library"), so Home toggles revert and face saves fail.  The
 # runtime names one offending subsystem per launch, hence the table.
 # ``derive`` 496 is this build's import derive version (the warning says so).
-MIN_DESCRIPTION_FORMAT = 97
+MIN_DESCRIPTION_FORMAT = 98
 LIBRARY_MARKER = "library.toml"
 LIBRARY_MARKER_SUPPORT = {
     "description": MIN_DESCRIPTION_FORMAT,
-    "derive": 496,
+    "derive": 506,
 }
 
 # Follow-official mode.  In this mode the launcher deliberately does not own
 # the description generation: the official Timbre keeps the runtime and the
-# library in lockstep (today 26.1223.0 writes description 97 / derive 496),
+# library in lockstep (today 26.1224.0 writes description 97 / derive 506),
 # so every description it wrote is readable and must not be judged against
-# the pinned 26.1223.0 contract.  The payload also comes from Timbre's own
+# the pinned 26.1224.0 contract.  The payload also comes from Timbre's own
 # %APPDATA%\Overtone\payload; nothing is pinned, quarantined or lowered.
 _OFFICIAL_MODE = False
 
@@ -536,12 +536,12 @@ def _marker_is_supported(root: Path, key: str, support: int) -> bool:
 
 
 def description_is_current(path: Path) -> bool:
-    """True when this build (Overtone 26.1223.0) reads the Mod's description as-is.
+    """True when this build (Overtone 26.1224.0) reads the Mod's description as-is.
 
-    The runtime names exactly one format it reads: 97.  A description from an
+    The runtime names exactly one format it reads: 98.  A description from an
     older Timbre (43/63/66/82) is refused as "older than this build reads", and
     one from a newer self-updated Timbre as "a newer build wrote this".  Both
-    must go through Timbre again, so only 97 counts as described.
+    must go through Timbre again, so only 98 counts as described.
 
     In follow-official mode the deployed runtime and Timbre are the same
     generation, so any description Timbre wrote is readable: presence is the
@@ -644,7 +644,7 @@ def description_file_is_current(toml: Path) -> bool:
 
 
 def description_file_is_too_new(toml: Path) -> bool:
-    """True when *toml* was written by a newer build (format > 97)."""
+    """True when *toml* was written by a newer build (format > 98)."""
     if _OFFICIAL_MODE:
         # The official runtime reads whatever the official Timbre writes.
         return False
@@ -653,11 +653,11 @@ def description_file_is_too_new(toml: Path) -> bool:
 
 
 def description_is_too_new(path: Path) -> bool:
-    """True when the Mod carries a description a newer build wrote (> 97).
+    """True when the Mod carries a description a newer build wrote (> 98).
 
     Unlike an old-format description, Timbre refuses to rewrite this one
     ("the description states format 120, which a newer build wrote"), so the
-    launcher has to move it aside before the intake gets a fresh 97.
+    launcher has to move it aside before the intake gets a fresh 98.
     """
     return description_file_is_too_new(path / MOD_TOML)
 
@@ -700,7 +700,7 @@ def newer_metadata_files(root: Path | str) -> list[Path]:
 def quarantine_newer_metadata(root: Path | str) -> list[tuple[Path, Path]]:
     """Rename newer-build metadata aside so this build may rewrite it.
 
-    Timbre 26.1223.0 will not overwrite a newer-format description and the
+    Timbre 26.1224.0 will not overwrite a newer-format description and the
     runtime refuses to lower ``.overtone/library.toml`` while one exists, so
     the whole library stays read-only ("this build leaves the library alone").
     Renaming the file keeps the old bytes on disk for a manual rollback while
@@ -751,7 +751,7 @@ def recover_quarantined_descriptions(root: Path | str) -> list[Path]:
     ``overtone.mod.toml.newer-<stamp>.bak`` before a runtime that could not
     read it (e.g. 26.1212.1 saw format 92 from a newer Timbre and moved it
     aside).  After the launcher upgrades, the backup's format may be readable
-    again (92 <= 97).  A native Mod made of ``model.glb`` and no ini has no
+    again (92 <= 98).  A native Mod made of ``model.glb`` and no ini has no
     other handle: Timbre only takes it in when it carries a description, so
     without this restore the folder stays invisible to Timbre forever.
 
@@ -804,15 +804,15 @@ def normalize_library_marker(root: Path | str) -> str:
 
     Overtone keeps ``<library>/.overtone/library.toml`` with one number per
     library subsystem ("the newest build that wrote this").  Our pinned zh-CN
-    runtime is 26.1223.0; a marker left by a newer Overtone/Timbre turns the
+    runtime is 26.1224.0; a marker left by a newer Overtone/Timbre turns the
     whole library
     read-only: Home toggles flip back, face/preset saves fail, and Mods that
     still need a native import never finish it -- with nothing in the UI
     saying why.
 
     A number is lowered only when the library's own data for that subsystem
-    is still readable (all Mod descriptions at 97 or older, every
-    ``import.toml`` derive at 496 or older), so a genuinely newer library is
+    is still readable (all Mod descriptions at 98 or older, every
+    ``import.toml`` derive at 506 or older), so a genuinely newer library is
     left alone.  A timestamped copy of the old marker is kept beside it.
     Returns the lowered stanzas ("" when unchanged).
     """
@@ -1257,7 +1257,7 @@ class OvertoneModLibrary:
 
         Timbre mints a fresh, time-based id whenever it describes a Mod from
         scratch — which is exactly what happens after a newer build's
-        newer-format description is moved aside and rewritten at 97.  The
+        newer-format description is moved aside and rewritten at 98.  The
         launcher's profile (``[drawn]``) and Overtone's presets keep the path
         they drew in ``was``, so entries can follow the Mod to its new id
         instead of being dropped and re-added empty.
@@ -1348,7 +1348,7 @@ class OvertoneModLibrary:
             pass
         # Runs before the runtime reads the library on the next launch: a
         # marker left by a newer build would keep it read-only (toggles flip
-        # back, face saves fail) even though every Mod is description 97.
+        # back, face saves fail) even though every Mod is description 98.
         try:
             report.marker_lowered = normalize_library_marker(self.root)
         except Exception:

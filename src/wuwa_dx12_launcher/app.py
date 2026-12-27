@@ -106,7 +106,7 @@ class Application:
     def timbre_bundle(self) -> Path | None:
         """The Timbre copy shipped in the portable payload, if present."""
         if bool(getattr(self.config, "overtone_official", False)):
-            # The bundled Timbre is the pinned 26.1223.0 (updater disabled);
+            # The bundled Timbre is the pinned 26.1224.0 (updater disabled);
             # official mode must use the official build the user installed.
             return None
         portable = getattr(self, "portable", None)

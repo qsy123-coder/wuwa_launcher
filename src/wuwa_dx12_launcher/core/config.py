@@ -107,7 +107,7 @@ class AppConfig:
     swapchain_proxy: str = ""
     # Overtone DX12 mode (replicated from Timbre).  Payload defaults to
     # %APPDATA%\Overtone\payload; pin_drift allows a payload newer than the
-    # pinned Overtone build hashes (26.1223.0, zh-CN via Language=); direct starts
+    # pinned Overtone build hashes (26.1224.0, zh-CN via Language=); direct starts
     # Client-Win64-Shipping.exe instead of Kuro's wrapper (Timbre's
     # start_client_directly option).
     overtone_payload: str = ""
@@ -115,7 +115,7 @@ class AppConfig:
     # 跟随官方 Overtone/Timbre：payload 取自 Timbre 自己维护的
     # %APPDATA%\Overtone\payload，不校验固定哈希、不改写描述格式/库标记，
     # 启动器不再自动导入（官方 Timbre 负责描述）；timbre_exe 应指向官方
-    # Timbre。默认关闭，使用钉死的内置 26.1223.0 版（自带 zh-CN 翻译表）。
+    # Timbre。默认关闭，使用钉死的内置 26.1224.0 版（自带 zh-CN 翻译表）。
     overtone_official: bool = False
     # 原生 Timbre 壳子：Overtone 的部署/启动/档位/Mod 管理/更新全部调用隐藏的
     # 内置 Timbre 原生 IPC，不再用 Python 复刻。设为 False 可回退旧实现。

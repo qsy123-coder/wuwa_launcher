@@ -162,7 +162,7 @@ def timbre_is_pinned(path: Path | str | None) -> bool:
 
     ``tools/build_payload.py`` replaces the official release repository
     (``tonewright/overtone-releases``) with a 404 stub so the bundled Timbre
-    cannot self-update away from 26.1223.0.  Follow-official must not run
+    cannot self-update away from 26.1224.0.  Follow-official must not run
     that copy: it would refuse the newer library instead of keeping it.
     """
     if path is None:
@@ -205,8 +205,8 @@ def timbre_running() -> bool:
     return bool(timbre_processes())
 
 
-# The bundled Timbre 26.1223.0 writes description format 97 / export 35 and
-# Overtone 26.1223.0 reads it.  A library written by an older Timbre (43/63/66/82)
+# The bundled Timbre 26.1224.0 writes description format 98 / export 35 and
+# Overtone 26.1224.0 reads it.  A library written by an older Timbre (43/63/66/82)
 # is refused by the runtime ("older than this build reads"), so an old-format
 # description counts as undescribed and the launcher asks Timbre to rewrite it.
 # MIN_DESCRIPTION_FORMAT lives in overtone_mods (the profile writer also needs
@@ -225,12 +225,12 @@ def description_format(path: Path) -> int | None:
 
 
 def description_is_current(path: Path) -> bool:
-    """Only format 97 is written by the bundled Timbre 26.1223.0.
+    """Only format 98 is written by the bundled Timbre 26.1224.0.
 
     Older descriptions (e.g. 43/63/66/82) are refused as "older than this
     build reads" and a newer build's as "a newer build wrote this".
     Counting them as undescribed makes the launcher hand them back to
-    Timbre, which then rewrites them at 97.
+    Timbre, which then rewrites them at 98.
 
     In follow-official mode the runtime is the official build itself, so any
     description the official Timbre wrote is readable.
@@ -344,7 +344,7 @@ def pending_undescribed(root: Path | str, state_path: Path | None) -> list[Path]
     tried = load_intake_state(state_path)
     root_path = Path(root)
     # A description an older build quarantined as ``*.newer-*.bak`` may be
-    # readable now (e.g. format 92 under 26.1223.0).  Put it back first: an
+    # readable now (e.g. format 92 under 26.1224.0).  Put it back first: an
     # ini-less native Mod without its description is invisible to Timbre.
     recovered = recover_quarantined_descriptions(root_path)
     if recovered:
@@ -664,10 +664,10 @@ def _run_intake_locked(
         time.sleep(0.5)
 
     # A self-updated Timbre/Overtone rewrites the library to a newer
-    # ``format`` / ``derive`` than this build reads.  This build (97/496) then
+    # ``format`` / ``derive`` than this build reads.  This build (98/506) then
     # refuses the whole library ("this build leaves the library alone: a newer
     # build wrote this library") and Timbre will not overwrite a newer
-    # description ("a newer build wrote this; this build reads format 97").
+    # description ("a newer build wrote this; this build reads format 98").
     # Renaming the newer metadata aside lets the intake rebuild it at 97; the
     # old bytes stay on disk as ``*.newer-*.bak`` for a manual rollback.
     official = bool(
@@ -678,7 +678,7 @@ def _run_intake_locked(
     if official and timbre_is_pinned(exe):
         report.error = (
             "官方托管模式需要带自更新的官方 Timbre；当前选中的是便携包自带/"
-            "已锁更新的 26.1223.0。请在 data\\config.json 里把 timbre_exe "
+            "已锁更新的 26.1224.0。请在 data\\config.json 里把 timbre_exe "
             "指向官方 timbre.exe，或直接运行官方 Timbre 完成导入"
         )
         return report

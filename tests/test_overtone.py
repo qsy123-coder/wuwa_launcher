@@ -424,7 +424,7 @@ class AutoIntakeTests(unittest.TestCase):
                 # Timbre describes the folder but the prefix stays, so the
                 # profile keeps it disabled and Overtone never draws it.
                 (mod / "overtone.mod.toml").write_text(
-                    'format = 97\nid = "x"\n', encoding="utf-8"
+                    'format = 98\nid = "x"\n', encoding="utf-8"
                 )
                 return IntakeReport(before_converted=0, after_converted=1)
 
@@ -450,7 +450,7 @@ class EnsureOvertoneLibraryTests(unittest.TestCase):
         (path / ".JASM_ModConfig.json").write_text("{}", encoding="utf-8")
         if described:
             (path / "overtone.mod.toml").write_text(
-                chr(10).join(['format = 97', 'id = "x"', 'name = "x"', ""]),
+                chr(10).join(['format = 98', 'id = "x"', 'name = "x"', ""]),
                 encoding="utf-8",
             )
 

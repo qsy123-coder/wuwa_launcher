@@ -53,7 +53,7 @@ class SnapshotTests(unittest.TestCase):
             self.assertIsNotNone(current)
             # The vault pass runs after the snapshot and restores a toml.
             (mod / "overtone.mod.toml").write_text(
-                'format = 97\nid = "aaa"\n', encoding="utf-8"
+                'format = 98\nid = "aaa"\n', encoding="utf-8"
             )
             pending = _pending_from_snapshot(library, current, None, None)
             self.assertNotIn(mod, pending)
@@ -81,7 +81,7 @@ class SnapshotTests(unittest.TestCase):
             # A rewritten 82 description makes it described and the snapshot
             # difference visible (identity change triggers the profile sync).
             (mod / "overtone.mod.toml").write_text(
-                'format = 97\nid = "aaa"\n', encoding="utf-8"
+                'format = 98\nid = "aaa"\n', encoding="utf-8"
             )
             second = snapshot(library)
             added, removed, changed = diff(current, second)
@@ -108,7 +108,7 @@ class SnapshotTests(unittest.TestCase):
             library = make_library(Path(tmp))
             disabled = make_mod(library.root, "character/lily/DISABLED_Beta")
             (disabled / "overtone.mod.toml").write_text(
-                'format = 97\nid = "aaa"\n', encoding="utf-8"
+                'format = 98\nid = "aaa"\n', encoding="utf-8"
             )
             current = snapshot(library)
             pending = _pending_from_snapshot(library, current, None, None)
@@ -239,7 +239,7 @@ class ProcessTests(unittest.TestCase):
             library = make_library(base)
             mod = make_mod(library.root, "character/lily/DISABLED_Beta")
             (mod / "overtone.mod.toml").write_text(
-                'format = 97\nid = "aaa"\n', encoding="utf-8"
+                'format = 98\nid = "aaa"\n', encoding="utf-8"
             )
             profile = library.root / "overtone.profile.toml"
             selection = (

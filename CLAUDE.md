@@ -35,7 +35,7 @@
 
 ## 2. 项目概述
 
-- **项目**：鸣潮 DX11 / DX12 三模式启动器（`wuwa-dx12-launcher`，当前版本 **0.6.3**），
+- **项目**：鸣潮 DX11 / DX12 三模式启动器（`wuwa-dx12-launcher`，当前版本 **0.6.4**），
   GPL-3.0-only，Windows 10/11 x64，Python 3.12。
 - **职责**：检测游戏 / XXMI / WWMI / ReShade / add-on，冻结 DX11 基线，准备各模式资产，
   一键结束进程、切换 `Win64` 文件、启动游戏并校验模块/日志；失败自动回滚。
@@ -47,7 +47,7 @@
 | DX12 | `Wuthering Waves.exe`（UAC 提升） | `-krqlv=<uhd\|hd\|sd> -dx12` | ReShade `dxgi.dll` + `wwmi_dx12.addon64` |
 | DX12 Overtone | `Wuthering Waves.exe`（UAC 提升，可改直启） | `-dx12 -d3d12 -krqlv=<uhd\|hd\|sd>` | Overtone `dxgi.dll` + `d3d12.dll` + `version.dll` + `dxcompiler.dll` |
 
-- **0.6.0 起的 Overtone 模式是 Timbre 26.1223.0 原生后端的壳子**：隐藏启动内置
+- **0.6.0 起的 Overtone 模式是 Timbre 26.1224.0 原生后端的壳子**：隐藏启动内置
   `payload\timbre\timbre.exe`，通过本机 WebView2 DevTools 端口调用 Timbre 自己的 Rust 命令
   （`deploy_runtime` / `play_game` / `play_tiers` / `keep_play_tier` / `describe_library` /
   `rescan` / `set_mod_states` / `look_at_releases` / `install_update` 等）。Mod 管理全部都在
@@ -87,30 +87,28 @@
    - 中权限宿主必须携带 `owner_pid` 监视启动器，启动器异常退出时结束隐藏 Timbre。
    - Timbre 启动后立即退出要快速报错并给出 `timbre.log` 原因，不空等 90 秒；`close()` 不能被
      后台网络检查持锁阻塞。
-3. **更新策略**：自动 `look_at_releases` 检查，必须传 `asked=True` 做新鲜检查（实测新进程首次
-   `asked=False` 即使存在新版也可能返回 `update:null`，`asked=True` 才稳定返回 `update`）；启动后
-   自动检查一次，自动检查失败/异常会写 `update-check:` 日志并按 3s/6s/9s 退避自动重试最多 3 次，
-   顶栏刷新则强制重新检查（同时只允许一个检查进行）；检查中/结果状态写入状态栏。启动页 Hero 的版本 chip 按当前启动方式同步切换：DX11 显示
-   `WWMI <版本> · XXMI <版本>`，DX12 WWMI 显示 `WWMI <版本> · ReShade <版本>`（有 add-on 版本时追加
-   `· Add-on <版本>`），DX12 Overtone 显示 `Overtone <版本>`；`mode_var` 变更、`_select_mode()` 与
-   `_refresh_values()` 都会刷新（Overtone 版本读取 Timbre 可执行文件 PE 版本，更新完成后自动刷新）。
+3. **更新策略**：启动后静默读取官方镜像 CDN 的 release 索引
+   （`https://dl.tonewright.dev/tonewright/overtone-releases/releases/latest/download/index.toml`），
+   同时比较 Timbre（本地 `timbre.exe` PE 版本）与 Overtone 运行时（本地 `overtone-dxgi.dll`
+   哈希对照 `kept.toml` 官方哈希）两个版本；不调用原生 `look_at_releases`、不依赖 GitHub。
+   自动检查不显示进度条/状态文字、不自动重试；发现新版本弹窗（「立即更新」/「稍后」）并在顶栏
+   `更新 <版本>` 按钮画红点，选「稍后」保留红点按钮；断网静默失败，切到 DX12 Overtone 时状态栏
+   提示并给「重试检查更新」按钮；同一会话确认最新后不再重复检查，仅短暂显示「已是最新版本」。
+   用户点「立即更新」通过官方镜像 CDN 同时更新两个组件：Timbre 下载 x64 安装包校验 SHA-256 后用
+   内置 7-Zip 解包替换 `timbre.exe`；Overtone 只下载哈希有变化的运行时文件写入
+   `%APPDATA%\Overtone\payload`（旧文件备份到 `payload-backup-*`）并同步 `kept.toml`；下载用
+   1MB Range 分块流式回调进度，界面为实时百分比进度条，完成自动重启隐藏后端。
+   启动页 Hero 版本 chip 按当前启动方式同步切换：DX11 显示 `WWMI <版本> · XXMI <版本>`，
+   DX12 WWMI 显示 `WWMI <版本> · ReShade <版本>`（有 add-on 版本时追加 `· Add-on <版本>`），
+   DX12 Overtone 显示 `Overtone <运行时版本> · Timbre <Timbre 版本>`；切到 DX12 Overtone 卡片时
+   自动检查更新并在版本号右侧显示旋转检查动画。
    `paths.xxmi_version()` 从 WWMI 同级 `XXMI Launcher.exe` 的文件版本读取（末尾 `.0` 归一化为三段）。
    启动器 Logo：`assets/app.ico`（多尺寸 ICO：16–256）与 `assets/logo.png`（512，由 `tools/generate_logo.py`
    生成：白底黑框大 W + 右上黄色块）；`gui/logo.py` 定位资源并设置 `iconbitmap`/AppUserModelID，
    Sidebar 品牌位使用自绘 `FlatLogo`；构建脚本 `build_portable.ps1`/`build_release.ps1`/`build_cloud_kit.ps1`
-   通过 `--windows-icon-from-ico=assets\app.ico` 嵌入 exe 图标，并把 `assets\app.ico` 复制到便携包
+   通过 `--windows-icon-from-ico=assetspp.ico` 嵌入 exe 图标，并把 `assetspp.ico` 复制到便携包
    `assets\`（运行时图标路径解析用）；`build_portable.ps1`/`build_release.ps1` 支持 `-OvertonePayload`
-   指定锁定版本 payload 源。
-   每次检测到新版本都弹出窗口内提示
-   （`AppWindow.confirm_dialog`，按钮「立即更新」/「稍后」），并在顶栏「更新 <版本>」按钮右上角画
-   红点（`FlatButton.set_dot(True)`）；选「稍后」保留红点按钮和状态栏提示，之后点按钮会再次确认；
-   「立即更新」走 `core/timbre_update.install_update_silently`，更新失败保留红点并显示「重试更新」，
-   成功隐藏按钮并清红点；若当时有任务在忙，确认后排队到任务结束自动开始更新。**更新过程绝不弹出
-   Timbre 管理器**：更新期间启动全局 `TimbreWindowGuard.all_timbre()`（Win32 快速进程名查询 +
-   1ms 枚举）隐藏所有 `timbre.exe` 窗口，watcher 线程立即结束安装器拉起的管理器进程；等待安装器
-   完成/新版本可执行文件出现后，关闭旧隐藏后端（`TimbreClient.stand_down()`）、把新版 `timbre.exe`
-   原子替换到启动器实际使用的内置副本，然后自动重启隐藏后端（3 次重试，仍失败则下次 IPC 懒加载）。
-   `auto_update=false`，绝不自动安装。
+   与 `-TimbreDir` 指定锁定版本 payload / Timbre 源。`auto_update=false`，绝不自动安装。
 4. **Timbre 前端不可见**：隐藏 `timbre.exe` 的窗口/托盘/任务栏；窗口守卫由
    `timbre_window.py` 负责；不要引导用户去安装或打开官方 Timbre。
 5. **Tk / 线程安全**：
@@ -166,7 +164,7 @@
 wuwa_launcher/
 ├── CLAUDE.md                 # 本文件（长期规则 + 文档索引）
 ├── README.md                 # 用户/开发者说明（功能、CLI、构建、FAQ）
-├── pyproject.toml            # 版本号（当前 0.6.3）、依赖、entry point
+├── pyproject.toml            # 版本号（当前 0.6.4）、依赖、entry point
 ├── run.py / run_tests.py     # 本地入口 / 单元测试入口（py -3.12）
 ├── build_release.ps1         # 发布包：管理员版 + 标准版 + zip + SHA256SUMS
 ├── build_portable.ps1        # 仅构建管理员版 WuWaLauncher.exe + payload
@@ -190,7 +188,7 @@ wuwa_launcher/
 │   │   ├── mods_window.py    # Mod 管理页（原生命令驱动；兼容别名 ModsWindow）
 │   │   ├── settings_page.py / backup_page.py / key_menu.py / widgets.py
 │   │   ├── simple_window.py / main_window.py  # 旧入口兼容别名
-├── tests/                    # 单元测试（当前 553 个，py -3.12 run_tests.py）
+├── tests/                    # 单元测试（当前 587 个，py -3.12 run_tests.py）
 ├── tools/                    # build_payload.py、timbre_probe.py、e2e_dual_mode.py 等
 ├── docs/                     # 计划/PRD/契约/发布说明
 ├── assets/                   # DLSS5 运行时等大文件（部分被 .gitignore 排除）
@@ -212,7 +210,7 @@ py -3.12 run.py --status
 py -3.12 run.py --switch overtone --no-launch
 py -3.12 run.py --diagnose
 
-# 单元测试（当前 553 个）
+# 单元测试（当前 587 个）
 py -3.12 run_tests.py
 
 # 发布打包（同一天重打包用 -Stamp 区分，别覆盖已发出的 zip）
@@ -289,10 +287,10 @@ powershell -ExecutionPolicy Bypass -File .\build_overtone_only.ps1
 
 - `README.md`：功能、便携包用法、CLI、构建、本地数据、FAQ、许可证。
 - `docs/overtone-native-shell-plan.md`：Overtone 原生壳子重构计划（Phase 0–5、决策、风险、验收清单）。
-- `docs/timbre-ipc.md` + `tools/timbre_probe.py`：Timbre 26.1223.0 IPC 契约与探测记录。
+- `docs/timbre-ipc.md` + `tools/timbre_probe.py`：Timbre 26.1224.0 IPC 契约与探测记录。
 - `docs/overtone-strict-hot-reload-prd.md`：Overtone 严格热重载 PRD。
 - `docs/ghosting-performance-plan.md`：Mod 管理/添加模组/任务栏最小化拖影与整体性能优化计划（Phase 1–5）。
-- `docs/release-notes-<版本>.md`：各版本发布说明（当前 0.6.3）。
+- `docs/release-notes-<版本>.md`：各版本发布说明（当前 0.6.4）。
 - `docs/wuwa-*.md`：双模式/三模式共存/一键便携等历史 PRD。
 - 关键实现入口：
   - Overtone 壳子：`core/overtone_mode.py` → `core/timbre_service.py` → `core/timbre_client.py`

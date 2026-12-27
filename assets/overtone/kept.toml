@@ -1,7 +1,7 @@
-6f46fe7b6df02c71919317356796bf1cbf22859e611efc7de5781e456186b8fd0715646f400246081940d5d78f23aaca875f3d856582657d8f15086c6f773f07
+fcaebea18c7322d496dfc19563b20e6d577b6cbce114ceebd2e9858897c61fc18eab65f863000e8ebcc97792a6e315a4a14cb343dbea62a1478fba18e2d4df08
 format = 1
-sequence = 66
-expires = "2027-02-21"
+sequence = 68
+expires = "2027-02-22"
 
 [[release]]
 product = "runtime"
@@ -5072,4 +5072,148 @@ name = "Timbre_26.1223.0_amd64.AppImage"
 url = "https://github.com/tonewright/overtone-releases/releases/download/index-66/Timbre_26.1223.0_amd64.AppImage"
 size = 138889720
 sha256 = "9f29514372b1ee727d2a377e3d19909b2652ce38e18266615019ff6898ad5ee0"
+machine = "linux-x86_64"
+
+[[release]]
+product = "runtime"
+version = "26.1224.0"
+commit = "e111eaf802f15a849643aec55d2685226aa1aaac"
+published = "2026-12-24"
+contracts = { capture = 9, compiled = 3, description = 98, export = 35, facts = 35, hashes = 17, import = 24, link = 4, log = 1, observed = 4, paint = 2, profile = 2, saves = 1, settings = 3, state = 1, tune = 4 }
+
+[[release.file]]
+name = "NOTICES.txt"
+url = "https://github.com/tonewright/overtone-releases/releases/download/runtime-v26.1224.0/NOTICES.txt"
+size = 81576
+sha256 = "d353615fb5ee21d8df347027c34729eba9f9aee567804449fc9af464a848beda"
+
+[[release.file]]
+name = "TERMS.txt"
+url = "https://github.com/tonewright/overtone-releases/releases/download/runtime-v26.1224.0/TERMS.txt"
+size = 3067
+sha256 = "3cd94083273757e984f9d7a3d32ffe9d3a195013b581565468e6c46246c31707"
+
+[[release.file]]
+name = "changes.toml"
+url = "https://github.com/tonewright/overtone-releases/releases/download/runtime-v26.1224.0/changes.toml"
+size = 5906
+sha256 = "cd26a8ffacbc091e8d2f7f9e3a08988d56a87ef792ff3b4eeee32a708e595a1d"
+
+[[release.file]]
+name = "overtone-d3d12-runtime.dll"
+url = "https://github.com/tonewright/overtone-releases/releases/download/runtime-v26.1224.0/overtone-d3d12-runtime.dll"
+size = 70324736
+sha256 = "1ecfd81f86b48cf10ddb6e4393629187ffa920565d4a0398a369b35030ce19d1"
+machine = "windows-x86_64"
+
+[[release.file]]
+name = "overtone-d3d12.dll"
+url = "https://github.com/tonewright/overtone-releases/releases/download/runtime-v26.1224.0/overtone-d3d12.dll"
+size = 40448
+sha256 = "12b698cc5abd255a1704f55a16ed00cf68b30ad9ec801838b4c537845212663e"
+machine = "windows-x86_64"
+
+[[release.file]]
+name = "overtone-dxgi.dll"
+url = "https://github.com/tonewright/overtone-releases/releases/download/runtime-v26.1224.0/overtone-dxgi.dll"
+size = 70338048
+sha256 = "db6bb9664a1ea4fca9e56dc2f6d3828d9c5626d48e2f83c5be7820507c806618"
+machine = "windows-x86_64"
+
+[[release.file]]
+name = "overtone-elevated.exe"
+url = "https://github.com/tonewright/overtone-releases/releases/download/runtime-v26.1224.0/overtone-elevated.exe"
+size = 21182976
+sha256 = "4e415831e49dd7a8e1b91c2dfca5d3afcc5a8579c26165980d736213deaed38a"
+machine = "windows-x86_64"
+
+[[release.file]]
+name = "overtone-start.dll"
+url = "https://github.com/tonewright/overtone-releases/releases/download/runtime-v26.1224.0/overtone-start.dll"
+size = 15872
+sha256 = "47929ecd624c5f7fce757880e42cbcb94b8a9ba10a8d7da91fdb4cbf50be0f47"
+machine = "windows-x86_64"
+
+[[release.file]]
+name = "overtone.settings.json"
+url = "https://github.com/tonewright/overtone-releases/releases/download/runtime-v26.1224.0/overtone.settings.json"
+size = 81969
+sha256 = "0af6bf9164aa57b06d1c4b3d73ad2ef6e3c6175e69d10bfd6e6bf270f4be3245"
+machine = "windows-x86_64"
+
+[[release]]
+product = "mcp"
+version = "26.1224.0"
+commit = "e111eaf802f15a849643aec55d2685226aa1aaac"
+published = "2026-12-24"
+contracts = { capture = 9, compiled = 3, description = 98, export = 35, facts = 35, hashes = 17, import = 24, link = 4, log = 1, observed = 4, paint = 2, profile = 2, saves = 1, settings = 3, state = 1, tune = 4 }
+
+[[release.file]]
+name = "NOTICES.txt"
+url = "https://github.com/tonewright/overtone-releases/releases/download/mcp-v26.1224.0/NOTICES.txt"
+size = 119376
+sha256 = "7d9812a9948e2c26830118a6f3c4ad7919c919ad9618c55a84c433e2b8b5463a"
+
+[[release.file]]
+name = "TERMS.txt"
+url = "https://github.com/tonewright/overtone-releases/releases/download/mcp-v26.1224.0/TERMS.txt"
+size = 3067
+sha256 = "3cd94083273757e984f9d7a3d32ffe9d3a195013b581565468e6c46246c31707"
+
+[[release.file]]
+name = "changes.toml"
+url = "https://github.com/tonewright/overtone-releases/releases/download/mcp-v26.1224.0/changes.toml"
+size = 100
+sha256 = "cee4fd5a9e417618021bd5c801c7c8e786eaf3be0333654d2f44376b81b4c849"
+
+[[release.file]]
+name = "overtone-mcp.exe"
+url = "https://github.com/tonewright/overtone-releases/releases/download/mcp-v26.1224.0/overtone-mcp.exe"
+size = 60701184
+sha256 = "63681289c340d56e2e276966c1c1b37234a7806aab5e290361c34120629bd96c"
+machine = "windows-x86_64"
+
+[[release]]
+product = "timbre"
+version = "26.1224.0"
+commit = "e111eaf802f15a849643aec55d2685226aa1aaac"
+published = "2026-12-24"
+contracts = { capture = 9, compiled = 3, description = 98, export = 35, facts = 35, hashes = 17, import = 24, link = 4, log = 1, observed = 4, paint = 2, profile = 2, saves = 1, settings = 3, state = 1, tune = 4 }
+
+[[release.file]]
+name = "NOTICES.txt"
+url = "https://github.com/tonewright/overtone-releases/releases/download/timbre-v26.1224.0/NOTICES.txt"
+size = 248093
+sha256 = "015b6dbc8d0242c3b38446f358a5eca588dd7ce9a0060ea00b03bfe58654b756"
+
+[[release.file]]
+name = "TERMS.txt"
+url = "https://github.com/tonewright/overtone-releases/releases/download/timbre-v26.1224.0/TERMS.txt"
+size = 3067
+sha256 = "3cd94083273757e984f9d7a3d32ffe9d3a195013b581565468e6c46246c31707"
+
+[[release.file]]
+name = "Timbre_26.1224.0_x64-setup.exe"
+url = "https://github.com/tonewright/overtone-releases/releases/download/timbre-v26.1224.0/Timbre_26.1224.0_x64-setup.exe"
+size = 45420345
+sha256 = "886f6fa133c10ce33828ffbf7c42a4c33c579ba16ea887b2cbc035fe3afc33fb"
+machine = "windows-x86_64"
+
+[[release.file]]
+name = "changes.toml"
+url = "https://github.com/tonewright/overtone-releases/releases/download/timbre-v26.1224.0/changes.toml"
+size = 439
+sha256 = "65e858164923b5562c48ae9adf826085a8e46b5a5ab71939db5966c942048862"
+
+[[release.file]]
+name = "overtone-blender-windows-x64.zip"
+url = "https://github.com/tonewright/overtone-releases/releases/download/timbre-v26.1224.0/overtone-blender-windows-x64.zip"
+size = 16752588
+sha256 = "4f462c624f7adfc3e57703fc6997363baf5b5bab7b9708f83f4bd29cdcc1ac2f"
+
+[[release.file]]
+name = "Timbre_26.1224.0_amd64.AppImage"
+url = "https://github.com/tonewright/overtone-releases/releases/download/index-68/Timbre_26.1224.0_amd64.AppImage"
+size = 139250168
+sha256 = "735b94f2687c816d0f5d4d359de9c72fe1b68c24bd819a1c63545489c70e6021"
 machine = "linux-x86_64"

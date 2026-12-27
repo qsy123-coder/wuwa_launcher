@@ -431,7 +431,7 @@ def shadow_intake(
         # A newer build left newer ``format`` descriptions and ``derive``
         # import state inside the Mods.  This build cannot read them and
         # Timbre refuses to overwrite them, so drop them from the throw-away
-        # stage: Timbre then describes the Mods from scratch at format 97.
+        # stage: Timbre then describes the Mods from scratch at format 98.
         stripped = strip_newer_metadata(stage_mods)
         startup_log.log(
             "overtone-shadow: 影子库已准备 "

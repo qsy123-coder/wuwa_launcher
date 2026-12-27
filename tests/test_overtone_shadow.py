@@ -79,7 +79,7 @@ class ShadowIntakeTests(unittest.TestCase):
             def fake(work: Path, env: dict[str, str], timeout: float):
                 stage = work / "Mods" / mod.name
                 (stage / "overtone.mod.toml").write_text(
-                    'format = 97\nid = "abc"\nname = "NewMod"\nobject = "x"\n',
+                    'format = 98\nid = "abc"\nname = "NewMod"\nobject = "x"\n',
                     encoding="utf-8",
                 )
                 meta = stage / ".overtone"
@@ -104,7 +104,7 @@ class ShadowIntakeTests(unittest.TestCase):
         """Timbre refuses to overwrite a newer build's description.
 
         The stage must not carry it, and the live copy has to be moved aside
-        before the fresh format 97 lands, or the runtime keeps refusing the
+        before the fresh format 98 lands, or the runtime keeps refusing the
         Mod ("a newer build wrote this").
         """
         with tempfile.TemporaryDirectory() as tmp:
@@ -134,7 +134,7 @@ class ShadowIntakeTests(unittest.TestCase):
                 ).exists()
                 seen["import"] = (stage / ".overtone" / "import.toml").exists()
                 (stage / "overtone.mod.toml").write_text(
-                    'format = 97\nid = "new"\n', encoding="utf-8"
+                    'format = 98\nid = "new"\n', encoding="utf-8"
                 )
                 log = Path(env["LOCALAPPDATA"]) / "Overtone" / "timbre.log"
                 log.parent.mkdir(parents=True, exist_ok=True)
@@ -149,7 +149,7 @@ class ShadowIntakeTests(unittest.TestCase):
                 seen, {"root_toml": False, "base_toml": False, "import": False}
             )
             self.assertIn(
-                'format = 97',
+                'format = 98',
                 (mod / "overtone.mod.toml").read_text(encoding="utf-8"),
             )
             backups = sorted(p.name for p in mod.rglob("*.newer-*.bak"))
@@ -176,7 +176,7 @@ class ShadowIntakeTests(unittest.TestCase):
             def fake(work: Path, env: dict[str, str], timeout: float):
                 stage = work / "Mods" / installer.name / "Mods" / "feixue"
                 (stage / "overtone.mod.toml").write_text(
-                    'format = 97\nid = "abc"\n', encoding="utf-8"
+                    'format = 98\nid = "abc"\n', encoding="utf-8"
                 )
                 log = Path(env["LOCALAPPDATA"]) / "Overtone" / "timbre.log"
                 log.parent.mkdir(parents=True, exist_ok=True)
@@ -267,7 +267,7 @@ class ShadowIntakeTests(unittest.TestCase):
             def fake(work: Path, env: dict[str, str], timeout: float):
                 stage = work / "Mods" / mod.name
                 (stage / "overtone.mod.toml").write_text(
-                    'format = 97\nid = "new"\n', encoding="utf-8"
+                    'format = 98\nid = "new"\n', encoding="utf-8"
                 )
                 log = Path(env["LOCALAPPDATA"]) / "Overtone" / "timbre.log"
                 log.parent.mkdir(parents=True, exist_ok=True)
@@ -298,7 +298,7 @@ class ShadowIntakeTests(unittest.TestCase):
             def fake(work: Path, env: dict[str, str], timeout: float):
                 stage = work / "Mods" / mod.name
                 (stage / "overtone.mod.toml").write_text(
-                    'format = 97\nid = "new"\n', encoding="utf-8"
+                    'format = 98\nid = "new"\n', encoding="utf-8"
                 )
                 log = Path(env["LOCALAPPDATA"]) / "Overtone" / "timbre.log"
                 log.parent.mkdir(parents=True, exist_ok=True)

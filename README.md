@@ -76,27 +76,27 @@ XXMI 检测与 DX11/DX12 资产准备。
 
 ### 第三种启动方式：DX12 Overtone（对照 Timbre）
 
-> 0.6.0 起 Overtone 模式默认是 **Timbre 26.1223.0 原生后端的壳子**：隐藏启动
+> 0.6.0 起 Overtone 模式默认是 **Timbre 26.1224.0 原生后端的壳子**：隐藏启动
 > `payload	imbre`，通过本机 WebView2 IPC 调 `deploy_runtime` / `play_game` /
 > `play_tiers` / `keep_play_tier` / `describe_library` / `rescan` / `set_mod_states` /
 > `look_at_releases` / `install_update` 等原生命令；Mod 管理也在本启动器内完成，
 > 上游更新自动检查、手动点「更新」按钮走 Timbre 自己的更新包，不接在线模组库。
 > 以下旧实现说明保留给 `overtone_native_backend=false` 回退路径。
 
-`--switch overtone` 复刻 Timbre 26.1223.0 的 `overtone-launch`：
+`--switch overtone` 复刻 Timbre 26.1224.0 的 `overtone-launch`：
 
-1. 把 payload 拷进 `Client\Binaries\Win64`，五个文件与 **Overtone 26.1223.0**
+1. 把 payload 拷进 `Client\Binaries\Win64`，五个文件与 **Overtone 26.1224.0**
    官方 `deploy_runtime` 在 WuWa 配置下部署的字节完全一致（自带中文，不需要汉化补丁）：
 
    | payload | 落盘名 | 作用 |
    |---|---|---|
-   | `overtone-dxgi.dll` | `dxgi.dll` | DXGI/D3D12 Present 宿主（26.1223.0） |
+   | `overtone-dxgi.dll` | `dxgi.dll` | DXGI/D3D12 Present 宿主（26.1224.0） |
    | `overtone-d3d12.dll` | `d3d12.dll` | `D3D12CreateDevice` 桩，转给宿主 |
    | `overtone-start.dll` | `version.dll` | 启动桩：客户端最早加载的 DLL 之一，提前拉起宿主 |
    | `dxcompiler.dll` | `dxcompiler.dll` | DXC v1.9.2607（固定版本） |
    | `overtone.settings.json` | `overtone.settings.json` | 版本 3 设置表（含 `translations.zh-CN` 125 条） |
 
-   26.1223.0 官方包自带 zh-CN 翻译表和宿主语言查表（`overtone-dxgi.dll`），由
+   26.1224.0 官方包自带 zh-CN 翻译表和宿主语言查表（`overtone-dxgi.dll`），由
    `%APPDATA%\Overtone\settings.ini` 的 `[Overtone] Language=` 选择
    （`en`/`zh-CN`/`ko`/`ja`/`de`/`fr`/`es`，缺省英文）。启动器按 Windows
    界面语言写入该键（中文系统 `zh-CN`），已有文件只补空值、不覆盖用户选择。
@@ -123,7 +123,7 @@ payload 来源按顺序：设置里的 `overtone_payload` → 便携包 `payload
 构建 payload 时 `tools/build_payload.py` 会从 `%APPDATA%\Overtone\payload`（或
 `--overtone-payload`）取这五个文件并在结束时按 pin 校验，版本/哈希对不上直接失败。
 只有 `overtone_汉化\` 里存在与锁定版本同名的 `*简中*<版本>*.zip` 时才会套用旧式
-汉化补丁（26.1223.0 官方已自带中文，没有也不需要汉化 zip）。
+汉化补丁（26.1224.0 官方已自带中文，没有也不需要汉化 zip）。
 
 干净机器第一次切到 Overtone 时，启动器会自动写 `%APPDATA%\Overtone\settings.ini`
 （`[Game.wuwa] Library=<库>`、`Install=<游戏目录>`、`Organize=1`）并在库里建空
@@ -152,34 +152,34 @@ intake（首次 10–60 秒），不需要另装 Timbre 或设置路径；状态
 Frida 守卫）都已接入。
 
 Timbre 与 Overtone 必须同一代：`overtone.mod.toml` 的 `format` 就是描述契约，
-26.1223.0 运行时读 `format 97 / export 35`（库标记 `derive 496`），旧版 Timbre 写的
+26.1224.0 运行时读 `format 98 / export 35`（库标记 `derive 506`），旧版 Timbre 写的
 是 `format 43 / 63 / 66 / 82`，混用会报“描述比本版本旧/新，打开 Timbre 更新”。
-便携包已自带 **Timbre 26.1223.0**；启动器把 `format` 不是 97 的描述（旧版
-43/63/66/82，或更新版本写的 > 97）也算作“未描述”，下次启动会把更新版本写的文件
-改名成 `*.newer-*.bak`、降回库标记，再让自带 Timbre 重写成 97——实测
-Timbre 26.1223.0 会把旧库里的 82 描述直接 carry 成 97、`import.toml` derive 496，
+便携包已自带 **Timbre 26.1224.0**；启动器把 `format` 不是 98 的描述（旧版
+43/63/66/82，或更新版本写的 > 98）也算作“未描述”，下次启动会把更新版本写的文件
+改名成 `*.newer-*.bak`、降回库标记，再让自带 Timbre 重写成 98——实测
+Timbre 26.1224.0 会把旧库里的 82 描述直接 carry 成 98、`import.toml` derive 506，
 不需要手动删 `overtone.mod.toml`。
 
 ### 跟随官方 Overtone/Timbre（可选）
 
-默认仍是钉死的 26.1223.0 版（自带中文界面、Frida 游戏内热导入可用）。如果你想
+默认仍是钉死的 26.1224.0 版（自带中文界面、Frida 游戏内热导入可用）。如果你想
 跟着官方版本走，在「高级设置 → 路径」勾选 **跟随官方 Overtone/Timbre**（或命令行
 加 `--overtone-official`）：
 
 - 五个文件不再从便携包取，而是每次启动从 `%APPDATA%\Overtone\payload` 重新暂存，
   Timbre 自更新到哪一代，启动器就部署哪一代；不校验固定 SHA-256；
-- 描述格式不再判断 97，任何已存在的 `overtone.mod.toml` 都视为已描述；不移动
+- 描述格式不再判断 98，任何已存在的 `overtone.mod.toml` 都视为已描述；不移动
   新版文件、不修改 `.overtone\library.toml`；
 - 启动器不再自动运行 Timbre（官方 Timbre 自己负责 intake/升级），游戏运行中的
   影子导入和 Frida 护栏也停用，只保留 profile 热同步；手动「Timbre 导入」需要把
   `data\config.json` 的 `timbre_exe` 指向官方 `timbre.exe`（带自更新），指向
-  便携包自带的 26.1223.0 会被拒绝；
-- 官方 26.1223.0 的 `overtone.settings.json` 已带 `translations.zh-CN`，宿主也带
+  便携包自带的 26.1224.0 会被拒绝；
+- 官方 26.1224.0 的 `overtone.settings.json` 已带 `translations.zh-CN`，宿主也带
   `Language`/`Names` 查表，中文系统仍会自动写 `Language=zh-CN`（实测以进游戏为准）。
 
 代价：游戏运行中安装的新 Mod 要等重启后由官方 Timbre 导入；如果官方某版改了
 描述格式而启动器仍是旧内核，自动导入/统计会以官方 Timbre 为准。切回默认模式时
-取消勾选即可，下一次启动会重新部署 26.1223.0 并自动修复更新版本的描述。
+取消勾选即可，下一次启动会重新部署 26.1224.0 并自动修复更新版本的描述。
 
 ```powershell
 # 只切换文件（不启动）
@@ -427,7 +427,7 @@ SHA-256 一致；换新版 Overtone 时改 pin，或打开 `overtone_allow_drift
 
 **overtone.log 没有 run 记录**
 游戏进程已起但 Overtone 没注入：确认 `Win64\dxgi.dll`、`d3d12.dll`、`version.dll`
-都是 Overtone 26.1223.0（大小 69,810,176 / 40,448 / 15,872 字节），并确认启动参数带 `-dx12`。日志在
+都是 Overtone 26.1224.0（大小 70,338,048 / 40,448 / 15,872 字节），并确认启动参数带 `-dx12`。日志在
 `%LOCALAPPDATA%\Overtone\wuwa\overtone.log`。
 
 ## 常见问题

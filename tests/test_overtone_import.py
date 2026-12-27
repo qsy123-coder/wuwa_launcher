@@ -25,7 +25,7 @@ def add_mod(root: Path, relative: str, converted: bool) -> Path:
     (path / ".JASM_ModConfig.json").write_text("{}", encoding="utf-8")
     if converted:
         (path / "overtone.mod.toml").write_text(
-            'format = 97\nid = "x"\nname = "x"\nobject = "lily"\n',
+            'format = 98\nid = "x"\nname = "x"\nobject = "lily"\n',
             encoding="utf-8",
         )
     return path
@@ -105,7 +105,7 @@ class CustomIniTests(unittest.TestCase):
             mod.mkdir()
             (mod / "Alpha.ini").write_text("[TextureOverrideA]\n", encoding="utf-8")
             (mod / "overtone.mod.toml").write_text(
-                'format = 97\nid = "x"\n', encoding="utf-8"
+                'format = 98\nid = "x"\n', encoding="utf-8"
             )
             self.assertEqual(undescribed_mods(root), [])
 
@@ -176,7 +176,7 @@ class NewerBuildMetadataTests(unittest.TestCase):
                 self.assertFalse(origin.exists())
                 self.assertTrue(backup.is_file())
                 self.assertIn(".newer-", backup.name)
-            # Current-format (97) descriptions are untouched.
+            # Current-format (98) descriptions are untouched.
             self.assertTrue(
                 (root / "character/lily/Good/overtone.mod.toml").is_file()
             )
@@ -188,8 +188,8 @@ class NewerBuildMetadataTests(unittest.TestCase):
             marker = (root / ".overtone" / "library.toml").read_text(
                 encoding="utf-8"
             )
-            self.assertIn("description = 97", marker)
-            self.assertIn("derive = 496", marker)
+            self.assertIn("description = 98", marker)
+            self.assertIn("derive = 506", marker)
             # A failed Timbre start puts everything back.
             self.assertEqual(restore_quarantined(moved), 3)
             for origin, backup in moved:
