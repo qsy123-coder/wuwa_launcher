@@ -30,6 +30,48 @@ _LOGON_WITH_PROFILE = 1
 _CREATE_UNICODE_ENVIRONMENT = 0x00000400
 _CREATE_NO_WINDOW = 0x08000000
 _TOKEN_ELEVATION = 20
+_TOKEN_INTEGRITY_LEVEL = 25
+_TOKEN_ADJUST_PRIVILEGES = 0x0020
+_TOKEN_ADJUST_DEFAULT = 0x0080
+_SE_GROUP_INTEGRITY = 0x00000020
+_SE_PRIVILEGE_ENABLED = 0x00000002
+_DISABLE_MAX_PRIVILEGE = 0x00000001
+_LUA_TOKEN = 0x00000004
+_MEDIUM_INTEGRITY_RID = 0x2000
+_MEDIUM_PROCESS_NAMES = (
+    "explorer.exe",
+    "shellexperiencehost.exe",
+    "startmenuexperiencehost.exe",
+    "searchhost.exe",
+    "runtimebroker.exe",
+    "sihost.exe",
+    "ctfmon.exe",
+    "textinputhost.exe",
+    "applicationframehost.exe",
+)
+
+
+class SID_AND_ATTRIBUTES(ctypes.Structure):
+    _fields_ = [("Sid", ctypes.c_void_p), ("Attributes", wintypes.DWORD)]
+
+
+class TOKEN_MANDATORY_LABEL(ctypes.Structure):
+    _fields_ = [("Label", SID_AND_ATTRIBUTES)]
+
+
+class LUID(ctypes.Structure):
+    _fields_ = [("LowPart", wintypes.DWORD), ("HighPart", wintypes.LONG)]
+
+
+class LUID_AND_ATTRIBUTES(ctypes.Structure):
+    _fields_ = [("Luid", LUID), ("Attributes", wintypes.DWORD)]
+
+
+class TOKEN_PRIVILEGES(ctypes.Structure):
+    _fields_ = [
+        ("PrivilegeCount", wintypes.DWORD),
+        ("Privileges", LUID_AND_ATTRIBUTES * 1),
+    ]
 
 
 class STARTUPINFOW(ctypes.Structure):
@@ -146,28 +188,110 @@ def _configure() -> None:
         ctypes.POINTER(PROCESS_INFORMATION),
     ]
     _advapi32.CreateProcessAsUserW.restype = wintypes.BOOL
+    _advapi32.CreateRestrictedToken.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        ctypes.POINTER(wintypes.HANDLE),
+    ]
+    _advapi32.CreateRestrictedToken.restype = wintypes.BOOL
+    _advapi32.GetTokenInformation.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    _advapi32.GetTokenInformation.restype = wintypes.BOOL
+    _advapi32.SetTokenInformation.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+    ]
+    _advapi32.SetTokenInformation.restype = wintypes.BOOL
+    _advapi32.ConvertStringSidToSidW.argtypes = [
+        wintypes.LPCWSTR,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    _advapi32.ConvertStringSidToSidW.restype = wintypes.BOOL
+    _advapi32.GetLengthSid.argtypes = [ctypes.c_void_p]
+    _advapi32.GetLengthSid.restype = wintypes.DWORD
+    _advapi32.GetSidSubAuthorityCount.argtypes = [ctypes.c_void_p]
+    _advapi32.GetSidSubAuthorityCount.restype = ctypes.POINTER(wintypes.BYTE)
+    _advapi32.GetSidSubAuthority.argtypes = [
+        ctypes.c_void_p,
+        wintypes.DWORD,
+    ]
+    _advapi32.GetSidSubAuthority.restype = ctypes.POINTER(wintypes.DWORD)
+    _advapi32.LookupPrivilegeValueW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.LPCWSTR,
+        ctypes.POINTER(LUID),
+    ]
+    _advapi32.LookupPrivilegeValueW.restype = wintypes.BOOL
+    _advapi32.AdjustTokenPrivileges.argtypes = [
+        wintypes.HANDLE,
+        wintypes.BOOL,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+    ]
+    _advapi32.AdjustTokenPrivileges.restype = wintypes.BOOL
+    _kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    _kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    _kernel32.LocalFree.restype = ctypes.c_void_p
+    _kernel32.ProcessIdToSessionId.argtypes = [
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    _kernel32.ProcessIdToSessionId.restype = wintypes.BOOL
 
 
-def spawn_medium(
-    command_line: str,
-    cwd: str | Path,
-    env: dict[str, str] | None = None,
-    timeout: float = 240.0,
-) -> tuple[bool, int | None, str]:
-    """Run *command_line* with explorer's medium token.
+def _token_integrity_rid(token) -> int | None:
+    try:
+        size = wintypes.DWORD(0)
+        _advapi32.GetTokenInformation(
+            token, _TOKEN_INTEGRITY_LEVEL, None, 0, ctypes.byref(size)
+        )
+        if not size.value:
+            return None
+        buffer = ctypes.create_string_buffer(size.value)
+        if not _advapi32.GetTokenInformation(
+            token,
+            _TOKEN_INTEGRITY_LEVEL,
+            buffer,
+            size.value,
+            ctypes.byref(size),
+        ):
+            return None
+        label = ctypes.cast(
+            buffer, ctypes.POINTER(TOKEN_MANDATORY_LABEL)
+        ).contents
+        sid = label.Label.Sid
+        if not sid:
+            return None
+        count = _advapi32.GetSidSubAuthorityCount(sid)
+        if not count or not count.contents.value:
+            return None
+        rid = _advapi32.GetSidSubAuthority(sid, count.contents.value - 1)
+        return int(rid.contents.value) if rid else None
+    except Exception:
+        return None
 
-    Returns ``(started, exit_code, error)``; ``started`` means the process was
-    created (its exit code may still be nonzero).
-    """
-    _configure()
-    pid = explorer_pid()
-    if not pid:
-        return False, None, "找不到 explorer.exe"
+
+def _duplicate_pid_token(pid: int) -> tuple[wintypes.HANDLE | None, str]:
     process = _kernel32.OpenProcess(
-        _PROCESS_QUERY_LIMITED_INFORMATION, False, pid
+        _PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid)
     )
     if not process:
-        return False, None, f"OpenProcess(explorer)={ctypes.get_last_error()}"
+        return None, f"OpenProcess={ctypes.get_last_error()}"
     token = wintypes.HANDLE()
     try:
         if not _advapi32.OpenProcessToken(
@@ -175,7 +299,7 @@ def spawn_medium(
             _TOKEN_DUPLICATE | _TOKEN_ASSIGN_PRIMARY | _TOKEN_QUERY,
             ctypes.byref(token),
         ):
-            return False, None, f"OpenProcessToken={ctypes.get_last_error()}"
+            return None, f"OpenProcessToken={ctypes.get_last_error()}"
         duplicate = wintypes.HANDLE()
         if not _advapi32.DuplicateTokenEx(
             token,
@@ -185,64 +309,322 @@ def spawn_medium(
             _TOKEN_PRIMARY,
             ctypes.byref(duplicate),
         ):
-            return False, None, f"DuplicateTokenEx={ctypes.get_last_error()}"
-        try:
-            if _token_elevated(duplicate):
-                return False, None, "explorer 进程已提权，无法借出其令牌"
-            block = _environment_block(env if env is not None else dict(os.environ))
-            startup = STARTUPINFOW()
-            startup.cb = ctypes.sizeof(startup)
-            startup.dwFlags = 0x1
-            startup.wShowWindow = 0
-            info = PROCESS_INFORMATION()
-            flags = _CREATE_UNICODE_ENVIRONMENT | _CREATE_NO_WINDOW
-            created = _advapi32.CreateProcessWithTokenW(
-                duplicate,
-                _LOGON_WITH_PROFILE,
-                None,
-                ctypes.create_unicode_buffer(command_line),
-                flags,
-                ctypes.byref(block),
-                str(cwd),
-                ctypes.byref(startup),
-                ctypes.byref(info),
-            )
-            if not created:
-                error = ctypes.get_last_error()
-                # The token path can also work without SeImpersonatePrivilege
-                # when SeAssignPrimaryTokenPrivilege is present.
-                created = _advapi32.CreateProcessAsUserW(
-                    duplicate,
-                    None,
-                    ctypes.create_unicode_buffer(command_line),
-                    None,
-                    None,
-                    False,
-                    flags,
-                    ctypes.byref(block),
-                    str(cwd),
-                    ctypes.byref(startup),
-                    ctypes.byref(info),
-                )
-                if not created:
-                    return (
-                        False,
-                        None,
-                        f"CreateProcessWithTokenW={error} "
-                        f"CreateProcessAsUserW={ctypes.get_last_error()}",
-                    )
-            try:
-                wait_ms = int(max(1.0, timeout) * 1000)
-                _kernel32.WaitForSingleObject(info.hProcess, wait_ms)
-                code = wintypes.DWORD(0)
-                _kernel32.GetExitCodeProcess(info.hProcess, ctypes.byref(code))
-                return True, int(code.value), ""
-            finally:
-                _kernel32.CloseHandle(info.hThread)
-                _kernel32.CloseHandle(info.hProcess)
-        finally:
-            _kernel32.CloseHandle(duplicate)
+            return None, f"DuplicateTokenEx={ctypes.get_last_error()}"
+        return duplicate, ""
     finally:
         if token:
             _kernel32.CloseHandle(token)
-        _kernel32.CloseHandle(process)
+        if process:
+            _kernel32.CloseHandle(process)
+
+
+def _session_id(pid: int) -> int | None:
+    sid = wintypes.DWORD(0)
+    if not _kernel32.ProcessIdToSessionId(int(pid), ctypes.byref(sid)):
+        return None
+    return int(sid.value)
+
+
+def _candidate_medium_pids(exclude: set[int] | None = None) -> list[tuple[int, str]]:
+    try:
+        import psutil
+    except Exception:
+        return []
+    skip = set(exclude or ())
+    skip.add(os.getpid())
+    my_session = _session_id(os.getpid())
+    result: list[tuple[int, str]] = []
+    try:
+        for proc in psutil.process_iter(["pid", "name"]):
+            try:
+                pid = int(proc.info["pid"])
+                name = str(proc.info.get("name") or "").lower()
+                if pid in skip or name not in _MEDIUM_PROCESS_NAMES:
+                    continue
+                if my_session is not None:
+                    session = _session_id(pid)
+                    if session is not None and session != my_session:
+                        continue
+                result.append((pid, name))
+            except (psutil.Error, OSError, ValueError):
+                continue
+    except Exception:
+        return result
+    result.sort(key=lambda item: _MEDIUM_PROCESS_NAMES.index(item[1]))
+    return result
+
+
+def _enable_privileges(*names: str) -> None:
+    token = wintypes.HANDLE()
+    if not _advapi32.OpenProcessToken(
+        _kernel32.GetCurrentProcess(),
+        _TOKEN_ADJUST_PRIVILEGES | _TOKEN_QUERY,
+        ctypes.byref(token),
+    ):
+        return
+    try:
+        for name in names:
+            luid = LUID()
+            if not _advapi32.LookupPrivilegeValueW(
+                None, name, ctypes.byref(luid)
+            ):
+                continue
+            privileges = TOKEN_PRIVILEGES()
+            privileges.PrivilegeCount = 1
+            privileges.Privileges[0].Luid = luid
+            privileges.Privileges[0].Attributes = _SE_PRIVILEGE_ENABLED
+            _advapi32.AdjustTokenPrivileges(
+                token,
+                False,
+                ctypes.byref(privileges),
+                0,
+                None,
+                None,
+            )
+    finally:
+        if token:
+            _kernel32.CloseHandle(token)
+
+
+def _synthesized_medium_token() -> tuple[wintypes.HANDLE | None, str]:
+    """Create a restricted Medium-integrity token from the current token."""
+    _enable_privileges(
+        "SeAssignPrimaryTokenPrivilege",
+        "SeIncreaseQuotaPrivilege",
+        "SeImpersonatePrivilege",
+    )
+    base = wintypes.HANDLE()
+    if not _advapi32.OpenProcessToken(
+        _kernel32.GetCurrentProcess(),
+        _TOKEN_DUPLICATE
+        | _TOKEN_QUERY
+        | _TOKEN_ASSIGN_PRIMARY
+        | _TOKEN_ADJUST_DEFAULT,
+        ctypes.byref(base),
+    ):
+        return None, f"OpenProcessToken(current)={ctypes.get_last_error()}"
+    restricted = wintypes.HANDLE()
+    try:
+        if not _advapi32.CreateRestrictedToken(
+            base,
+            _DISABLE_MAX_PRIVILEGE | _LUA_TOKEN,
+            0,
+            None,
+            0,
+            None,
+            0,
+            None,
+            ctypes.byref(restricted),
+        ):
+            return None, f"CreateRestrictedToken={ctypes.get_last_error()}"
+        sid_ptr = ctypes.c_void_p()
+        if not _advapi32.ConvertStringSidToSidW(
+            "S-1-16-8192", ctypes.byref(sid_ptr)
+        ):
+            _kernel32.CloseHandle(restricted)
+            return None, f"ConvertStringSidToSid={ctypes.get_last_error()}"
+        try:
+            label = TOKEN_MANDATORY_LABEL()
+            label.Label.Sid = sid_ptr
+            label.Label.Attributes = _SE_GROUP_INTEGRITY
+            label_size = ctypes.sizeof(TOKEN_MANDATORY_LABEL) + int(
+                _advapi32.GetLengthSid(sid_ptr)
+            )
+            if not _advapi32.SetTokenInformation(
+                restricted,
+                _TOKEN_INTEGRITY_LEVEL,
+                ctypes.byref(label),
+                label_size,
+            ):
+                _kernel32.CloseHandle(restricted)
+                return None, f"SetTokenInformation={ctypes.get_last_error()}"
+        finally:
+            if sid_ptr:
+                _kernel32.LocalFree(sid_ptr)
+        return restricted, ""
+    finally:
+        if base:
+            _kernel32.CloseHandle(base)
+
+
+def _spawn_with_token(
+    token,
+    command_line: str,
+    cwd: str | Path,
+    env: dict[str, str] | None,
+    timeout: float,
+) -> tuple[bool, int | None, str]:
+    block = _environment_block(env if env is not None else dict(os.environ))
+    startup = STARTUPINFOW()
+    startup.cb = ctypes.sizeof(startup)
+    startup.dwFlags = 0x1
+    startup.wShowWindow = 0
+    startup.lpDesktop = "winsta0\\default"
+    info = PROCESS_INFORMATION()
+    flags = _CREATE_UNICODE_ENVIRONMENT | _CREATE_NO_WINDOW
+    created = _advapi32.CreateProcessWithTokenW(
+        token,
+        _LOGON_WITH_PROFILE,
+        None,
+        ctypes.create_unicode_buffer(command_line),
+        flags,
+        ctypes.byref(block),
+        str(cwd),
+        ctypes.byref(startup),
+        ctypes.byref(info),
+    )
+    if not created:
+        error = ctypes.get_last_error()
+        created = _advapi32.CreateProcessAsUserW(
+            token,
+            None,
+            ctypes.create_unicode_buffer(command_line),
+            None,
+            None,
+            False,
+            flags,
+            ctypes.byref(block),
+            str(cwd),
+            ctypes.byref(startup),
+            ctypes.byref(info),
+        )
+        if not created:
+            return (
+                False,
+                None,
+                f"CreateProcessWithTokenW={error} "
+                f"CreateProcessAsUserW={ctypes.get_last_error()}",
+            )
+    try:
+        wait_ms = int(max(1.0, timeout) * 1000)
+        _kernel32.WaitForSingleObject(info.hProcess, wait_ms)
+        code = wintypes.DWORD(0)
+        _kernel32.GetExitCodeProcess(info.hProcess, ctypes.byref(code))
+        return True, int(code.value), ""
+    finally:
+        _kernel32.CloseHandle(info.hThread)
+        _kernel32.CloseHandle(info.hProcess)
+
+
+def _direct_spawn(
+    command_line: str,
+    cwd: str | Path,
+    env: dict[str, str] | None,
+    timeout: float,
+) -> tuple[bool, int | None, str]:
+    import subprocess
+
+    try:
+        proc = subprocess.Popen(
+            command_line,
+            cwd=str(cwd),
+            env=dict(env if env is not None else os.environ),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=_CREATE_NO_WINDOW,
+        )
+        try:
+            code = proc.wait(timeout=max(1.0, float(timeout)))
+        except subprocess.TimeoutExpired:
+            return True, None, ""
+        return True, int(code), ""
+    except Exception as exc:  # noqa: BLE001
+        return False, None, f"direct={type(exc).__name__}: {exc}"
+
+
+def _log_route(message: str) -> None:
+    try:
+        from . import startup_log
+
+        startup_log.log(message)
+    except Exception:
+        pass
+
+
+def spawn_medium(
+    command_line: str,
+    cwd: str | Path,
+    env: dict[str, str] | None = None,
+    timeout: float = 240.0,
+) -> tuple[bool, int | None, str]:
+    """Run *command_line* with a medium-integrity token.
+
+    Tries, in order: explorer's token (normal desktop), any other same-session
+    medium-integrity shell/broker process, a Medium-integrity restricted token
+    derived from the current (elevated) token, and finally a direct launch with
+    the current token (e.g. all-elevated Administrator/cloud-PC sessions).
+    Returns ``(started, exit_code, error)``.
+    """
+    _configure()
+    reasons: list[str] = []
+    tried: set[int] = set()
+
+    def try_pid(pid: int, label: str):
+        tried.add(pid)
+        token, error = _duplicate_pid_token(pid)
+        if token is None:
+            reasons.append(f"{label}: {error}")
+            return None
+        try:
+            if _token_elevated(token):
+                reasons.append(f"{label}: 进程已提权，无法借出其令牌")
+                return None
+            rid = _token_integrity_rid(token)
+            if rid is not None and rid != _MEDIUM_INTEGRITY_RID:
+                reasons.append(f"{label}: 完整性级别 0x{rid:x}，不是中权限")
+                return None
+            started, code, error = _spawn_with_token(
+                token, command_line, cwd, env, timeout
+            )
+            if started:
+                _log_route(
+                    f"medium-process: 通过 {label} pid={pid} 启动成功"
+                )
+                return (True, code, "")
+            reasons.append(f"{label}: {error}")
+            return None
+        finally:
+            if token:
+                _kernel32.CloseHandle(token)
+
+    pid = explorer_pid()
+    if pid:
+        result = try_pid(pid, "explorer")
+        if result is not None:
+            return result
+    else:
+        reasons.append("explorer: 找不到 explorer.exe")
+
+    for candidate_pid, name in _candidate_medium_pids(tried):
+        result = try_pid(candidate_pid, name)
+        if result is not None:
+            return result
+
+    token, error = _synthesized_medium_token()
+    if token is not None:
+        try:
+            started, code, spawn_error = _spawn_with_token(
+                token, command_line, cwd, env, timeout
+            )
+            if started:
+                _log_route("medium-process: 通过派生中权限令牌启动成功")
+                return (True, code, "")
+            reasons.append(f"synthesized: {spawn_error}")
+        finally:
+            if token:
+                _kernel32.CloseHandle(token)
+    else:
+        reasons.append(f"synthesized: {error}")
+
+    # Last resort: launch with the current token.  WebView2 may still work on
+    # newer builds; if it does not, Timbre logs the real failure.
+    started, code, direct_error = _direct_spawn(command_line, cwd, env, timeout)
+    if started:
+        _log_route(
+            "medium-process: 中权限令牌均不可用，已使用当前权限直接启动 "
+            f"({'; '.join(reasons[-3:])})"
+        )
+        return (True, code, "")
+    reasons.append(direct_error)
+    return False, None, "; ".join(reasons[-5:])

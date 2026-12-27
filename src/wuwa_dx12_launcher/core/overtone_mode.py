@@ -1126,11 +1126,21 @@ class OvertoneLauncher:
         try:
             steps = service.deploy()
         except TimbreError as exc:
+            detail_text = str(exc)
+            hint = "检查游戏目录权限，或重启启动器后重试"
+            if any(
+                marker in detail_text
+                for marker in ("Timbre", "Timbre 启动", "中权限", "explorer", "TimbreUnavailable")
+            ):
+                hint = (
+                    "内置 Timbre 后端启动失败：查看 startup.log 的 "
+                    "medium-process / timbre.log；如仍失败请重启启动器后重试"
+                )
             raise AppError(
                 ErrorCode.MODE_ASSET_MISSING,
                 "Overtone 运行时部署失败（Timbre 原生）",
-                detail=str(exc),
-                hint="检查游戏目录权限，或重启启动器后重试",
+                detail=detail_text,
+                hint=hint,
             ) from exc
         lines = TimbreService.deploy_lines(steps)
         for line in lines:

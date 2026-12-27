@@ -370,29 +370,18 @@ def _run_gui(app: Application, argv: list[str] | None = None) -> int:
     import ctypes
     import os
 
-    from .core.win32 import SingleInstance, is_admin, relaunch_self_as_admin
+    from .core.win32 import SingleInstance, is_admin
 
     startup_log.mark_phase("gui-start")
     try:
-        startup_log.log(f"gui: is_admin={is_admin()} no_elevate={os.environ.get('WUWA_NO_ELEVATE')}")
-        if not is_admin() and os.environ.get("WUWA_NO_ELEVATE") != "1":
-            result = relaunch_self_as_admin(["--gui", *(argv or [])])
-            startup_log.log(f"gui: 提权重启 ShellExecuteW={result}")
-            if result > 32:
-                startup_log.mark_phase("gui-elevated-child")
-                if os.environ.get("WUWA_NO_CHILD_WAIT") != "1":
-                    if _wait_for_elevated_child(timeout=20.0, show_fatal=False):
-                        return 0
-                    # UAC was ignored/dismissed.  Leaving no window at all made
-                    # the double-click look broken; keep running unelevated and
-                    # let the F7 menu's "以管理员重启" release the mutex and retry.
-                    startup_log.log(
-                        "gui: UAC 未确认，继续以当前权限运行", "WARNING"
-                    )
-                else:
-                    return 0
-            else:
-                startup_log.log("gui: 提权未成功，继续以当前权限运行", "WARNING")
+        # Do not request elevation merely to open the window: the standard
+        # build starts at the user's current integrity, and operations that
+        # actually need administrator rights (mode switch / launch) offer an
+        # in-window "以管理员重启" prompt when needed.
+        startup_log.log(
+            f"gui: is_admin={is_admin()} no_elevate={os.environ.get('WUWA_NO_ELEVATE')} "
+            "startup_elevation=deferred"
+        )
         instance = SingleInstance(APP_MUTEX)
         startup_log.log(f"gui: 单实例 already_running={instance.already_running}")
         if instance.already_running:

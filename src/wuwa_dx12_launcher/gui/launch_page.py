@@ -419,6 +419,7 @@ class LaunchPage(tk.Canvas):
         self._update_failure_reason = ""
         self._update_session_latest = False
         self._update_defer_job = None
+        self._relaunching_admin = False
         self._timbre_version_hint = ""
         self._overtone_runtime_hint = ""
         self._progress_phase = 0.0
@@ -2303,6 +2304,8 @@ class LaunchPage(tk.Canvas):
     def _prepare_failed(self, exc: Exception) -> None:
         self._start_ready = False
         self._set_busy(False)
+        if self._maybe_offer_admin(exc):
+            return
         code = getattr(exc, "code", None)
         if isinstance(exc, AppError):
             self._error = exc
@@ -2626,6 +2629,8 @@ class LaunchPage(tk.Canvas):
     def _handle_error(self, error: Exception) -> None:
         self._set_busy(False)
         self._log.error("操作失败: %s", error)
+        if self._maybe_offer_admin(error):
+            return
         self._set_banner(str(error), "error")
         self._set_status(f"操作失败：{error}")
         show_error(self, error)
@@ -2661,6 +2666,97 @@ class LaunchPage(tk.Canvas):
             return
         self.start(self.mode_var.get())
 
+    def _needs_admin_for_start(self) -> bool:
+        dual = getattr(self.app, "dual_mode", None)
+        if not bool(getattr(dual, "require_admin", True)):
+            return False
+        try:
+            from ..core.win32 import is_admin
+
+            return not is_admin()
+        except Exception:
+            return False
+
+    def _offer_admin_relaunch(self, message: str) -> bool:
+        if self._relaunching_admin:
+            return True
+        if not ask_confirm(
+            self,
+            "需要管理员权限",
+            message,
+            confirm_text="以管理员重启",
+            cancel_text="取消",
+        ):
+            return False
+        self._relaunching_admin = True
+        try:
+            from ..core.win32 import relaunch_self_as_admin
+
+            mutex = getattr(self.app, "app_mutex", None)
+            if mutex is not None:
+                try:
+                    mutex.close()
+                except Exception:
+                    pass
+                try:
+                    self.app.app_mutex = None
+                except Exception:
+                    pass
+            result = relaunch_self_as_admin(["--gui"])
+            if result <= 32:
+                self._relaunching_admin = False
+                show_error(
+                    self,
+                    AppError(
+                        ErrorCode.ELEVATION_REQUIRED,
+                        "以管理员重启失败",
+                        hint="右键选择“以管理员身份运行”，或直接运行 WuWaLauncher.exe",
+                        detail=f"ShellExecuteW={result}",
+                    ),
+                )
+                return False
+            self._set_status("已请求管理员权限，请在新的启动器窗口继续。")
+            try:
+                self.app.save_config()
+            except Exception:
+                pass
+            try:
+                self.after(250, self.window._close)
+            except Exception:
+                try:
+                    self.window._close()
+                except Exception:
+                    pass
+            return True
+        except Exception as exc:  # noqa: BLE001
+            self._relaunching_admin = False
+            show_error(
+                self,
+                AppError(
+                    ErrorCode.ELEVATION_REQUIRED,
+                    "以管理员重启失败",
+                    hint="右键选择“以管理员身份运行”",
+                    detail=str(exc),
+                ),
+            )
+            return False
+
+    def _maybe_offer_admin(self, exc: Exception) -> bool:
+        if getattr(exc, "code", None) not in {
+            ErrorCode.ADMIN_REQUIRED,
+            ErrorCode.ELEVATION_REQUIRED,
+        }:
+            return False
+        message = str(exc)
+        hint = str(getattr(exc, "hint", "") or "")
+        if hint and hint not in message:
+            message = f"{message}\n\n{hint}"
+        message += (
+            "\n\n点“以管理员重启”，在 UAC 提示中选“是”，"
+            "然后在新窗口再次操作。"
+        )
+        return self._offer_admin_relaunch(message)
+
     def start(self, target: str) -> None:
         if self._overtone_only:
             target = "overtone"
@@ -2670,6 +2766,19 @@ class LaunchPage(tk.Canvas):
             return
         if not self._ready:
             self._prepare()
+            return
+        if self._needs_admin_for_start():
+            if self._offer_admin_relaunch(
+                "启动 / 切换游戏需要管理员权限（写入游戏目录并校验注入模块）。\n\n"
+                "点“以管理员重启”，在 UAC 提示中选“是”，"
+                "然后在新窗口再次点开始游戏。"
+            ):
+                return
+            self._set_status(
+                "启动游戏需要管理员权限：请点“以管理员重启”，"
+                "或右键“以管理员身份运行”。"
+            )
+            self._set_banner("启动游戏需要管理员权限", "warning")
             return
         # After a successful launch the game is still running; clicking the
         # other mode silently killed it and started the whole chain again.
@@ -2755,6 +2864,19 @@ class LaunchPage(tk.Canvas):
             self.app.disable_key_menu()
 
     def _start_failed(self, exc: Exception, target: str) -> None:
+        if getattr(exc, "code", None) in {
+            ErrorCode.ADMIN_REQUIRED,
+            ErrorCode.ELEVATION_REQUIRED,
+        }:
+            self._set_busy(False)
+            self.primary.configure(
+                text=self._start_text(target), state="normal", command=self._on_start
+            )
+            if self._maybe_offer_admin(exc):
+                return
+            self._set_status(f"需要管理员权限：{exc}")
+            self._set_banner(f"需要管理员权限：{exc}", "warning")
+            return
         if target in {"dx12", "overtone"}:
             # Keep the buttons disabled while rolling back: a second click
             # started a concurrent install against the same Win64 files and

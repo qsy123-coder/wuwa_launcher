@@ -450,6 +450,8 @@ class TimbreClient:
     def _use_medium_host(self) -> bool:
         if self._medium_host is not None:
             return bool(self._medium_host)
+        if os.environ.get("WUWA_TIMBRE_NO_MEDIUM") == "1":
+            return False
         return os.name == "nt" and self._is_elevated()
 
     @staticmethod

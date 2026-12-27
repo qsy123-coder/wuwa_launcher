@@ -35,7 +35,7 @@
 
 ## 2. 项目概述
 
-- **项目**：鸣潮 DX11 / DX12 三模式启动器（`wuwa-dx12-launcher`，当前版本 **0.6.4**），
+- **项目**：鸣潮 DX11 / DX12 三模式启动器（`wuwa-dx12-launcher`，当前版本 **0.6.5**），
   GPL-3.0-only，Windows 10/11 x64，Python 3.12。
 - **职责**：检测游戏 / XXMI / WWMI / ReShade / add-on，冻结 DX11 基线，准备各模式资产，
   一键结束进程、切换 `Win64` 文件、启动游戏并校验模块/日志；失败自动回滚。
@@ -85,6 +85,9 @@
    - 启动前清理同路径残留的内置 `timbre.exe`（WebView2 用户数据目录被占用会 `0x8007139F` 崩溃）；
      不杀不同路径的官方 Timbre，只在错误提示里报告 PID。
    - 中权限宿主必须携带 `owner_pid` 监视启动器，启动器异常退出时结束隐藏 Timbre。
+  提权环境下启动隐藏 Timbre 依次尝试 explorer 中权限令牌、同会话其它中权限 shell/broker 进程、
+  从当前令牌派生的受限中权限令牌（`CreateRestrictedToken` + Medium 完整性）以及当前权限直接启动；
+  `Standard` 版 GUI 默认不在启动时自动请求 UAC，需要管理员权限的操作在窗口内提示「以管理员重启」。
    - Timbre 启动后立即退出要快速报错并给出 `timbre.log` 原因，不空等 90 秒；`close()` 不能被
      后台网络检查持锁阻塞。
 3. **更新策略**：启动后静默读取官方镜像 CDN 的 release 索引
@@ -164,7 +167,7 @@
 wuwa_launcher/
 ├── CLAUDE.md                 # 本文件（长期规则 + 文档索引）
 ├── README.md                 # 用户/开发者说明（功能、CLI、构建、FAQ）
-├── pyproject.toml            # 版本号（当前 0.6.4）、依赖、entry point
+├── pyproject.toml            # 版本号（当前 0.6.5）、依赖、entry point
 ├── run.py / run_tests.py     # 本地入口 / 单元测试入口（py -3.12）
 ├── build_release.ps1         # 发布包：管理员版 + 标准版 + zip + SHA256SUMS
 ├── build_portable.ps1        # 仅构建管理员版 WuWaLauncher.exe + payload
@@ -188,7 +191,7 @@ wuwa_launcher/
 │   │   ├── mods_window.py    # Mod 管理页（原生命令驱动；兼容别名 ModsWindow）
 │   │   ├── settings_page.py / backup_page.py / key_menu.py / widgets.py
 │   │   ├── simple_window.py / main_window.py  # 旧入口兼容别名
-├── tests/                    # 单元测试（当前 587 个，py -3.12 run_tests.py）
+├── tests/                    # 单元测试（当前 599 个，py -3.12 run_tests.py）
 ├── tools/                    # build_payload.py、timbre_probe.py、e2e_dual_mode.py 等
 ├── docs/                     # 计划/PRD/契约/发布说明
 ├── assets/                   # DLSS5 运行时等大文件（部分被 .gitignore 排除）
@@ -210,7 +213,7 @@ py -3.12 run.py --status
 py -3.12 run.py --switch overtone --no-launch
 py -3.12 run.py --diagnose
 
-# 单元测试（当前 587 个）
+# 单元测试（当前 599 个）
 py -3.12 run_tests.py
 
 # 发布打包（同一天重打包用 -Stamp 区分，别覆盖已发出的 zip）
@@ -290,7 +293,7 @@ powershell -ExecutionPolicy Bypass -File .\build_overtone_only.ps1
 - `docs/timbre-ipc.md` + `tools/timbre_probe.py`：Timbre 26.1224.0 IPC 契约与探测记录。
 - `docs/overtone-strict-hot-reload-prd.md`：Overtone 严格热重载 PRD。
 - `docs/ghosting-performance-plan.md`：Mod 管理/添加模组/任务栏最小化拖影与整体性能优化计划（Phase 1–5）。
-- `docs/release-notes-<版本>.md`：各版本发布说明（当前 0.6.4）。
+- `docs/release-notes-<版本>.md`：各版本发布说明（当前 0.6.5）。
 - `docs/wuwa-*.md`：双模式/三模式共存/一键便携等历史 PRD。
 - 关键实现入口：
   - Overtone 壳子：`core/overtone_mode.py` → `core/timbre_service.py` → `core/timbre_client.py`

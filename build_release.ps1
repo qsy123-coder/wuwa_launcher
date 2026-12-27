@@ -34,8 +34,16 @@ Write-Host "==> Release v$Version ($Stamp)" -ForegroundColor Cyan
 
 if (-not $SkipAdminBuild) {
     Write-Host "==> Building admin WuWaLauncher.exe + payload" -ForegroundColor Cyan
-    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Root "build_portable.ps1") `
-        -XxmiRoot $XxmiRoot -Win64 $Win64 -OvertonePayload $OvertonePayload -TimbreDir $TimbreDir
+    $portableArgs = @(
+        "-NoProfile", "-ExecutionPolicy", "Bypass",
+        "-File", (Join-Path $Root "build_portable.ps1"),
+        "-XxmiRoot", $XxmiRoot, "-Win64", $Win64
+    )
+    # Passing an empty string to powershell.exe -File drops the value and
+    # fails parameter binding; only forward the optional paths when set.
+    if ($OvertonePayload) { $portableArgs += @("-OvertonePayload", $OvertonePayload) }
+    if ($TimbreDir) { $portableArgs += @("-TimbreDir", $TimbreDir) }
+    & powershell.exe @portableArgs
     if ($LASTEXITCODE -ne 0) { throw "admin portable build failed" }
 }
 
