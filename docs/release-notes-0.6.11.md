@@ -61,7 +61,12 @@
     `ShellExecuteW runas` 启动 `Client-Win64-Shipping.exe -dx12 -krqlv=hd`；
   - 提权直启配置写入/读取/清除；
   - 对话框子控件文本与截图记录、`windows.txt` 生成、诊断包窗口截图索引。
-- 打包产物仅重建 `WuWaLauncher-Standard.exe`，继续用约 15MB 轻量补丁包替换。
-- 打包 exe 实测：`--portable-check` 成功；`--diagnose` 生成包含
-  `windows.txt`、`windows/INDEX.txt` 的诊断包；GUI 标题 v0.6.11，
-  正常退出无残留。
+- 打包产物：完整便携包
+  `dist\WuWaLauncher-portable-0.6.11-20261227.zip`（管理员版 + 标准版 + payload，
+  2593 个文件，约 883 MB），以及仅替换 `WuWaLauncher-Standard.exe` 的约 15MB
+  轻量补丁包。
+- 打包 exe 实测（完整包解压后）：`--portable-check` 成功
+  （`payload_version=2026.12.27.1637`）；`--diagnose` 生成包含
+  `windows.txt`、`windows/INDEX.txt` 的诊断包；GUI 标题
+  「鸣潮 DX11 / DX12 三模式启动器 v0.6.11」，正常退出码 0，
+  `last-run.json` 为 `phase=exit, code=0`，无残留 `timbre.exe` / 宿主进程。
