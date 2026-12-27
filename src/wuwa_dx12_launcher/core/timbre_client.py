@@ -518,6 +518,10 @@ class TimbreClient:
             cwd = self.timbre_dir
         if not cwd.is_dir():
             cwd = self.timbre_dir
+        startup_log.log(
+            f"timbre-client: 启动中权限宿主 command={command} cwd={cwd} "
+            f"request={request} result={result}"
+        )
         error_box: dict[str, str] = {}
 
         def _spawn() -> None:
@@ -554,8 +558,16 @@ class TimbreClient:
                 )
             time.sleep(0.1)
         if data is None:
+            startup_log.log(
+                f"timbre-client: 等待中权限宿主超时 "
+                f"（{self.start_timeout:.1f}s） result={result}",
+                "WARNING",
+            )
             raise TimbreUnavailable("Timbre 中等权限宿主未就绪")
         if not data.get("ok"):
+            startup_log.log(
+                f"timbre-client: 中权限宿主返回失败 {data}", "WARNING"
+            )
             raise TimbreUnavailable(
                 f"Timbre 中等权限宿主失败：{data.get('error') or '未知原因'}"
             )

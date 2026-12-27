@@ -120,6 +120,31 @@ class SpawnMediumTests(unittest.TestCase):
         self.assertIn("explorer", error)
         self.assertIn("no-token", error)
 
+    def test_each_route_failure_is_logged(self):
+        p1, p2, p3 = self._common()
+        with p1, p2, p3, mock.patch.object(
+            mp, "explorer_pid", return_value=123
+        ), mock.patch.object(
+            mp, "_duplicate_pid_token", return_value=(111, "")
+        ), mock.patch.object(
+            mp, "_token_elevated", return_value=True
+        ), mock.patch.object(
+            mp, "_candidate_medium_pids", return_value=[]
+        ), mock.patch.object(
+            mp, "_synthesized_medium_token", return_value=(333, "")
+        ), mock.patch.object(
+            mp, "_spawn_with_token", return_value=(True, 1, "")
+        ), mock.patch.object(mp, "_log_route") as log:
+            started, code, _error = mp.spawn_medium("cmd", ".")
+        self.assertTrue(started)
+        self.assertEqual(code, 1)
+        messages = " ".join(
+            str(call.args[0]) for call in log.call_args_list
+        )
+        self.assertIn("进程已提权", messages)
+        self.assertIn("同会话中权限候选进程 0 个", messages)
+        self.assertIn("exit_code=1", messages)
+
 
 class LaunchElevationTests(unittest.TestCase):
     def _page(self):

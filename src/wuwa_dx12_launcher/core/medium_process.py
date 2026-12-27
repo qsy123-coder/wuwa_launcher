@@ -533,11 +533,11 @@ def _direct_spawn(
         return False, None, f"direct={type(exc).__name__}: {exc}"
 
 
-def _log_route(message: str) -> None:
+def _log_route(message: str, level: str = "INFO") -> None:
     try:
         from . import startup_log
 
-        startup_log.log(message)
+        startup_log.log(message, level)
     except Exception:
         pass
 
@@ -560,29 +560,36 @@ def spawn_medium(
     reasons: list[str] = []
     tried: set[int] = set()
 
+    def fail(message: str) -> None:
+        reasons.append(message)
+        _log_route(f"medium-process: {message}")
+
     def try_pid(pid: int, label: str):
         tried.add(pid)
         token, error = _duplicate_pid_token(pid)
         if token is None:
-            reasons.append(f"{label}: {error}")
+            fail(f"{label} pid={pid}: {error}")
             return None
         try:
             if _token_elevated(token):
-                reasons.append(f"{label}: 进程已提权，无法借出其令牌")
+                fail(f"{label} pid={pid}: 进程已提权，无法借出其令牌")
                 return None
             rid = _token_integrity_rid(token)
             if rid is not None and rid != _MEDIUM_INTEGRITY_RID:
-                reasons.append(f"{label}: 完整性级别 0x{rid:x}，不是中权限")
+                fail(f"{label} pid={pid}: 完整性级别 0x{rid:x}，不是中权限")
                 return None
             started, code, error = _spawn_with_token(
                 token, command_line, cwd, env, timeout
             )
             if started:
+                level = "INFO" if not code else "WARNING"
                 _log_route(
-                    f"medium-process: 通过 {label} pid={pid} 启动成功"
+                    f"medium-process: 通过 {label} pid={pid} 启动成功 "
+                    f"exit_code={code}",
+                    level,
                 )
                 return (True, code, "")
-            reasons.append(f"{label}: {error}")
+            fail(f"{label} pid={pid}: {error}")
             return None
         finally:
             if token:
@@ -594,9 +601,13 @@ def spawn_medium(
         if result is not None:
             return result
     else:
-        reasons.append("explorer: 找不到 explorer.exe")
+        fail("explorer: 找不到 explorer.exe")
 
-    for candidate_pid, name in _candidate_medium_pids(tried):
+    candidates = _candidate_medium_pids(tried)
+    _log_route(
+        f"medium-process: 同会话中权限候选进程 {len(candidates)} 个"
+    )
+    for candidate_pid, name in candidates:
         result = try_pid(candidate_pid, name)
         if result is not None:
             return result
@@ -608,23 +619,29 @@ def spawn_medium(
                 token, command_line, cwd, env, timeout
             )
             if started:
-                _log_route("medium-process: 通过派生中权限令牌启动成功")
+                level = "INFO" if not code else "WARNING"
+                _log_route(
+                    f"medium-process: 通过派生中权限令牌启动成功 "
+                    f"exit_code={code}",
+                    level,
+                )
                 return (True, code, "")
-            reasons.append(f"synthesized: {spawn_error}")
+            fail(f"synthesized: {spawn_error}")
         finally:
             if token:
                 _kernel32.CloseHandle(token)
     else:
-        reasons.append(f"synthesized: {error}")
+        fail(f"synthesized: {error}")
 
     # Last resort: launch with the current token.  WebView2 may still work on
     # newer builds; if it does not, Timbre logs the real failure.
     started, code, direct_error = _direct_spawn(command_line, cwd, env, timeout)
     if started:
+        fail_note = "; ".join(reasons[-3:])
         _log_route(
             "medium-process: 中权限令牌均不可用，已使用当前权限直接启动 "
-            f"({'; '.join(reasons[-3:])})"
+            f"exit_code={code} ({fail_note})"
         )
         return (True, code, "")
-    reasons.append(direct_error)
+    fail(direct_error)
     return False, None, "; ".join(reasons[-5:])
