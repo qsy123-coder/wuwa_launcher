@@ -64,6 +64,7 @@ import atexit
 import json
 import os
 import re
+import shutil
 import tempfile
 import threading
 import time
@@ -1586,6 +1587,180 @@ class OvertoneLauncher:
         except Exception:
             return ""
 
+    def _runtime_files_missing(self) -> list[str]:
+        win64 = Path(self.game.win64)
+        return [
+            name for name in OVERTONE_WIN64_FILES if not (win64 / name).is_file()
+        ]
+
+    @staticmethod
+    def _step_refused(step: object) -> bool:
+        if not isinstance(step, dict):
+            return False
+        did = str(step.get("did") or "").lower()
+        if did == "refused":
+            return True
+        label = str(step.get("label") or "")
+        return "拒绝访问" in label or "os error 5" in label.lower()
+
+    def _deploy_runtime_with_launcher(
+        self, on_status: Callable[[str], None] | None = None
+    ) -> list[str]:
+        """Copy Overtone's runtime files with the already-elevated launcher.
+
+        Timbre runs at medium integrity for WebView2, so its ``deploy_runtime``
+        returns ``Refused`` on a game under ``Program Files`` (os error 5) and
+        stops before placing d3d12/dxgi/version.dll; the game then starts
+        without Overtone at all (no overlay, no mods).  The launcher itself is
+        elevated for Overtone mode, so mirror the five pinned files here and
+        keep backups of any file replaced.
+        """
+        payload_dir = self._overtone_payload_dir()
+        candidates = [payload_dir] if payload_dir is not None else []
+        if self.payload_root is not None:
+            bundled = Path(self.payload_root) / "overtone"
+            if bundled not in candidates:
+                candidates.append(bundled)
+        complete = [
+            candidate
+            for candidate in candidates
+            if candidate is not None
+            and all(
+                (candidate / source_name).is_file()
+                for source_name in OVERTONE_FILES
+            )
+        ]
+        if complete:
+            payload_dir = complete[0]
+        elif payload_dir is None and candidates:
+            payload_dir = candidates[0]
+        if payload_dir is None:
+            raise AppError(
+                ErrorCode.OVERTONE_PAYLOAD_MISSING,
+                "Overtone 运行时 payload 缺失",
+                hint="确认便携包包含 payload\\overtone 或 %APPDATA%\\Overtone\\payload",
+            )
+        win64 = Path(self.game.win64)
+        if not win64.is_dir():
+            raise AppError(
+                ErrorCode.GAME_NOT_FOUND,
+                f"游戏 Win64 目录不存在：{win64}",
+                hint="检查游戏目录是否完整",
+            )
+        from .win32 import is_admin
+
+        if not is_admin():
+            raise AppError(
+                ErrorCode.ELEVATION_REQUIRED,
+                "Overtone 运行时部署需要管理员权限",
+                hint="在启动器里选择「以管理员重启」后再启动 Overtone",
+                detail=(
+                    "Timbre 中权限无法写入游戏目录（拒绝访问），"
+                    "当前启动器也不是管理员"
+                ),
+            )
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        backup_root = (
+            Path(self.cache_root) / "overtone-deploy-backup" / stamp
+            if self.cache_root is not None
+            else None
+        )
+        copied: list[str] = []
+        for source_name, (target_name, _pin) in OVERTONE_FILES.items():
+            source = payload_dir / source_name
+            if not source.is_file():
+                raise AppError(
+                    ErrorCode.OVERTONE_PAYLOAD_MISSING,
+                    f"Overtone 运行时文件缺失：{source_name}",
+                    hint="重新解压便携包或让启动器重新 seed payload",
+                    detail=str(source),
+                )
+            target = win64 / target_name
+            try:
+                if target.is_file():
+                    try:
+                        if sha256_file(target).lower() == sha256_file(source).lower():
+                            continue
+                    except OSError:
+                        pass
+                    if backup_root is not None:
+                        backup_root.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(target, backup_root / target_name)
+                temp = target.with_name(
+                    f".{target_name}.overtone-{os.getpid()}.tmp"
+                )
+                shutil.copy2(source, temp)
+                os.replace(temp, target)
+            except PermissionError as exc:
+                raise AppError(
+                    ErrorCode.ELEVATION_REQUIRED,
+                    f"写入游戏目录被拒绝：{target_name}",
+                    hint="在启动器里选择「以管理员重启」后再启动 Overtone",
+                    detail=f"{target}: {exc}",
+                ) from exc
+            except OSError as exc:
+                raise AppError(
+                    ErrorCode.MODE_ASSET_MISSING,
+                    f"部署 Overtone 运行时失败：{target_name}",
+                    hint="检查游戏是否正在运行、磁盘空间和目录权限",
+                    detail=f"{target}: {exc}",
+                ) from exc
+            copied.append(target_name)
+        if copied:
+            startup_log.log(
+                "overtone-native: 启动器管理员兜底部署完成 "
+                f"payload={payload_dir} win64={win64} files={copied}"
+                + (f" backup={backup_root}" if backup_root else "")
+            )
+            if on_status:
+                on_status(
+                    "已以管理员权限部署 Overtone 运行时：" + ", ".join(copied)
+                )
+        return copied
+
+    def _ensure_runtime_deployed(
+        self,
+        steps: object,
+        on_status: Callable[[str], None] | None = None,
+    ) -> object:
+        """Fall back to launcher-side deployment when Timbre was refused."""
+        step_list = steps if isinstance(steps, list) else []
+        refused = [step for step in step_list if self._step_refused(step)]
+        missing = self._runtime_files_missing()
+        if not refused and step_list:
+            return steps
+        if not refused and not missing:
+            return steps
+        detail = "; ".join(
+            str(
+                (step.get("label") if isinstance(step, dict) else None)
+                or step
+            )
+            for step in refused[:6]
+        )
+        startup_log.log(
+            "overtone-native: Timbre deploy_runtime 未完成 "
+            f"refused={len(refused)} missing={missing} detail={detail or '-'}",
+            "WARNING",
+        )
+        if on_status:
+            on_status("Timbre 无法写入游戏目录，正在改由启动器管理员权限部署 ...")
+        copied = self._deploy_runtime_with_launcher(on_status)
+        next_missing = self._runtime_files_missing()
+        if next_missing:
+            raise AppError(
+                ErrorCode.MODE_ASSET_MISSING,
+                "Overtone 运行时部署不完整",
+                hint="查看 startup.log 与游戏目录写权限",
+                detail=f"仍缺失: {next_missing}",
+            )
+        fallback = {
+            "id": "launcher-elevated-deploy",
+            "label": "以管理员权限写入游戏目录：" + ", ".join(copied or []),
+            "did": "Wrote",
+        }
+        return list(step_list) + [fallback]
+
     def native_deploy(
         self, on_status: Callable[[str], None] | None = None
     ) -> list[dict[str, object]]:
@@ -1610,6 +1785,7 @@ class OvertoneLauncher:
                 detail=detail_text,
                 hint=hint,
             ) from exc
+        steps = self._ensure_runtime_deployed(steps, on_status)
         lines = TimbreService.deploy_lines(steps)
         for line in lines:
             startup_log.log(f"overtone-native: {line}")
@@ -1859,6 +2035,7 @@ class OvertoneLauncher:
                 "Overtone 运行时部署失败（Timbre 原生）",
                 detail=str(play_error),
             ) from play_error
+        steps = self._ensure_runtime_deployed(steps, on_status)
         startup_log.log(
             "overtone-native: 调用 play_game deploy_steps="
             + json.dumps(steps, ensure_ascii=False, default=str)[:2000]

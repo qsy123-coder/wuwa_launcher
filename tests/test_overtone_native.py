@@ -282,6 +282,130 @@ class NativeLaunchTests(unittest.TestCase):
             self.assertFalse(AppConfig.load(config_path).overtone_elevated_direct)
 
 
+class RefusedDeployService(FakeService):
+    def deploy(self):
+        self.calls.append(("deploy",))
+        return [
+            {
+                "id": "dxcompiler.dll",
+                "label": "dxcompiler.dll: 拒绝访问。 (os error 5)",
+                "did": "Refused",
+            }
+        ]
+
+
+class ElevatedDeployFallbackTests(unittest.TestCase):
+    def _launcher(self, base: Path, root: Path):
+        payload = base / "payload"
+        payload_dir = payload / "overtone"
+        payload_dir.mkdir(parents=True)
+        for source_name in overtone_mode.OVERTONE_FILES:
+            (payload_dir / source_name).write_bytes(
+                f"new-{source_name}".encode("ascii")
+            )
+        config = AppConfig(overtone_native_backend=True)
+        launcher = overtone_mode.OvertoneLauncher(
+            config,
+            build_game_paths(root),
+            payload_root=payload,
+            cache_root=base / "cache",
+        )
+        return launcher, payload_dir
+
+    def test_refused_deploy_is_copied_by_elevated_launcher(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            root = make_game(base)
+            launcher, payload_dir = self._launcher(base, root)
+            win64 = Path(launcher.game.win64)
+            (win64 / "dxgi.dll").write_bytes(b"old-dxgi")
+            service = RefusedDeployService()
+            with (
+                mock.patch.object(
+                    launcher, "native_service", return_value=service
+                ),
+                mock.patch.object(launcher, "native_provision"),
+                mock.patch.object(
+                    launcher,
+                    "_overtone_payload_dir",
+                    return_value=payload_dir,
+                ),
+                mock.patch(
+                    "wuwa_dx12_launcher.core.win32.is_admin",
+                    return_value=True,
+                ),
+            ):
+                steps = launcher.native_deploy()
+            self.assertTrue(
+                any(
+                    isinstance(step, dict)
+                    and step.get("id") == "launcher-elevated-deploy"
+                    and step.get("did") == "Wrote"
+                    for step in steps
+                )
+            )
+            for source_name, (target_name, _pin) in (
+                overtone_mode.OVERTONE_FILES.items()
+            ):
+                self.assertEqual(
+                    (win64 / target_name).read_bytes(),
+                    (payload_dir / source_name).read_bytes(),
+                )
+            backups = list(
+                (base / "cache").rglob("dxgi.dll")
+            )
+            self.assertTrue(backups)
+            self.assertEqual(backups[0].read_bytes(), b"old-dxgi")
+            self.assertEqual(launcher._runtime_files_missing(), [])
+
+    def test_refused_deploy_without_admin_asks_for_elevation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            root = make_game(base)
+            launcher,payload_dir = self._launcher(base, root)
+            refused = [
+                {
+                    "id": "dxcompiler.dll",
+                    "label": "拒绝访问。 (os error 5)",
+                    "did": "Refused",
+                }
+            ]
+            with (
+                mock.patch.object(
+                    launcher,
+                    "_overtone_payload_dir",
+                    return_value=payload_dir,
+                ),
+                mock.patch(
+                    "wuwa_dx12_launcher.core.win32.is_admin",
+                    return_value=False,
+                ),
+            ):
+                with self.assertRaises(overtone_mode.AppError) as ctx:
+                    launcher._ensure_runtime_deployed(refused)
+            self.assertEqual(
+                ctx.exception.code, overtone_mode.ErrorCode.ELEVATION_REQUIRED
+            )
+
+    def test_successful_deploy_does_not_copy_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            root = make_game(base)
+            launcher, payload_dir = self._launcher(base, root)
+            with mock.patch.object(
+                launcher,
+                "_overtone_payload_dir",
+                return_value=payload_dir,
+            ):
+                steps = launcher._ensure_runtime_deployed(
+                    [{"id": "native", "label": "placed", "did": "Wrote"}]
+                )
+            self.assertEqual(
+                steps, [{"id": "native", "label": "placed", "did": "Wrote"}]
+            )
+            self.assertFalse((Path(launcher.game.win64) / "dxgi.dll").exists())
+
+
 class FakeOvertoneLauncher:
     def __init__(self) -> None:
         self.deployed = False
