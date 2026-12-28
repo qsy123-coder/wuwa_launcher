@@ -1587,6 +1587,58 @@ class OvertoneLauncher:
         except Exception:
             return ""
 
+    def _upgrade_legacy_library_descriptions(
+        self, service: TimbreService | None = None
+    ) -> list[Path]:
+        """Bump old ``format < 98`` descriptions before the runtime reads them."""
+        from .overtone_mods import upgrade_legacy_descriptions
+
+        roots: list[Path] = []
+        if service is not None:
+            try:
+                cfg = service.game_config() or {}
+                root = str(cfg.get("mods_root") or "")
+                if root:
+                    roots.append(Path(root))
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            preferred = self._preferred_library()
+            if preferred is not None:
+                roots.append(Path(preferred))
+        except Exception:  # noqa: BLE001
+            pass
+        configured = str(getattr(self.config, "overtone_library", "") or "")
+        if configured:
+            roots.append(Path(configured))
+        seen: set[str] = set()
+        upgraded_paths: list[Path] = []
+        for root in roots:
+            try:
+                if not root.is_dir():
+                    continue
+                key = str(root.resolve()).lower()
+            except OSError:
+                continue
+            if key in seen:
+                continue
+            seen.add(key)
+            try:
+                upgraded = upgrade_legacy_descriptions(root)
+            except Exception as exc:  # noqa: BLE001
+                startup_log.log(
+                    f"overtone-native: 升级旧格式描述失败 {root}: {exc}",
+                    "WARNING",
+                )
+                continue
+            if upgraded:
+                startup_log.log(
+                    f"overtone-native: 启动前升级旧格式描述 {len(upgraded)} 个 "
+                    f"library={root}"
+                )
+                upgraded_paths.extend(path for path, _ in upgraded)
+        return upgraded_paths
+
     def _runtime_files_missing(self) -> list[str]:
         win64 = Path(self.game.win64)
         return [
@@ -1766,6 +1818,7 @@ class OvertoneLauncher:
     ) -> list[dict[str, object]]:
         self.native_provision(on_status)
         service = self.native_service()
+        self._upgrade_legacy_library_descriptions(service)
         try:
             steps = service.deploy()
         except TimbreError as exc:
@@ -1935,6 +1988,7 @@ class OvertoneLauncher:
 
         service = self.native_service()
         self.native_provision(on_status)
+        self._upgrade_legacy_library_descriptions(service)
         if on_status:
             on_status("正在通过 Timbre 原生后端检查运行时与档位 ...")
 

@@ -38,14 +38,17 @@
     `launcher-elevated-deploy` 步骤。
   - 0.6.12 的 `upgrade_legacy_descriptions()`（旧格式 `format < 98` 升级）
     原样保留。
-- 版本号 0.6.13，624 个单元测试通过。
+- `_launch_native()` / `native_deploy()` 在部署前也会通过
+  `_upgrade_legacy_library_descriptions()` 升级库中旧格式描述，无需先打开 Mod 管理。
+- 版本号 0.6.13，625 个单元测试通过。
 
 ## 三、验证
 
-- 624 个单元测试通过（`py -3.12 run_tests.py`），新增：
+- 625 个单元测试通过（`py -3.12 run_tests.py`），新增：
   - Timbre 部署返回 `Refused` 时，提权启动器自动复制五个运行时文件并生成旧
     文件备份；
   - 非管理员遇到 `Refused` 时返回 `E023 ELEVATION_REQUIRED`；
-  - 正常 `Wrote` 部署不会触发兜底复制。
+  - 正常 `Wrote` 部署不会触发兜底复制；
+  - 原生启动前自动升级旧格式 Mod 描述。
 - 打包 exe 实测见交付说明（`--portable-check`、`--diagnose`、GUI 标题
   v0.6.13、正常退出无残留）。

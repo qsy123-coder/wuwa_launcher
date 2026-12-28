@@ -387,6 +387,31 @@ class ElevatedDeployFallbackTests(unittest.TestCase):
                 ctx.exception.code, overtone_mode.ErrorCode.ELEVATION_REQUIRED
             )
 
+    def test_native_launch_upgrades_legacy_descriptions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            root = make_game(base)
+            launcher, _payload_dir = self._launcher(base, root)
+            library = base / "Mods"
+            mod = library / "character" / "anna" / "Old"
+            mod.mkdir(parents=True)
+            (mod / "mod.ini").write_text("[TextureOverride]\n", encoding="utf-8")
+            (mod / "overtone.mod.toml").write_text(
+                'format = 91\nid = "x"\nname = "Old"\n',
+                encoding="utf-8",
+            )
+            service = FakeService()
+            service.game_config = lambda: {"mods_root": str(library)}
+            upgraded = launcher._upgrade_legacy_library_descriptions(service)
+            self.assertEqual(upgraded, [mod / "overtone.mod.toml"])
+            self.assertIn(
+                "format = 98",
+                (mod / "overtone.mod.toml").read_text(encoding="utf-8"),
+            )
+            self.assertTrue(
+                list(mod.glob("overtone.mod.toml.legacy-91-*.bak"))
+            )
+
     def test_successful_deploy_does_not_copy_files(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
