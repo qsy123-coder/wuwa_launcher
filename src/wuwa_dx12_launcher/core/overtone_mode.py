@@ -2248,8 +2248,22 @@ class OvertoneLauncher:
                 run_intake,
                 timbre_running,
             )
-            from .overtone_mods import MOD_TOML
+            from .overtone_mods import MOD_TOML, upgrade_legacy_descriptions
 
+            try:
+                upgraded = upgrade_legacy_descriptions(library)
+                if upgraded:
+                    startup_log.log(
+                        f"overtone: 自动导入前升级旧格式描述 {len(upgraded)} 个: "
+                        + ", ".join(
+                            f"{path.name}({old}->98)"
+                            for path, old in upgraded[:6]
+                        )
+                    )
+            except Exception as exc:  # noqa: BLE001
+                startup_log.log(
+                    f"overtone: 升级旧格式描述失败: {exc}", "WARNING"
+                )
             pending = pending_undescribed(Path(library), self.intake_state)
             startup_log.log(
                 f"overtone: 自动导入检查 库={library} 未描述={len(pending)}"

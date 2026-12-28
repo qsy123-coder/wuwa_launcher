@@ -631,6 +631,12 @@ def _run_intake_locked(
     if library is None:
         report.error = "未找到 Overtone 库目录"
         return report
+    try:
+        from .overtone_mods import upgrade_legacy_descriptions
+
+        upgrade_legacy_descriptions(library.root)
+    except Exception as exc:  # noqa: BLE001
+        startup_log.log(f"overtone: 升级旧格式描述失败: {exc}", "WARNING")
     explicit = getattr(config, "timbre_exe", "") if config is not None else ""
     exe = find_timbre(explicit or None, bundled)
     if exe is None:

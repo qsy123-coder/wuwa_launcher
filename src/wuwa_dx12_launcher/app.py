@@ -853,6 +853,23 @@ class Application:
             backup_root=Path(self.paths.backups) / "mod-install",
             on_status=on_status,
         )
+        if report.installed or report.replaced:
+            try:
+                from .core.overtone_mods import upgrade_legacy_descriptions
+
+                upgraded = upgrade_legacy_descriptions(library)
+                if upgraded:
+                    startup_log.log(
+                        f"app: 拖入安装升级旧格式描述 {len(upgraded)} 个: "
+                        + ", ".join(
+                            f"{path.name}({old}->98)"
+                            for path, old in upgraded[:6]
+                        )
+                    )
+            except Exception as exc:  # noqa: BLE001
+                startup_log.log(
+                    f"app: 升级旧格式描述失败: {exc}", "WARNING"
+                )
         if service is None and (report.installed or report.replaced):
             try:
                 if self.dual_mode is not None:

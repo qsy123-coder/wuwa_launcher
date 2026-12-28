@@ -36,6 +36,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import startup_log
 from .errors import AppError, ErrorCode
 
 PROFILE_NAME = "overtone.profile.toml"
@@ -434,6 +435,30 @@ _LOCK_VIOLATION = 33
 _REPLACE_BUDGET = 2.0
 
 
+def _atomic_write_bytes(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle = tempfile.NamedTemporaryFile(
+        "wb",
+        dir=str(path.parent),
+        prefix=f".{path.name}-",
+        suffix=".tmp",
+        delete=False,
+    )
+    temp_path = Path(handle.name)
+    try:
+        with handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        _replace_with_retry(temp_path, path)
+    finally:
+        if temp_path.exists():
+            try:
+                temp_path.unlink()
+            except OSError:
+                pass
+
+
 def _replace_with_retry(temp_path: Path, path: Path) -> None:
     """``os.replace`` with backoff for Overtone's own profile writes.
 
@@ -550,6 +575,84 @@ def description_is_current(path: Path) -> bool:
     if _OFFICIAL_MODE:
         return (path / MOD_TOML).is_file()
     return _toml_format(path / MOD_TOML) == MIN_DESCRIPTION_FORMAT
+
+
+_LEGACY_FORMAT_RE = re.compile(rb"(?m)^([ \t]*format[ \t]*=[ \t]*)(\d+)")
+
+
+def upgrade_legacy_descriptions(
+    root: Path | str, *, backup: bool = True
+) -> list[tuple[Path, int]]:
+    """Carry old-format descriptions to ``MIN_DESCRIPTION_FORMAT`` in place.
+
+    Timbre 26.1224.0 carries descriptions from older formats (43..97) to 98
+    by rewriting only the ``format = N`` line; its startup migration does not
+    run for a Mod archive installed after Timbre's appdata already moved past
+    that migration (e.g. the 12-28 Anna/Fleurdelys archives kept format
+    91/79 while ``describe_library`` reported them as already described).
+    Overtone then refuses them with "older than this build reads".  Mirror
+    Timbre's migration: bump only the format number, keep every other byte,
+    and leave a ``*.legacy-<old>-<stamp>.bak`` copy beside the file for
+    rollback.  Returns ``(path, old_format)`` pairs.
+    """
+    if _OFFICIAL_MODE:
+        return []
+    target_root = Path(root)
+    if not target_root.is_dir():
+        return []
+    changed: list[tuple[Path, int]] = []
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    for path in sorted(
+        target_root.rglob(MOD_TOML), key=lambda item: str(item).lower()
+    ):
+        try:
+            raw = path.read_bytes()
+        except OSError:
+            continue
+        match = _LEGACY_FORMAT_RE.search(raw)
+        if match is None:
+            continue
+        try:
+            old_format = int(match.group(2))
+        except ValueError:
+            continue
+        if old_format <= 0 or old_format >= MIN_DESCRIPTION_FORMAT:
+            continue
+        updated = (
+            raw[: match.start()]
+            + match.group(1)
+            + str(MIN_DESCRIPTION_FORMAT).encode("ascii")
+            + raw[match.end() :]
+        )
+        if backup:
+            target = path.with_name(
+                f"{path.name}.legacy-{old_format}-{stamp}.bak"
+            )
+            counter = 1
+            while target.exists():
+                target = path.with_name(
+                    f"{path.name}.legacy-{old_format}-{stamp}-{counter}.bak"
+                )
+                counter += 1
+            try:
+                target.write_bytes(raw)
+            except OSError:
+                continue
+        try:
+            _atomic_write_bytes(path, updated)
+        except OSError:
+            continue
+        changed.append((path, old_format))
+    if changed:
+        startup_log.log(
+            f"overtone: 已把 {len(changed)} 个旧格式描述升级为 "
+            f"format {MIN_DESCRIPTION_FORMAT}: "
+            + ", ".join(
+                f"{path.name}({old}->{MIN_DESCRIPTION_FORMAT})"
+                for path, old in changed[:6]
+            )
+        )
+    return changed
 
 
 _HEADER_SECTION_RE = re.compile(r"(?m)^\s*\[")
@@ -879,6 +982,7 @@ class ModSyncReport:
     errors: list[str] = field(default_factory=list)
     marker_lowered: str = ""
     remapped: int = 0
+    legacy_upgraded: list[str] = field(default_factory=list)
 
     def summary(self) -> str:
         if self.skipped:
@@ -887,6 +991,11 @@ class ModSyncReport:
             return (
                 f"Mod 同步：库标记 {self.marker_lowered} 已降为 {MIN_DESCRIPTION_FORMAT}"
                 f"（否则 Overtone 只读），当前激活 {self.active} 个"
+            )
+        if self.legacy_upgraded:
+            return (
+                f"Mod 同步：已升级 {len(self.legacy_upgraded)} 个旧格式描述"
+                f"（format < {MIN_DESCRIPTION_FORMAT}），Overtone 激活 {self.active} 个"
             )
         if self.errors:
             return "Mod 同步：" + "；".join(self.errors[:3])
@@ -925,6 +1034,7 @@ class ModSyncReport:
             "errors": self.errors,
             "marker_lowered": self.marker_lowered,
             "remapped": self.remapped,
+            "legacy_upgraded": self.legacy_upgraded,
         }
 
 
@@ -1353,6 +1463,18 @@ class OvertoneModLibrary:
             report.marker_lowered = normalize_library_marker(self.root)
         except Exception:
             report.marker_lowered = ""
+        try:
+            upgraded = upgrade_legacy_descriptions(self.root)
+        except Exception as exc:  # noqa: BLE001
+            upgraded = []
+            startup_log.log(
+                f"overtone: 升级旧格式描述失败: {exc}", "WARNING"
+            )
+        if upgraded:
+            report.legacy_upgraded = [
+                f"{path.relative_to(self.root)} ({old}->{MIN_DESCRIPTION_FORMAT})"
+                for path, old in upgraded
+            ]
         # A re-described Mod gets a new id; the profile follows it by the
         # ``was`` path before the transform below would drop the old entry.
         try:

@@ -24,6 +24,7 @@ from wuwa_dx12_launcher.core.overtone_mods import (
     quarantine_newer_metadata,
     recover_quarantined_descriptions,
     set_official_mode,
+    upgrade_legacy_descriptions,
     parse_profile_text,
     split_disabled,
     sync_overtone_mods,
@@ -848,6 +849,90 @@ class LibraryMarkerTests(unittest.TestCase):
             self.assertIn(
                 f"description = {MIN_DESCRIPTION_FORMAT}",
                 marker.read_text(encoding="utf-8"),
+            )
+
+
+class LegacyDescriptionUpgradeTests(unittest.TestCase):
+    """Old-format descriptions installed later are carried up to 98."""
+
+    def _mod(self, root: Path, relative: str, fmt: int, content: bytes | None = None) -> Path:
+        mod = root.joinpath(*relative.split("/"))
+        mod.mkdir(parents=True)
+        (mod / "model.glb").write_bytes(b"glTF")
+        if content is None:
+            content = (
+                f"format = {fmt}\r\n"
+                'id = "x"\r\n'
+                'name = "Old Mod"\r\n'
+            ).encode("utf-8")
+        (mod / "overtone.mod.toml").write_bytes(content)
+        return mod
+
+    def test_legacy_descriptions_are_bumped_with_backup(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            anna = self._mod(root, "character/anna/Anna Old", 91)
+            base = anna / ".overtone" / "base" / "overtone.mod.toml"
+            base.parent.mkdir(parents=True)
+            base.write_bytes(b'format = 79\nid = "x"\nobject = "anna"\n')
+            current = self._mod(root, "character/lily/Current", 98)
+            newer = self._mod(root, "character/lily/Newer", 120)
+            changed = upgrade_legacy_descriptions(root)
+            self.assertEqual(
+                sorted((path, old) for path, old in changed),
+                sorted(
+                    [
+                        (anna / "overtone.mod.toml", 91),
+                        (base, 79),
+                    ]
+                ),
+            )
+            self.assertEqual(
+                (anna / "overtone.mod.toml").read_bytes(),
+                b'format = 98\r\nid = "x"\r\nname = "Old Mod"\r\n',
+            )
+            self.assertEqual(
+                base.read_bytes(),
+                b'format = 98\nid = "x"\nobject = "anna"\n',
+            )
+            backups = list(anna.glob("overtone.mod.toml.legacy-91-*.bak"))
+            self.assertEqual(len(backups), 1)
+            self.assertIn(b"format = 91", backups[0].read_bytes())
+            self.assertIn(b"format = 98", (current / "overtone.mod.toml").read_bytes())
+            self.assertIn(b"format = 120", (newer / "overtone.mod.toml").read_bytes())
+            # Idempotent: nothing older is left.
+            self.assertEqual(upgrade_legacy_descriptions(root), [])
+
+    def test_official_mode_leaves_legacy_descriptions_alone(self) -> None:
+        self.addCleanup(set_official_mode, False)
+        set_official_mode(True)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            mod = self._mod(root, "character/anna/Anna Old", 91)
+            self.assertEqual(upgrade_legacy_descriptions(root), [])
+            self.assertIn(
+                b"format = 91", (mod / "overtone.mod.toml").read_bytes()
+            )
+            self.assertEqual(
+                list(mod.glob("overtone.mod.toml.legacy-*.bak")), []
+            )
+
+    def test_sync_from_prefix_upgrades_and_reports_legacy_mod(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_profile(root)
+            mod = self._mod(root, "character/lily/Alpha", 91)
+            (mod / "overtone.mod.toml").write_text(
+                'format = 91\nid = "aaa"\nname = "Alpha"\nobject = "lily"\n',
+                encoding="utf-8",
+            )
+            report = OvertoneModLibrary(root).sync_from_prefix()
+            self.assertTrue(report.legacy_upgraded)
+            self.assertEqual(report.unreadable, [])
+            self.assertTrue(description_is_current(mod))
+            self.assertIn(
+                "format = 98",
+                (mod / "overtone.mod.toml").read_text(encoding="utf-8"),
             )
 
 

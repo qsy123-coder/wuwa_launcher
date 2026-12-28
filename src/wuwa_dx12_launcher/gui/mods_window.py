@@ -18,7 +18,11 @@ from ..core.mod_thumbs import (
     load_thumbnail,
     resolve_mod_cover,
 )
-from ..core.overtone_mods import OvertoneModLibrary
+from ..core import startup_log
+from ..core.overtone_mods import (
+    OvertoneModLibrary,
+    upgrade_legacy_descriptions,
+)
 from . import theme as T
 from .widgets import (
     FlatButton,
@@ -457,6 +461,10 @@ class ModsPage(FlatFrame):
         )
         if library is None:
             return None
+        try:
+            upgrade_legacy_descriptions(library.root)
+        except Exception as exc:  # noqa: BLE001
+            startup_log.log(f"mods: 升级旧格式描述失败: {exc}", "WARNING")
         return library, library.status()
 
     def refresh(self) -> None:
@@ -487,20 +495,29 @@ class ModsPage(FlatFrame):
                 "Overtone 原生后端未就绪",
                 hint="确认便携包包含 payload\\timbre\\timbre.exe",
             )
+        try:
+            config = service.game_config() or {}
+        except Exception:
+            config = {}
+        root_hint = str(config.get("mods_root") or "")
+        upgraded: list[str] = []
+        if root_hint:
+            try:
+                upgraded = [
+                    f"{path.name}({old}->98)"
+                    for path, old in upgrade_legacy_descriptions(root_hint)
+                ]
+            except Exception as exc:  # noqa: BLE001
+                startup_log.log(
+                    f"mods: 升级旧格式描述失败: {exc}", "WARNING"
+                )
         scan = service.rescan()
         mods = service.mod_index()
         if isinstance(mods, list):
-            root_hint = ""
-            try:
-                config = service.game_config() or {}
-                root_hint = str(config.get("mods_root") or "")
-            except Exception:
-                root_hint = ""
             attach_cover_metadata(mods, root_hint or None)
         library = service.library()
         loadout = service.loadout()
         presets = service.presets()
-        config = service.game_config()
         return {
             "scan": scan,
             "mods": mods,
@@ -508,6 +525,7 @@ class ModsPage(FlatFrame):
             "loadout": loadout,
             "presets": presets,
             "config": config,
+            "legacy_upgraded": upgraded,
         }
 
     def _tag_atomic(self) -> None:
@@ -549,7 +567,13 @@ class ModsPage(FlatFrame):
         )
         if isinstance(scan, dict) and scan.get("found") is not None:
             summary += f" · 本次扫描 {scan.get('found')} 个"
-        self.banner.configure(text=summary, text_color=T.TEXT_MUTED)
+        upgraded = data.get("legacy_upgraded") or []
+        if upgraded:
+            summary += f" · 已升级旧格式描述 {len(upgraded)} 个"
+        self.banner.configure(
+            text=summary,
+            text_color=T.MINT if upgraded else T.TEXT_MUTED,
+        )
         self._loaded = True
         self._render_native_list()
 
@@ -976,6 +1000,19 @@ class ModsPage(FlatFrame):
                 # Without a trustworthy "before" snapshot we must not treat
                 # every existing Mod as newly added and auto-enable it.
                 before_ids = None
+            legacy_upgraded: list[str] = []
+            try:
+                cfg = service.game_config() or {}
+                legacy_root = str(cfg.get("mods_root") or "") or self._native_root
+                if legacy_root:
+                    legacy_upgraded = [
+                        f"{path.name}({old}->98)"
+                        for path, old in upgrade_legacy_descriptions(legacy_root)
+                    ]
+            except Exception as exc:  # noqa: BLE001
+                startup_log.log(
+                    f"mods: 升级旧格式描述失败: {exc}", "WARNING"
+                )
             described = service.describe_library()
             scan = service.rescan()
             hot = None
@@ -1016,12 +1053,14 @@ class ModsPage(FlatFrame):
                     "scan": scan,
                     "hot": {},
                     "hot_error": str(exc),
+                    "legacy_upgraded": legacy_upgraded,
                 }
             return {
                 "describe": described,
                 "scan": scan,
                 "hot": hot.to_dict() if hot is not None else {},
                 "hot_summary": hot.summary() if hot is not None else "",
+                "legacy_upgraded": legacy_upgraded,
             }
 
         self._thread(work, self._native_import_done, self._action_failed)
@@ -1033,6 +1072,9 @@ class ModsPage(FlatFrame):
         already = described.get("already", 0)
         refused = described.get("refused") or []
         text = f"Timbre 导入完成：新描述 {written} 个，已是最新 {already} 个"
+        legacy_upgraded = (data or {}).get("legacy_upgraded") or []
+        if legacy_upgraded:
+            text += f"，旧格式描述已升级 {len(legacy_upgraded)} 个"
         if refused:
             text += f"，拒绝 {len(refused)} 个"
         hot_summary = str((data or {}).get("hot_summary") or "")
