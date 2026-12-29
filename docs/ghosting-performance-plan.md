@@ -5,6 +5,17 @@
 - 适用版本：0.6.0（`feat/mods-delete-watch` 之后）
 - 目标平台：Windows 10/11 x64，Python 3.12 + CustomTkinter/Tk
 
+## 0.1 追加实施记录（2026-12-29，v0.6.15）
+
+- 新增 `gui/modal_canvas.py`：`AppWindow.confirm_dialog()` / `choose_add_source()` 改为复用
+  单个 `ModalCanvas`（一个 Canvas 绘制黑底、白卡、文字与按钮），不再每次点击创建/销毁
+  7+ 个 Tk 子窗口；显示前 `update_idletasks()`，关闭用 `place_forget()`。
+- `AppWindow` 初始化时创建唯一 `_modal_canvas`；模态期间跳过 resize 快照抓取；关闭窗口
+  调用 `hide_now()`；模态支持按钮命中、悬停反色与 `Esc` 取消（保存/恢复原焦点）。
+- 真机（打包 exe，非录屏）用 Win32 子窗口/顶层窗口计数与 `WindowFromPoint` 时间戳验证：
+  首次打开仅 +1 个全客户区 Canvas 子窗口（无新增顶层窗口），第二次复用同一 HWND
+  （+0 子窗口）；按下→可见约 36ms（总 56ms 含脚本 20ms 等待）；`Esc`/取消均可关闭。
+
 ## 0. 实施记录（2026-12-26）
 
 已按 Phase 1–5 完成：

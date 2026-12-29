@@ -12,6 +12,7 @@ import customtkinter as ctk
 from .. import APP_NAME, __version__
 from ..core.diagnostics import get_logger
 from . import theme as T
+from .modal_canvas import ModalButton, ModalCanvas
 from .widgets import (
     FlatButton,
     FlatFrame,
@@ -357,6 +358,7 @@ class AppWindow(ctk.CTk):
         mods_page = self.stack.get("mods")
         if mods_page is not None and hasattr(mods_page, "prefetch"):
             mods_page.prefetch()
+        self._modal_canvas = ModalCanvas(self)
         self._install_click_overlay()
         self.navigate("launch")
         self._ui_ready = True
@@ -837,11 +839,14 @@ class AppWindow(ctk.CTk):
         self._resize_snapshot_job = None
         try:
             overlay = self._click_overlay
+            modal = getattr(self, "_modal_canvas", None)
             if (
                 overlay is None
                 or overlay.visible
                 or self._resize_preview_active
                 or self._live_resize_active
+                or getattr(self, "_modal_depth", 0) > 0
+                or (modal is not None and modal.active)
             ):
                 return
             if getattr(self, "_minimized", False):
@@ -918,6 +923,13 @@ class AppWindow(ctk.CTk):
     ) -> None:
         self.banner.show(text, tone, auto_hide_ms=auto_hide_ms)
 
+    def _ensure_modal(self) -> ModalCanvas:
+        modal = getattr(self, "_modal_canvas", None)
+        if modal is None:
+            modal = ModalCanvas(self)
+            self._modal_canvas = modal
+        return modal
+
     def confirm_dialog(
         self,
         message: str,
@@ -927,162 +939,77 @@ class AppWindow(ctk.CTk):
         cancel_text: str = "取消",
         danger: bool = False,
     ) -> bool:
-        """In-window modal confirmation (replaces messagebox.askyesno)."""
+        """In-window modal confirmation drawn on one reusable Canvas."""
         self.suspend_click_overlay()
-        overlay = FlatFrame(self, fg_color=T.BLACK, corner_radius=0)
-        overlay.place(relx=0, rely=0, relwidth=1, relheight=1)
-        overlay.lift()
-        overlay.bind("<Button-1>", lambda _e: None)
-
-        card = FlatFrame(
-            overlay,
-            width=520,
-            fg_color=T.WHITE,
-            border_width=T.BORDER_W,
-            border_color=T.WHITE,
-            corner_radius=0,
-        )
-        card.place(relx=0.5, rely=0.5, anchor="center")
-        card.grid_columnconfigure(0, weight=1)
-
-        row = 0
-        if title:
-            FlatLabel(
-                card,
-                text=title,
-                anchor="w",
-                font=T.Fonts.section,
-                text_color=T.BLACK,
-            ).grid(row=row, column=0, padx=24, pady=(22, 8), sticky="ew")
-            row += 1
-        FlatLabel(
-            card,
-            text=message,
-            anchor="w",
-            justify="left",
-            wraplength=460,
-            font=T.Fonts.body,
-            text_color=T.BLACK,
-        ).grid(row=row, column=0, padx=24, pady=(0, 20), sticky="ew")
-        row += 1
-
-        buttons = FlatFrame(card, fg_color="transparent")
-        buttons.grid(row=row, column=0, padx=24, pady=(0, 22), sticky="e")
-        result = tk.BooleanVar(master=self, value=False)
-        decided = tk.IntVar(master=self, value=0)
-
-        def finish(ok: bool) -> None:
-            result.set(ok)
-            decided.set(1)
-
-        FlatButton(
-            buttons,
-            text=cancel_text,
-            width=96,
-            height=38,
-            variant="secondary",
-            command=lambda: finish(False),
-        ).grid(row=0, column=0, padx=(0, 8))
-        FlatButton(
-            buttons,
-            text=confirm_text,
-            width=110,
-            height=38,
-            variant="primary",
-            command=lambda: finish(True),
-        ).grid(row=0, column=1)
-
         try:
-            self.wait_variable(decided)
-            return bool(result.get())
+            modal = self._ensure_modal()
+            result = modal.show(
+                title or "",
+                message,
+                [
+                    ModalButton(
+                        cancel_text,
+                        False,
+                        variant="secondary",
+                        width=96,
+                        height=38,
+                    ),
+                    ModalButton(
+                        confirm_text,
+                        True,
+                        variant="primary",
+                        width=110,
+                        height=38,
+                    ),
+                ],
+                card_width=520,
+                wrap=460,
+                cancel_value=False,
+            )
+            return bool(result)
         finally:
-            try:
-                overlay.destroy()
-            except Exception:
-                pass
             self.resume_click_overlay()
 
     def choose_add_source(self) -> str | None:
         """In-window chooser for Mod intake: files (+archives/exe) or folder."""
         self.suspend_click_overlay()
-        overlay = FlatFrame(self, fg_color=T.BLACK, corner_radius=0)
-        overlay.place(relx=0, rely=0, relwidth=1, relheight=1)
-        overlay.lift()
-        overlay.bind("<Button-1>", lambda _e: None)
-
-        card = FlatFrame(
-            overlay,
-            width=560,
-            fg_color=T.WHITE,
-            border_width=T.BORDER_W,
-            border_color=T.WHITE,
-            corner_radius=0,
-        )
-        card.place(relx=0.5, rely=0.5, anchor="center")
-        card.grid_columnconfigure(0, weight=1)
-
-        FlatLabel(
-            card,
-            text="添加模组",
-            anchor="w",
-            font=T.Fonts.section,
-            text_color=T.BLACK,
-        ).grid(row=0, column=0, padx=24, pady=(22, 8), sticky="ew")
-        FlatLabel(
-            card,
-            text=(
-                "选择 Mod 压缩包 / 自解压 exe（zip、rar、7z、exe），"
-                "或者选择 Mod 文件夹。安装流程与拖入窗口相同。"
-            ),
-            anchor="w",
-            justify="left",
-            wraplength=500,
-            font=T.Fonts.body,
-            text_color=T.BLACK,
-        ).grid(row=1, column=0, padx=24, pady=(0, 20), sticky="ew")
-
-        buttons = FlatFrame(card, fg_color="transparent")
-        buttons.grid(row=2, column=0, padx=24, pady=(0, 22), sticky="e")
-        result = tk.StringVar(master=self, value="")
-        decided = tk.IntVar(master=self, value=0)
-
-        def finish(choice: str) -> None:
-            result.set(choice)
-            decided.set(1)
-
-        FlatButton(
-            buttons,
-            text="选择压缩包 / exe",
-            width=172,
-            height=40,
-            variant="primary",
-            command=lambda: finish("files"),
-        ).grid(row=0, column=0, padx=(0, 8))
-        FlatButton(
-            buttons,
-            text="选择文件夹",
-            width=120,
-            height=40,
-            variant="secondary",
-            command=lambda: finish("folder"),
-        ).grid(row=0, column=1, padx=(0, 8))
-        FlatButton(
-            buttons,
-            text="取消",
-            width=84,
-            height=40,
-            variant="secondary",
-            command=lambda: finish(""),
-        ).grid(row=0, column=2)
-
         try:
-            self.wait_variable(decided)
-            return str(result.get()) or None
+            modal = self._ensure_modal()
+            result = modal.show(
+                "添加模组",
+                (
+                    "选择 Mod 压缩包 / 自解压 exe（zip、rar、7z、exe），"
+                    "或者选择 Mod 文件夹。安装流程与拖入窗口相同。"
+                ),
+                [
+                    ModalButton(
+                        "选择压缩包 / exe",
+                        "files",
+                        variant="primary",
+                        width=172,
+                        height=40,
+                    ),
+                    ModalButton(
+                        "选择文件夹",
+                        "folder",
+                        variant="secondary",
+                        width=120,
+                        height=40,
+                    ),
+                    ModalButton(
+                        "取消",
+                        "",
+                        variant="secondary",
+                        width=84,
+                        height=40,
+                    ),
+                ],
+                card_width=560,
+                wrap=500,
+                cancel_value="",
+            )
+            return str(result) if result else None
         finally:
-            try:
-                overlay.destroy()
-            except Exception:
-                pass
             self.resume_click_overlay()
 
     # ------------------------------------------------------------------ drop
@@ -1141,6 +1068,9 @@ class AppWindow(ctk.CTk):
                     setattr(self, job_attr, None)
             if self._click_overlay is not None:
                 self._click_overlay.hide()
+            modal = getattr(self, "_modal_canvas", None)
+            if modal is not None:
+                modal.hide_now()
             self.app.save_config()
         except Exception:
             pass
