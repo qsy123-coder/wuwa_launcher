@@ -481,6 +481,153 @@ def ensure_overtone_library(
     return info
 
 
+def set_overtone_library(
+    mods_dir: Path | str,
+    install_dir: Path | str | None = None,
+    service: TimbreService | None = None,
+) -> dict[str, object]:
+    """Switch the Overtone/Timbre Mod library to *mods_dir*.
+
+    Writes ``[Game.wuwa] Library`` in
+    ``%APPDATA%\\Overtone\\settings.ini``
+    (unlike ``ensure_overtone_library`` this replaces an existing path),
+    creates a minimal ``overtone.profile.toml`` when the new folder has none,
+    and updates Timbre's ``games/wuwa/config.json`` ``mods_root``.  With a
+    running native :class:`TimbreService` the hidden backend is asked to stop
+    so the next IPC call starts it with the new library.
+    """
+    mods = Path(mods_dir)
+    try:
+        mods.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise AppError(
+            ErrorCode.OVERTONE_MOD_PROFILE,
+            f"无法创建 Mod 库目录：{mods}",
+            hint="选择有写入权限的文件夹",
+            detail=str(exc),
+        ) from exc
+    info: dict[str, object] = {
+        "library": str(mods),
+        "settings": "",
+        "profile_created": False,
+        "timbre_config": "",
+    }
+    ini = overtone_settings_ini()
+    if ini is not None:
+        info["settings"] = str(ini)
+        try:
+            if ini.is_file():
+                with ini.open("r", encoding="utf-8-sig", newline="") as handle:
+                    text = handle.read()
+                newline = "\r\n" if "\r\n" in text else "\n"
+                lines = text.splitlines()
+            else:
+                newline = "\r\n"
+                lines = [
+                    "[Overtone]",
+                    "Settings=3",
+                    "Defaults=4",
+                    "",
+                    "[Game.wuwa]",
+                    "",
+                    "[Runtime.wuwa]",
+                ]
+            changed = False
+            if _ini_section(lines, "Overtone") is None:
+                lines[0:0] = ["[Overtone]", "Settings=3", "Defaults=4", ""]
+                changed = True
+            changed |= _ini_set(lines, "Game.wuwa", "Library", str(mods))
+            if install_dir and not _ini_get(lines, "Game.wuwa", "Install"):
+                changed |= _ini_set(
+                    lines, "Game.wuwa", "Install", str(Path(install_dir))
+                )
+            if not _ini_get(lines, "Game.wuwa", "Organize"):
+                changed |= _ini_set(lines, "Game.wuwa", "Organize", "1")
+            if changed or not ini.is_file():
+                ini.parent.mkdir(parents=True, exist_ok=True)
+                _write_ini(ini, lines, newline)
+        except (OSError, UnicodeDecodeError) as exc:
+            raise AppError(
+                ErrorCode.OVERTONE_MOD_PROFILE,
+                "写入 Overtone settings.ini 失败",
+                hint="检查 %APPDATA%\\Overtone 的写入权限",
+                detail=str(exc),
+            ) from exc
+    else:
+        info["note"] = "APPDATA 不可用，未更新 Overtone settings.ini"
+
+    profile = mods / "overtone.profile.toml"
+    if not profile.is_file():
+        try:
+            profile.write_text(
+                "# Which mods Overtone draws, and the presets kept for this "
+                "library. Safe to edit.\n"
+                "# Deleted, it comes back from its newest copy in "
+                ".overtone/backups/, or draws nothing.\n"
+                "version = 2\n"
+                "serial  = 0\n\n"
+                "[drawn]\n"
+                "selected = []\n",
+                encoding="utf-8",
+            )
+            info["profile_created"] = True
+        except OSError as exc:
+            raise AppError(
+                ErrorCode.OVERTONE_MOD_PROFILE,
+                "创建 overtone.profile.toml 失败",
+                hint="检查 Mod 库目录的写入权限",
+                detail=str(exc),
+            ) from exc
+
+    try:
+        if service is not None:
+            service.set_library(mods)
+            info["timbre_config"] = "native-service-restarted"
+        else:
+            appdata = os.environ.get("APPDATA", "")
+            if appdata:
+                from .timbre_client import _atomic_write_text
+
+                config_path = (
+                    Path(appdata)
+                    / "com.timbre.app"
+                    / "games"
+                    / "wuwa"
+                    / "config.json"
+                )
+                if config_path.is_file():
+                    try:
+                        data = json.loads(
+                            config_path.read_text(encoding="utf-8-sig")
+                        )
+                    except (OSError, ValueError):
+                        data = {}
+                    if not isinstance(data, dict):
+                        data = {}
+                    data["mods_root"] = str(mods)
+                    data.setdefault("archive_folder", None)
+                    data.setdefault("enable_on_import", True)
+                    _atomic_write_text(
+                        config_path,
+                        json.dumps(data, ensure_ascii=False, indent=2),
+                    )
+                    info["timbre_config"] = str(config_path)
+    except Exception as exc:  # noqa: BLE001
+        raise AppError(
+            ErrorCode.OVERTONE_MOD_PROFILE,
+            "切换 Timbre 库目录失败",
+            hint="关闭游戏后重试；必要时重启启动器",
+            detail=f"{type(exc).__name__}: {exc}",
+        ) from exc
+    startup_log.log(
+        f"overtone: Mod 库目录已切换为 {mods} "
+        f"settings={info.get('settings') or '-'} "
+        f"profile_created={info.get('profile_created')} "
+        f"timbre={info.get('timbre_config') or '-'}"
+    )
+    return info
+
+
 # Files Overtone owns inside Win64; they must not be treated as a DX11 proxy.
 OVERTONE_WIN64_FILES = tuple(OVERTONE_DEPLOYED.values())
 
@@ -1367,6 +1514,13 @@ class OvertoneLauncher:
 
     def _preferred_library(self) -> Path | None:
         """The Mods folder the launcher should point Overtone at."""
+        explicit = str(
+            getattr(self.config, "overtone_library", "") or ""
+        ).strip()
+        if explicit:
+            candidate = Path(os.path.expandvars(explicit))
+            if candidate.is_dir():
+                return candidate
         wwmi_dir = getattr(self.config, "wwmi_dir", "") or ""
         wwmi_mods = Path(wwmi_dir) / "Mods" if wwmi_dir else None
         jasm_mods = None

@@ -167,7 +167,19 @@ class ModsPage(FlatFrame):
         self.library_label = FlatLabel(
             info, text="-", anchor="w", font=T.Fonts.small, text_color=T.BLACK
         )
-        self.library_label.grid(row=0, column=1, padx=(0, 14), pady=(10, 4), sticky="ew")
+        self.library_label.grid(row=0, column=1, padx=(0, 8), pady=(10, 4), sticky="ew")
+        self.change_library_button = FlatButton(
+            info,
+            text="更改文件夹",
+            width=96,
+            height=30,
+            variant="secondary",
+            atomic=False,
+            command=self.on_change_library,
+        )
+        self.change_library_button.grid(
+            row=0, column=4, padx=(0, 14), pady=(10, 4), sticky="e"
+        )
         FlatLabel(
             info, text="Profile", anchor="w",
             font=T.Fonts.small, text_color=T.BLACK,
@@ -175,7 +187,7 @@ class ModsPage(FlatFrame):
         self.profile_label = FlatLabel(
             info, text="-", anchor="w", font=T.Fonts.small, text_color=T.BLACK
         )
-        self.profile_label.grid(row=0, column=3, padx=(0, 14), pady=(10, 4), sticky="ew")
+        self.profile_label.grid(row=0, column=3, padx=(0, 8), pady=(10, 4), sticky="ew")
         self._search_hint = "搜索 Mod / 角色 / 作者 ..."
         self.search_var = ctk.StringVar(value=self._search_hint)
         self.search_entry = FlatEntry(
@@ -191,7 +203,7 @@ class ModsPage(FlatFrame):
         self.search_entry.bind("<FocusIn>", self._on_search_focus_in)
         self.search_entry.bind("<FocusOut>", self._on_search_focus_out)
         self.search_entry.grid(
-            row=1, column=0, columnspan=4, padx=14, pady=(4, 10), sticky="ew"
+            row=1, column=0, columnspan=5, padx=14, pady=(4, 10), sticky="ew"
         )
         self.search_var.trace_add("write", lambda *_: self._render_native_list())
         if not self._native_mode:
@@ -379,6 +391,107 @@ class ModsPage(FlatFrame):
             busy_text="当前有任务进行中，稍后再添加 Mod。",
         )
 
+    @staticmethod
+    def _resolve_library_choice(path: Path) -> Path:
+        """If the user picked a WWMI tree, use its ``Mods`` subfolder."""
+        try:
+            if (path / "d3dx.ini").is_file() and (path / "Mods").is_dir():
+                return path / "Mods"
+        except OSError:
+            pass
+        return path
+
+    def on_change_library(self) -> None:
+        if self._busy:
+            self.banner.configure(text="当前有任务进行中，稍后再更改库目录。")
+            return
+        from tkinter import filedialog
+
+        if self._native_mode:
+            current = str(getattr(self, "_native_root", "") or "")
+        else:
+            current = (
+                str(self._library.root) if self._library is not None else ""
+            )
+        if not current:
+            wwmi = str(getattr(self.app.config, "wwmi_dir", "") or "")
+            current = str(Path(wwmi) / "Mods") if wwmi else ""
+        initial = current if current and Path(current).is_dir() else None
+        suspender = getattr(self.window, "suspend_click_overlay", None)
+        resumer = getattr(self.window, "resume_click_overlay", None)
+        if callable(suspender):
+            try:
+                suspender()
+            except Exception:
+                pass
+        dialog_options = {
+            "parent": self.window,
+            "title": "选择 Mod 库目录（需与设置中的 WWMI\\Mods 一致）",
+            "mustexist": True,
+        }
+        if initial:
+            dialog_options["initialdir"] = initial
+        try:
+            picked = filedialog.askdirectory(**dialog_options)
+        except Exception as exc:
+            self._log.warning("选择 Mod 库目录失败: %s", exc)
+            if callable(resumer):
+                resumer()
+            return
+        if callable(resumer):
+            resumer()
+        if not picked:
+            return
+        target = self._resolve_library_choice(Path(picked))
+        try:
+            same = bool(current) and (
+                Path(current).resolve() == target.resolve()
+            )
+        except OSError:
+            same = False
+        if same:
+            self.banner.configure(
+                text=f"Mod 库目录未变化：{target}",
+                text_color=T.TEXT_MUTED,
+            )
+            return
+        if self._busy:
+            return
+        self._set_busy(True, f"正在切换 Mod 库目录到 {target} ...")
+
+        def work():
+            from ..core.overtone_mode import set_overtone_library
+
+            service = self._get_native_service() if self._native_mode else None
+            install = getattr(self.app.config, "game_root", "") or None
+            result = set_overtone_library(
+                target, install_dir=install, service=service
+            )
+            try:
+                self.app.config.overtone_library = str(
+                    result.get("library") or target
+                )
+                self.app.save_config()
+            except Exception as exc:  # noqa: BLE001
+                startup_log.log(
+                    f"mods: 保存库目录配置失败: {exc}", "WARNING"
+                )
+            return result
+
+        self._thread(work, self._library_changed, self._action_failed)
+
+    def _library_changed(self, result) -> None:
+        self._set_busy(False)
+        library = str((result or {}).get("library") or "")
+        if self._native_mode and library:
+            self._native_root = library
+        self._watch_ignore_until = time.monotonic() + 1.5
+        self.banner.configure(
+            text=f"Mod 库目录已切换：{library or '-'}",
+            text_color=T.SUCCESS,
+        )
+        self.refresh()
+
     def _post_banner(self, text: str) -> None:
         if not self._alive():
             return
@@ -442,6 +555,9 @@ class ModsPage(FlatFrame):
         add_button = getattr(self, "add_button", None)
         if add_button is not None:
             controls.append(add_button)
+        change_library = getattr(self, "change_library_button", None)
+        if change_library is not None:
+            controls.append(change_library)
         for button in controls:
             try:
                 button.configure(state=state)

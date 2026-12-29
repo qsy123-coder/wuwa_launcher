@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -280,6 +281,82 @@ class NativeLaunchTests(unittest.TestCase):
             launcher._forget_elevated_direct()
             self.assertFalse(config.overtone_elevated_direct)
             self.assertFalse(AppConfig.load(config_path).overtone_elevated_direct)
+
+
+class SetOvertoneLibraryTests(unittest.TestCase):
+    def test_set_library_updates_settings_profile_and_service(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            appdata = base / "roaming"
+            overtone = appdata / "Overtone"
+            overtone.mkdir(parents=True)
+            ini = overtone / "settings.ini"
+            ini.write_text(
+                "[Overtone]\nSettings=3\n\n[Game.wuwa]\n"
+                + "Library=C:\\old\\Mods\n"
+                + "Install=C:\\game\n"
+                + "Organize=1\n",
+                encoding="utf-8",
+            )
+            newlib = base / "NewMods"
+            newlib.mkdir()
+            service = mock.MagicMock()
+            with mock.patch.dict(
+                os.environ, {"APPDATA": str(appdata)}
+            ):
+                info = overtone_mode.set_overtone_library(
+                    newlib, install_dir=r"C:\game", service=service
+                )
+            text = ini.read_text(encoding="utf-8")
+            self.assertIn(f"Library={newlib}", text)
+            self.assertIn(r"Install=C:\game", text)
+            self.assertTrue((newlib / "overtone.profile.toml").is_file())
+            self.assertTrue(info["profile_created"])
+            service.set_library.assert_called_once_with(newlib)
+
+    def test_set_library_updates_timbre_config_without_service(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            appdata = base / "roaming"
+            game_dir = appdata / "com.timbre.app" / "games" / "wuwa"
+            game_dir.mkdir(parents=True)
+            config = game_dir / "config.json"
+            config.write_text(
+                json.dumps(
+                    {
+                        "mods_root": r"C:\old\Mods",
+                        "game_folder": r"C:\game",
+                        "tint": [1, 2, 3, 255],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            newlib = base / "NewMods"
+            newlib.mkdir()
+            with mock.patch.dict(
+                os.environ, {"APPDATA": str(appdata)}
+            ):
+                info = overtone_mode.set_overtone_library(newlib)
+            data = json.loads(config.read_text(encoding="utf-8"))
+            self.assertEqual(data["mods_root"], str(newlib))
+            self.assertEqual(data["game_folder"], r"C:\game")
+            self.assertEqual(data["tint"], [1, 2, 3, 255])
+            self.assertEqual(info["timbre_config"], str(config))
+
+    def test_preferred_library_honors_explicit_config(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            root = make_game(base)
+            explicit = base / "ExplicitMods"
+            explicit.mkdir()
+            config = AppConfig(
+                overtone_library=str(explicit),
+                wwmi_dir=str(base / "WWMI"),
+            )
+            launcher = overtone_mode.OvertoneLauncher(
+                config, build_game_paths(root)
+            )
+            self.assertEqual(launcher._preferred_library(), explicit)
 
 
 class RefusedDeployService(FakeService):

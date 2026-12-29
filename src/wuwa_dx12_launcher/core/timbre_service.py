@@ -34,6 +34,11 @@ class TimbreService:
             self.client.ensure_game_provision(library, install)
         return report
 
+    def set_library(self, library: Path | str) -> None:
+        """Point Timbre's game config at *library* and restart the hidden backend."""
+        self.client.set_game_library(library)
+        self.client.stand_down()
+
     def self_test(self) -> dict[str, object]:
         """Call a few read-only commands to verify the native contract."""
         checks: dict[str, object] = {}

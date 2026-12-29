@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
@@ -55,6 +57,25 @@ class _FakePage:
 
     def _action_failed(self, exc: Exception) -> None:
         self.failed.append(exc)
+
+
+class LibraryChoiceTests(unittest.TestCase):
+    def test_wwmi_root_resolves_to_its_mods_folder(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "d3dx.ini").write_text("", encoding="utf-8")
+            (root / "Mods").mkdir()
+            self.assertEqual(
+                ModsPage._resolve_library_choice(root), root / "Mods"
+            )
+
+    def test_plain_folder_is_kept_as_library(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "MyMods"
+            root.mkdir()
+            self.assertEqual(
+                ModsPage._resolve_library_choice(root), root
+            )
 
 
 class AddModsButtonTests(unittest.TestCase):

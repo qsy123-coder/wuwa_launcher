@@ -407,6 +407,25 @@ class TimbreClient:
         if changed or not path.is_file():
             _atomic_write_text(path, json.dumps(data, ensure_ascii=False, indent=2))
 
+    def set_game_library(self, library: Path | str) -> None:
+        """Force Timbre's per-game ``mods_root`` to *library*."""
+        path = self.game_config_path
+        data: dict[str, Any] = {}
+        if path.is_file():
+            try:
+                raw = json.loads(path.read_text(encoding="utf-8-sig"))
+                if isinstance(raw, dict):
+                    data = raw
+            except (OSError, ValueError):
+                data = {}
+        data["mods_root"] = str(library)
+        data.setdefault("archive_folder", None)
+        if "enable_on_import" not in data:
+            data["enable_on_import"] = True
+        _atomic_write_text(
+            path, json.dumps(data, ensure_ascii=False, indent=2)
+        )
+
     def ensure_game_provision(
         self, library: Path | str | None = None, install: Path | str | None = None
     ) -> None:

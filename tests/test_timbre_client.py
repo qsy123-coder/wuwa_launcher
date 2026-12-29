@@ -65,6 +65,46 @@ class InvokeExpressionTests(unittest.TestCase):
         self.assertIn('"runtime_standing",undefined', expr)
 
 
+class SetGameLibraryTests(unittest.TestCase):
+    def test_set_game_library_replaces_mods_root_only(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            client = make_client(base)
+            path = client.game_config_path
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(
+                json.dumps(
+                    {
+                        "mods_root": str(base / "old"),
+                        "game_folder": str(base / "game"),
+                        "tint": [10, 20, 30, 255],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            target = base / "NewMods"
+            client.set_game_library(target)
+            data = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(data["mods_root"], str(target))
+            self.assertEqual(data["game_folder"], str(base / "game"))
+            self.assertEqual(data["tint"], [10, 20, 30, 255])
+            self.assertTrue(data["enable_on_import"])
+
+    def test_service_set_library_stands_down_hidden_backend(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            client = make_client(base)
+            target = base / "NewMods"
+            service = TimbreService(client)
+            with mock.patch.object(client, "stand_down") as stand_down:
+                service.set_library(target)
+            stand_down.assert_called_once_with()
+            data = json.loads(
+                client.game_config_path.read_text(encoding="utf-8")
+            )
+            self.assertEqual(data["mods_root"], str(target))
+
+
 class ErrorParsingTests(unittest.TestCase):
     def test_envelope_error_is_parsed(self) -> None:
         raw = json.dumps(
