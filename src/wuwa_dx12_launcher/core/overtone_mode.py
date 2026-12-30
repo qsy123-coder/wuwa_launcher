@@ -306,6 +306,57 @@ def _same_path(left: Path, right: Path) -> bool:
         return False
 
 
+def _install_needs_sync(lines: list[str], install_dir: Path) -> bool:
+    """True when ``[Game.wuwa] Install`` is empty or points at a stale path."""
+    try:
+        if not Path(install_dir).is_dir():
+            return False
+    except OSError:
+        return False
+    current = _ini_get(lines, "Game.wuwa", "Install")
+    if not current:
+        return True
+    try:
+        current_path = Path(os.path.expandvars(current))
+    except Exception:
+        return True
+    return not _same_path(current_path, Path(install_dir))
+
+
+def ensure_overtone_install(
+    install_dir: Path | str, *, path: Path | str | None = None
+) -> bool:
+    """Keep Overtone's ``[Game.wuwa] Install`` pointed at the launcher's game.
+
+    Overtone/Timbre can keep an old install path after the game is moved or
+    reinstalled; ``deploy_runtime`` then fails with ``no Wuthering Waves
+    install is set``.  Only an existing settings.ini is patched; other keys,
+    sections and CRLF/LF line endings are preserved.  Returns True if written.
+    """
+    target = Path(path) if path else overtone_settings_ini()
+    if target is None or not target.is_file():
+        return False
+    install = Path(install_dir)
+    if not install.is_dir():
+        return False
+    try:
+        with target.open("r", encoding="utf-8-sig", newline="") as handle:
+            text = handle.read()
+    except (OSError, UnicodeDecodeError):
+        return False
+    newline = "\r\n" if "\r\n" in text else "\n"
+    lines = text.splitlines()
+    if not _install_needs_sync(lines, install):
+        return False
+    if not _ini_set(lines, "Game.wuwa", "Install", str(install)):
+        return False
+    try:
+        _write_ini(target, lines, newline)
+    except OSError:
+        return False
+    return True
+
+
 def ensure_overtone_library(
     mods_dir: Path | str,
     install_dir: Path | str,
@@ -399,6 +450,10 @@ def ensure_overtone_library(
             # own folder is where new installs and toggles happen.
             changed |= _ini_set(lines, "Game.wuwa", "Library", str(mods))
         if not _ini_get(lines, "Game.wuwa", "Install"):
+            changed |= _ini_set(
+                lines, "Game.wuwa", "Install", str(Path(install_dir))
+            )
+        elif _install_needs_sync(lines, Path(install_dir)):
             changed |= _ini_set(
                 lines, "Game.wuwa", "Install", str(Path(install_dir))
             )
@@ -1624,13 +1679,43 @@ class OvertoneLauncher:
 
     def native_provision(self, on_status: Callable[[str], None] | None = None) -> None:
         try:
+            settings_changed = False
+            try:
+                settings_changed = ensure_overtone_install(
+                    Path(self.game.root)
+                )
+                if settings_changed:
+                    startup_log.log(
+                        "overtone-native: 已同步 Overtone 游戏目录 "
+                        f"{self.game.root}"
+                    )
+            except Exception as exc:  # noqa: BLE001
+                startup_log.log(
+                    f"overtone-native: 同步 Overtone 游戏目录失败: {exc}",
+                    "WARNING",
+                )
             service = self.native_service()
             library = self._preferred_library()
             report = service.provision(
                 library=library, install=Path(self.game.root)
             )
-            if report.get("kept") == "copied":
-                startup_log.log("overtone: 已写入随包 baseline payload 与 kept.toml")
+            if isinstance(report, dict):
+                if report.get("kept") == "copied":
+                    startup_log.log(
+                        "overtone: 已写入随包 baseline payload 与 kept.toml"
+                    )
+                if report.get("game_config_changed"):
+                    startup_log.log(
+                        "overtone-native: 已同步 Timbre 游戏目录 "
+                        f"{self.game.root}（已重启隐藏后端以加载新配置）"
+                    )
+            if settings_changed:
+                client = getattr(service, "client", None)
+                if client is not None:
+                    try:
+                        client.stand_down()
+                    except Exception:  # noqa: BLE001
+                        pass
         except AppError:
             raise
         except TimbreError as exc:
@@ -1978,7 +2063,12 @@ class OvertoneLauncher:
         except TimbreError as exc:
             detail_text = str(exc)
             hint = "检查游戏目录权限，或重启启动器后重试"
-            if any(
+            if "no Wuthering Waves install is set" in detail_text:
+                hint = (
+                    "Timbre 未识别到游戏安装目录：确认设置里的游戏根目录正确，"
+                    "重启启动器后重试"
+                )
+            elif any(
                 marker in detail_text
                 for marker in ("Timbre", "Timbre 启动", "中权限", "explorer", "TimbreUnavailable")
             ):
@@ -2238,10 +2328,18 @@ class OvertoneLauncher:
         except TimbreError as exc:
             play_error = exc
         if play_error is not None:
+            detail_text = str(play_error)
+            hint = "确认设置里的游戏根目录正确，或重启启动器后重试"
+            if "no Wuthering Waves install is set" in detail_text:
+                hint = (
+                    "Timbre 未识别到游戏安装目录：确认设置里的游戏根目录正确，"
+                    "重启启动器后重试"
+                )
             raise AppError(
                 ErrorCode.MODE_ASSET_MISSING,
                 "Overtone 运行时部署失败（Timbre 原生）",
-                detail=str(play_error),
+                detail=detail_text,
+                hint=hint,
             ) from play_error
         steps = self._ensure_runtime_deployed(steps, on_status)
         startup_log.log(

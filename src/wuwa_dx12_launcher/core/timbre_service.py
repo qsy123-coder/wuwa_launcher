@@ -27,11 +27,23 @@ class TimbreService:
     def provision(
         self, library: Path | str | None = None, install: Path | str | None = None
     ) -> dict[str, object]:
-        """Seed baseline config/files before the first native call."""
+        """Seed baseline config/files before the first native call.
+
+        When the game folder in Timbre's config changes, stop a hidden
+        backend that may already be running so the next invoke reads the
+        updated config instead of reusing the stale in-memory install path.
+        """
         report = self.client.seed_baseline()
         self.client.ensure_config()
+        changed = False
         if library is not None or install is not None:
-            self.client.ensure_game_provision(library, install)
+            changed = bool(
+                self.client.ensure_game_provision(library, install)
+            )
+        if changed:
+            self.client.stand_down()
+        report = dict(report) if isinstance(report, dict) else {}
+        report["game_config_changed"] = changed
         return report
 
     def set_library(self, library: Path | str) -> None:

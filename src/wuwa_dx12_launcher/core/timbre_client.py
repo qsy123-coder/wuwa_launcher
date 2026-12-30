@@ -426,10 +426,30 @@ class TimbreClient:
             path, json.dumps(data, ensure_ascii=False, indent=2)
         )
 
+    @staticmethod
+    def _same_path(left: object, right: object) -> bool:
+        try:
+            return os.path.normcase(
+                os.path.normpath(os.path.abspath(str(left)))
+            ) == os.path.normcase(
+                os.path.normpath(os.path.abspath(str(right)))
+            )
+        except Exception:
+            return False
+
     def ensure_game_provision(
         self, library: Path | str | None = None, install: Path | str | None = None
-    ) -> None:
-        """Fill missing Mod library / game folder values without overwriting."""
+    ) -> bool:
+        """Seed missing values and keep Timbre's game folder in sync.
+
+        Timbre remembers the game folder it was first set up with.  If the
+        user reinstalls/moves the game and the launcher's configured root
+        changes, leaving an old non-empty value makes ``deploy_runtime`` fail
+        with ``no Wuthering Waves install is set``.  The Mod library remains
+        user-controlled (only filled when missing), while an existing valid
+        install folder is updated to the launcher's current game root.
+        Returns True when the config file was rewritten.
+        """
         path = self.game_config_path
         data: dict[str, Any] = {}
         if path.is_file():
@@ -443,9 +463,17 @@ class TimbreClient:
         if library is not None and not data.get("mods_root"):
             data["mods_root"] = str(library)
             changed = True
-        if install is not None and not data.get("game_folder"):
-            data["game_folder"] = str(install)
-            changed = True
+        if install is not None:
+            install_text = str(install).strip()
+            if install_text:
+                existing = str(data.get("game_folder") or "").strip()
+                install_path = Path(install_text)
+                should_set = not existing
+                if existing and install_path.is_dir():
+                    should_set = not self._same_path(existing, install_path)
+                if should_set and existing != install_text:
+                    data["game_folder"] = install_text
+                    changed = True
         data.setdefault("archive_folder", None)
         if "tint" not in data:
             data["tint"] = [10, 20, 30, 255]
@@ -453,6 +481,7 @@ class TimbreClient:
             data["enable_on_import"] = True
         if changed or not path.is_file():
             _atomic_write_text(path, json.dumps(data, ensure_ascii=False, indent=2))
+        return changed
 
     # ---------------------------------------------------------------- process
     @staticmethod
