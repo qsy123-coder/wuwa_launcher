@@ -7,7 +7,8 @@
 0.6.22 线上日志显示三类 Overtone 启动失败仍持续出现，根因在启动器预检：
 
 - **带签名首行的 `kept.toml` 解析失败**：Timbre 会重写
-  `%APPDATA%\com.timbre.appeleases\kept.toml`，在第一行写入 128 位十六进制
+  `%APPDATA%\com.timbre.app
+eleases\kept.toml`，在第一行写入 128 位十六进制
   签名，之后才是 TOML。`update_network` 直接 `tomllib.loads` 整个文本，解析
   直接返回空：版本预检被跳过、payload 缺失文件也不会补，最终 `deploy_runtime`
   去访问已 404 的 `dl.overtone.tools` 和超时的 GitHub，报 E030。
@@ -35,4 +36,7 @@
 
 - 单元测试：715 个全部通过（新增带签名索引解析、payload 优先指纹、
   `changes.toml` 较新版本等回归用例）。
-- 版本号 0.6.23，补丁包只替换 `WuWaLauncher-Standard.exe`。
+- 版本号 0.6.23，补丁包只替换 `WuWaLauncher-Standard.exe`；补丁 zip SHA-256
+  `3f788df0fd29a83e3c560d50f304c4f235e08cb473517a624ccb02c7260a9048`，
+  exe SHA-256 `bd33d070d0b7fb1afab4466176370668aec61114b0e7ea65437fdda9e033e6ac`，
+  已发布到隔离更新服务器（manifest `version=0.6.23`）。
