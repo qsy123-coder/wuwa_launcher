@@ -26,12 +26,6 @@ from ..core.paths import (
     xxmi_root_from_wwmi,
 )
 from ..core.proxy import normalize_proxy_url, test_connection
-from ..core.dlss_hotkey import (
-    DLSS_HOTKEY_CHOICES,
-    apply_dlss_hotkey,
-    hotkey_code_from_label,
-    hotkey_label,
-)
 from ..core.reshade_filters import ensure_light_preset, split_paths
 from ..core.xxmi_repair import repair_xxmi
 from . import theme as T
@@ -91,9 +85,6 @@ class SettingsPage(ctk.CTkFrame):
         # disabled so a stale config cannot imply otherwise.
         self.reshade_chain_var = ctk.BooleanVar(value=False)
         self.reshade_light_var = ctk.BooleanVar(value=False)
-        self.overtone_dlss_hotkey_var = ctk.StringVar(
-            value=hotkey_label(getattr(config, "overtone_dlss_hotkey", "36,0,0,0"))
-        )
         self.overtone_auto_intake_var = ctk.BooleanVar(
             value=bool(getattr(config, "overtone_auto_intake", True))
         )
@@ -229,16 +220,6 @@ class SettingsPage(ctk.CTkFrame):
         self.reshade_preset_var.set(config.reshade_preset)
         self.reshade_shader_dirs_var.set(config.reshade_shader_dirs)
         self.reshade_preset_dirs_var.set(config.reshade_preset_dirs)
-        hotkey_text = hotkey_label(
-            getattr(config, "overtone_dlss_hotkey", "36,0,0,0")
-        )
-        self.overtone_dlss_hotkey_var.set(hotkey_text)
-        menu = getattr(self, "dlss_hotkey_menu", None)
-        if menu is not None:
-            try:
-                menu.set(hotkey_text)
-            except Exception:
-                pass
         self.overtone_auto_intake_var.set(
             bool(getattr(config, "overtone_auto_intake", True))
         )
@@ -438,28 +419,6 @@ class SettingsPage(ctk.CTkFrame):
                 selected = Path(current).stem if Path(current).suffix else current
         self.preset_menu.set(selected)
 
-    def _on_dlss_hotkey_selected(self, label: str) -> None:
-        self.overtone_dlss_hotkey_var.set(label)
-
-    def _apply_dlss_hotkey_setting(self) -> None:
-        config = self.app.config
-        game_root = str(getattr(config, "game_root", "") or "").strip()
-        if not game_root:
-            return
-        target = (
-            Path(game_root)
-            / "Client"
-            / "Binaries"
-            / "Win64"
-            / "ReShade.ini"
-        )
-        if not target.is_file():
-            return
-        try:
-            apply_dlss_hotkey(target, config.overtone_dlss_hotkey)
-        except OSError as exc:
-            get_logger().warning("设置：写入 DLSS 面板快捷键失败: %s", exc)
-
     def _on_preset_selected(self, label: str) -> None:
         if label.startswith("（"):
             self.reshade_preset_var.set("")
@@ -585,41 +544,6 @@ class SettingsPage(ctk.CTkFrame):
             "预设选择留空时保留 ReShade.ini 里已有的 PresetPath；"
             "多个目录用 ; 分隔。",
             row=8, column=0, columnspan=3, sticky="w", pady=(4, 0),
-        )
-
-        FlatLabel(
-            box, text="DLSS 面板快捷键", width=96, anchor="w",
-            font=T.Fonts.body, text_color=T.TEXT,
-        ).grid(row=9, column=0, sticky="w", pady=6)
-        hotkey_wrap = FlatFrame(
-            box, fg_color=T.WHITE, border_width=T.BORDER_W,
-            border_color=T.BLACK, corner_radius=0,
-        )
-        hotkey_wrap.grid(row=9, column=1, sticky="ew", padx=(0, 8), pady=6)
-        hotkey_wrap.grid_columnconfigure(0, weight=1)
-        self.dlss_hotkey_menu = FlatOptionMenu(
-            hotkey_wrap,
-            values=[label for label, _code in DLSS_HOTKEY_CHOICES],
-            command=self._on_dlss_hotkey_selected,
-            width=360,
-            height=34,
-            corner_radius=0,
-            fg_color=T.WHITE,
-            button_color=T.WHITE,
-            button_hover_color=T.YELLOW,
-            text_color=T.BLACK,
-            dropdown_fg_color=T.WHITE,
-            dropdown_hover_color=T.YELLOW,
-            dropdown_text_color=T.BLACK,
-            font=T.Fonts.body,
-        )
-        self.dlss_hotkey_menu.grid(row=0, column=0, sticky="ew", padx=2, pady=2)
-        self.dlss_hotkey_menu.set(self.overtone_dlss_hotkey_var.get())
-        self._help_label(
-            box,
-            "DX12 Overtone 的 DLSS 5 NR 面板（ReShade 覆盖层）快捷键，默认 Home；"
-            "保存时同步写入 Win64\\ReShade.ini，重启游戏后生效。",
-            row=10, column=0, columnspan=3, sticky="w", pady=(0, 4),
         )
 
         try:
@@ -1343,15 +1267,11 @@ class SettingsPage(ctk.CTkFrame):
         config.reshade_light_for_overtone = bool(self.reshade_light_var.get())
         config.overtone_auto_intake = bool(self.overtone_auto_intake_var.get())
         config.overtone_official = bool(self.overtone_official_var.get())
-        config.overtone_dlss_hotkey = hotkey_code_from_label(
-            self.overtone_dlss_hotkey_var.get()
-        )
         from ..core.overtone_mods import set_official_mode
 
         set_official_mode(config.overtone_official)
 
         self.app.save_config()
-        self._apply_dlss_hotkey_setting()
         if wwmi_text != old_wwmi or xxmi_text != old_xxmi:
             self._reset_conflicts()
         self.app.backup.keep = keep

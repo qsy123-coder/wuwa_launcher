@@ -367,6 +367,30 @@ class DlssHotkeyTests(unittest.TestCase):
             self.assertIn("KeyOverlay=121,0,0,0", ini.read_text(encoding="utf-8"))
 
 
+class DlssHotkeyDisplayTests(unittest.TestCase):
+    def test_describe_and_read_key_overlay(self) -> None:
+        from wuwa_dx12_launcher.core.dlss_hotkey import (
+            describe_hotkey,
+            read_dlss_hotkey,
+            read_dlss_hotkey_label,
+        )
+
+        self.assertEqual(describe_hotkey("36,0,0,0"), "Home")
+        self.assertEqual(describe_hotkey("45,0,0,0"), "Insert")
+        self.assertEqual(describe_hotkey("120,0,0,0"), "F9")
+        self.assertEqual(describe_hotkey("36,1,0,0"), "Ctrl + Home")
+        with tempfile.TemporaryDirectory() as tmp:
+            ini = Path(tmp) / "ReShade.ini"
+            ini.write_text(
+                "[INPUT]\nKeyOverlay=121,0,0,0\n", encoding="utf-8"
+            )
+            self.assertEqual(read_dlss_hotkey(ini), "121,0,0,0")
+            self.assertEqual(read_dlss_hotkey_label(ini), "F10")
+            missing = Path(tmp) / "missing.ini"
+            self.assertEqual(read_dlss_hotkey(missing), "36,0,0,0")
+            self.assertEqual(read_dlss_hotkey_label(missing), "Home")
+
+
 class OvertoneDlss5ConfigTests(unittest.TestCase):
     def test_defaults_and_invalid_generation(self) -> None:
         config = AppConfig()

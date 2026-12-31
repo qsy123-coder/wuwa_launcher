@@ -13,6 +13,13 @@ import customtkinter as ctk
 
 from .. import __version__
 from ..core.conflict import find_conflict_files, move_conflicts
+from ..core.dlss_hotkey import (
+    DLSS_HOTKEY_CHOICES,
+    apply_dlss_hotkey,
+    describe_hotkey,
+    normalize_hotkey,
+    read_dlss_hotkey_label,
+)
 from ..core.diagnostics import get_logger, log_error, log_report
 from ..core.errors import AppError, ErrorCode
 from ..core.mods import count_mod_roots
@@ -36,6 +43,7 @@ from .widgets import (
     InlineBanner,
     StatusCard,
     ask_confirm,
+    choose_from_list,
     notify,
     show_error,
     show_warning,
@@ -797,7 +805,7 @@ class LaunchPage(tk.Canvas):
         sub_font = T.Fonts.body
         title_lh = self._lh(title_font)
         sub_lh = self._lh(sub_font)
-        card_h = 18 + 46 + 12 + title_lh + 8 + sub_lh + 16
+        card_h = 18 + 46 + 12 + title_lh + 8 + sub_lh + 16 + 36
         for index, key in enumerate(keys):
             x0 = index * (card_w + gap)
             y0 = cards_top
@@ -869,11 +877,54 @@ class LaunchPage(tk.Canvas):
                 text=self._ellipsis(self._MODE_SUBS.get(key, ""), sub_font, credit_w),
                 font=self._font_str(sub_font), fill=fg, anchor="nw",
             )
+            hotkey_btn = None
+            if key in ("dx11", "overtone"):
+                foot_font = T.Fonts.small
+                foot_y = sub_y + sub_lh + 10
+                btn_text = "更改快捷键"
+                btn_w = self._tw(btn_text, foot_font) + 20
+                btn_h = 26
+                bx1 = x1 - 18
+                bx0 = bx1 - btn_w
+                by0 = foot_y
+                by1 = by0 + btn_h
+                max_text_w = (
+                    (bx0 - 8 - (x0 + 18)) if key == "overtone" else credit_w
+                )
+                hotkey_text = self._ellipsis(
+                    f"面板快捷键  {self._hotkey_label_for_mode(key)}",
+                    foot_font,
+                    max(48, max_text_w),
+                )
+                self.create_text(
+                    x0 + 18, (by0 + by1) / 2.0, text=hotkey_text,
+                    font=self._font_str(foot_font), fill=fg, anchor="w",
+                )
+                if key == "overtone":
+                    hover_btn = (
+                        self._hover_key == ("dlss_hotkey_btn", key)
+                        and not self._busy
+                    )
+                    btn_fill = T.PINK if hover_btn else (T.WHITE if dark else T.BLACK)
+                    btn_fg = T.WHITE if hover_btn or not dark else T.BLACK
+                    self.create_rectangle(
+                        bx0, by0, bx1, by1, fill=btn_fill, outline=btn_fill
+                    )
+                    self.create_text(
+                        (bx0 + bx1) / 2.0, (by0 + by1) / 2.0, text=btn_text,
+                        font=self._font_str(foot_font), fill=btn_fg, anchor="center",
+                    )
+                    hotkey_btn = (bx0, by0, bx1, by1)
             enabled = (not self._busy) and (not self._overtone_only or key == "overtone")
             self._add_region(
                 x0, y0, x1, y1, ("mode", key),
                 lambda k=key: self._select_mode(k, user=True), enabled,
             )
+            if hotkey_btn is not None:
+                self._add_region(
+                    *hotkey_btn, ("dlss_hotkey_btn", key),
+                    self._choose_overtone_hotkey, not self._busy,
+                )
         y = cards_top + card_h
 
         # ---------------- quality options
@@ -1352,6 +1403,71 @@ class LaunchPage(tk.Canvas):
     def _start_text(self, key: str) -> str:
         label = self.window._START_LABELS.get(key, key.upper())
         return f"用 {label} 开始游戏"
+
+    def _hotkey_label_for_mode(self, key: str) -> str:
+        config = self.app.config
+        if key == "overtone":
+            return describe_hotkey(
+                getattr(config, "overtone_dlss_hotkey", "36,0,0,0")
+            )
+        if key == "dx11":
+            wwmi = str(getattr(config, "wwmi_dir", "") or "").strip()
+            if wwmi:
+                return read_dlss_hotkey_label(
+                    Path(wwmi) / "reshade" / "ReShade.ini"
+                )
+            return "Home"
+        return ""
+
+    def _choose_overtone_hotkey(self) -> None:
+        if self._busy:
+            return
+        config = self.app.config
+        current = normalize_hotkey(
+            getattr(config, "overtone_dlss_hotkey", "36,0,0,0")
+        )
+        ordered = [
+            item for item in DLSS_HOTKEY_CHOICES if item[1] == current
+        ] + [item for item in DLSS_HOTKEY_CHOICES if item[1] != current]
+        selected = choose_from_list(
+            self,
+            "选择 DX12 Overtone DLSS 面板快捷键",
+            ordered,
+            labeler=lambda item: item[0],
+            width=560,
+            height=460,
+        )
+        if not selected:
+            return
+        label, code = selected
+        config.overtone_dlss_hotkey = code
+        try:
+            self.app.save_config()
+        except Exception:
+            pass
+        game_root = str(getattr(config, "game_root", "") or "").strip()
+        if game_root:
+            target = (
+                Path(game_root)
+                / "Client"
+                / "Binaries"
+                / "Win64"
+                / "ReShade.ini"
+            )
+            if target.is_file():
+                try:
+                    apply_dlss_hotkey(target, code)
+                except OSError:
+                    pass
+        self._request_redraw()
+        try:
+            notify(
+                self,
+                f"DLSS 面板快捷键已设为 {label}（重启游戏后生效）",
+                "success",
+            )
+        except Exception:
+            pass
 
     def _select_mode(self, key: str, *, user: bool = False) -> None:
         if self._busy:

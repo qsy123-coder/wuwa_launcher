@@ -131,3 +131,122 @@ def apply_dlss_hotkey(path: Path | str, hotkey: object = DLSS_HOTKEY_DEFAULT) ->
                 pass
     startup_log.log(f"dlss5-nr: 已设置 DLSS 面板快捷键 {code}: {target}")
     return True
+
+
+_VK_NAMES = {
+    0x08: "Backspace",
+    0x09: "Tab",
+    0x0D: "Enter",
+    0x10: "Shift",
+    0x11: "Ctrl",
+    0x12: "Alt",
+    0x13: "Pause",
+    0x14: "CapsLock",
+    0x1B: "Esc",
+    0x20: "Space",
+    0x21: "Page Up",
+    0x22: "Page Down",
+    0x23: "End",
+    0x24: "Home",
+    0x25: "Left",
+    0x26: "Up",
+    0x27: "Right",
+    0x28: "Down",
+    0x2C: "PrintScreen",
+    0x2D: "Insert",
+    0x2E: "Delete",
+    0x5B: "Win",
+    0x5C: "Win",
+    0x60: "小键盘 0",
+    0x61: "小键盘 1",
+    0x62: "小键盘 2",
+    0x63: "小键盘 3",
+    0x64: "小键盘 4",
+    0x65: "小键盘 5",
+    0x66: "小键盘 6",
+    0x67: "小键盘 7",
+    0x68: "小键盘 8",
+    0x69: "小键盘 9",
+    0x6A: "小键盘 *",
+    0x6B: "小键盘 +",
+    0x6D: "小键盘 -",
+    0x6E: "小键盘 .",
+    0x6F: "小键盘 /",
+    0x90: "NumLock",
+    0x91: "ScrollLock",
+    0xC0: "`",
+    0xBA: ";",
+    0xBB: "=",
+    0xBC: ",",
+    0xBD: "-",
+    0xBE: ".",
+    0xBF: "/",
+    0xDB: "[",
+    0xDC: "\\",
+    0xDD: "]",
+    0xDE: "'",
+}
+
+
+def _vk_name(vk: int) -> str:
+    if vk in _VK_NAMES:
+        return _VK_NAMES[vk]
+    if 0x70 <= vk <= 0x87:
+        return f"F{vk - 0x6F}"
+    if 0x41 <= vk <= 0x5A:
+        return chr(vk)
+    if 0x30 <= vk <= 0x39:
+        return chr(vk)
+    return f"VK {vk}"
+
+
+def describe_hotkey(value: object) -> str:
+    """Human-readable label for a ReShade KeyOverlay value (Home, F9, ...)."""
+    text = str(value or "").strip()
+    parts = [part.strip() for part in text.split(",")]
+    if not parts or not parts[0].isdigit():
+        return "Home"
+    vk = int(parts[0])
+    mods = [int(part) if part.isdigit() else 0 for part in parts[1:4]]
+    mods += [0] * (3 - len(mods))
+    canonical = f"{vk},{mods[0]},{mods[1]},{mods[2]}"
+    for label, code in DLSS_HOTKEY_CHOICES:
+        if code == canonical:
+            return label.replace("（默认）", "")
+    prefix = ""
+    if mods[0]:
+        prefix += "Ctrl + "
+    if mods[1]:
+        prefix += "Shift + "
+    if mods[2]:
+        prefix += "Alt + "
+    return prefix + _vk_name(vk)
+
+
+def read_dlss_hotkey(path: Path | str) -> str:
+    """Read ``[INPUT] KeyOverlay`` from *path*; default Home when absent."""
+    target = Path(path)
+    try:
+        text = target.read_text(encoding="utf-8-sig", errors="replace")
+    except OSError:
+        return DLSS_HOTKEY_DEFAULT
+    section = ""
+    for line in text.splitlines():
+        body = line.strip()
+        if body.startswith("[") and body.endswith("]"):
+            section = body[1:-1].strip().lower()
+            continue
+        if section != "input" or "=" not in body:
+            continue
+        key, value = body.split("=", 1)
+        if key.strip().lower() == "keyoverlay":
+            parts = [p.strip() for p in value.split(",")]
+            if parts and parts[0].isdigit():
+                mods = [p if p in {"0", "1"} else "0" for p in parts[1:4]]
+                mods += ["0"] * (3 - len(mods))
+                return f"{parts[0]},{mods[0]},{mods[1]},{mods[2]}"
+    return DLSS_HOTKEY_DEFAULT
+
+
+def read_dlss_hotkey_label(path: Path | str) -> str:
+    return describe_hotkey(read_dlss_hotkey(path))
