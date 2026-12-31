@@ -391,6 +391,43 @@ class DlssHotkeyDisplayTests(unittest.TestCase):
             self.assertEqual(read_dlss_hotkey_label(missing), "Home")
 
 
+class OvertoneOverlayKeyTests(unittest.TestCase):
+    def test_read_and_set_overlay_key(self) -> None:
+        from wuwa_dx12_launcher.core.overtone_mode import (
+            normalize_overtone_overlay,
+            overtone_overlay_label,
+            read_overtone_overlay_key,
+            set_overtone_overlay_key,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ini = Path(tmp) / "settings.ini"
+            self.assertEqual(read_overtone_overlay_key(ini), "Home")
+            self.assertTrue(set_overtone_overlay_key("F9", ini))
+            text = ini.read_text(encoding="utf-8")
+            self.assertIn("[Runtime.wuwa]", text)
+            self.assertIn("OverlayKey=F9", text)
+            self.assertEqual(read_overtone_overlay_key(ini), "F9")
+            self.assertEqual(overtone_overlay_label("F9"), "F9")
+            self.assertFalse(set_overtone_overlay_key("F9", ini))
+
+            ini.write_text(
+                "[Overtone]\nSettings=3\n\n[Runtime.wuwa]\n"
+                "HideUid=0\nOverlayKey=Ctrl+Home\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(read_overtone_overlay_key(ini), "Ctrl+Home")
+            self.assertEqual(
+                overtone_overlay_label("Ctrl+Home"), "Ctrl + Home"
+            )
+            self.assertTrue(set_overtone_overlay_key("Insert", ini))
+            updated = ini.read_text(encoding="utf-8")
+            self.assertIn("HideUid=0", updated)
+            self.assertIn("OverlayKey=Insert", updated)
+            self.assertEqual(normalize_overtone_overlay("bad"), "Home")
+            self.assertEqual(normalize_overtone_overlay("f8"), "F8")
+
+
 class OvertoneDlss5ConfigTests(unittest.TestCase):
     def test_defaults_and_invalid_generation(self) -> None:
         config = AppConfig()

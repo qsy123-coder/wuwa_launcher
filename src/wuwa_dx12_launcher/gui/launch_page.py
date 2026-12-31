@@ -805,7 +805,7 @@ class LaunchPage(tk.Canvas):
         sub_font = T.Fonts.body
         title_lh = self._lh(title_font)
         sub_lh = self._lh(sub_font)
-        card_h = 18 + 46 + 12 + title_lh + 8 + sub_lh + 16 + 36
+        card_h = 18 + 46 + 12 + title_lh + 8 + sub_lh + 16 + 66
         for index, key in enumerate(keys):
             x0 = index * (card_w + gap)
             y0 = cards_top
@@ -877,54 +877,79 @@ class LaunchPage(tk.Canvas):
                 text=self._ellipsis(self._MODE_SUBS.get(key, ""), sub_font, credit_w),
                 font=self._font_str(sub_font), fill=fg, anchor="nw",
             )
-            hotkey_btn = None
-            if key in ("dx11", "overtone"):
+            hotkey_btns: list[tuple] = []
+            rows: list[tuple[str, str, object]] = []
+            if key == "dx11":
+                rows.append(
+                    ("面板快捷键", self._hotkey_label_for_mode(key), None)
+                )
+            elif key == "overtone":
+                rows.append(
+                    (
+                        "DLSS 面板快捷键",
+                        self._hotkey_label_for_mode(key),
+                        ("dlss_hotkey_btn", key),
+                    )
+                )
+                rows.append(
+                    (
+                        "衣柜快捷键",
+                        self._overtone_overlay_label(),
+                        ("overtone_overlay_btn", key),
+                    )
+                )
+            if rows:
                 foot_font = T.Fonts.small
-                foot_y = sub_y + sub_lh + 10
                 btn_text = "更改快捷键"
                 btn_w = self._tw(btn_text, foot_font) + 20
                 btn_h = 26
-                bx1 = x1 - 18
-                bx0 = bx1 - btn_w
-                by0 = foot_y
-                by1 = by0 + btn_h
-                max_text_w = (
-                    (bx0 - 8 - (x0 + 18)) if key == "overtone" else credit_w
-                )
-                hotkey_text = self._ellipsis(
-                    f"面板快捷键  {self._hotkey_label_for_mode(key)}",
-                    foot_font,
-                    max(48, max_text_w),
-                )
-                self.create_text(
-                    x0 + 18, (by0 + by1) / 2.0, text=hotkey_text,
-                    font=self._font_str(foot_font), fill=fg, anchor="w",
-                )
-                if key == "overtone":
-                    hover_btn = (
-                        self._hover_key == ("dlss_hotkey_btn", key)
-                        and not self._busy
+                for row_idx, (prefix, label, btn_key) in enumerate(rows):
+                    foot_y = sub_y + sub_lh + 10 + row_idx * 30
+                    bx1 = x1 - 18
+                    bx0 = bx1 - btn_w
+                    by0 = foot_y
+                    by1 = by0 + btn_h
+                    max_text_w = (
+                        (bx0 - 8 - (x0 + 18)) if btn_key else credit_w
                     )
-                    btn_fill = T.PINK if hover_btn else (T.WHITE if dark else T.BLACK)
-                    btn_fg = T.WHITE if hover_btn or not dark else T.BLACK
-                    self.create_rectangle(
-                        bx0, by0, bx1, by1, fill=btn_fill, outline=btn_fill
+                    hotkey_text = self._ellipsis(
+                        f"{prefix}  {label}", foot_font, max(48, max_text_w)
                     )
                     self.create_text(
-                        (bx0 + bx1) / 2.0, (by0 + by1) / 2.0, text=btn_text,
-                        font=self._font_str(foot_font), fill=btn_fg, anchor="center",
+                        x0 + 18, (by0 + by1) / 2.0, text=hotkey_text,
+                        font=self._font_str(foot_font), fill=fg, anchor="w",
                     )
-                    hotkey_btn = (bx0, by0, bx1, by1)
+                    if btn_key is not None:
+                        hover_btn = (
+                            self._hover_key == btn_key and not self._busy
+                        )
+                        btn_fill = (
+                            T.PINK if hover_btn else (T.WHITE if dark else T.BLACK)
+                        )
+                        btn_fg = T.WHITE if hover_btn or not dark else T.BLACK
+                        self.create_rectangle(
+                            bx0, by0, bx1, by1, fill=btn_fill, outline=btn_fill
+                        )
+                        self.create_text(
+                            (bx0 + bx1) / 2.0, (by0 + by1) / 2.0,
+                            text=btn_text, font=self._font_str(foot_font),
+                            fill=btn_fg, anchor="center",
+                        )
+                        callback = (
+                            self._choose_overtone_hotkey
+                            if btn_key[0] == "dlss_hotkey_btn"
+                            else self._choose_overtone_overlay_hotkey
+                        )
+                        hotkey_btns.append(
+                            ((bx0, by0, bx1, by1), btn_key, callback)
+                        )
             enabled = (not self._busy) and (not self._overtone_only or key == "overtone")
             self._add_region(
                 x0, y0, x1, y1, ("mode", key),
                 lambda k=key: self._select_mode(k, user=True), enabled,
             )
-            if hotkey_btn is not None:
-                self._add_region(
-                    *hotkey_btn, ("dlss_hotkey_btn", key),
-                    self._choose_overtone_hotkey, not self._busy,
-                )
+            for rect, btn_key, callback in hotkey_btns:
+                self._add_region(*rect, btn_key, callback, not self._busy)
         y = cards_top + card_h
 
         # ---------------- quality options
@@ -1418,6 +1443,59 @@ class LaunchPage(tk.Canvas):
                 )
             return "Home"
         return ""
+
+    def _overtone_overlay_label(self) -> str:
+        try:
+            from ..core.overtone_mode import (
+                overtone_overlay_label,
+                read_overtone_overlay_key,
+            )
+
+            return overtone_overlay_label(read_overtone_overlay_key())
+        except Exception:
+            return "Home"
+
+    def _choose_overtone_overlay_hotkey(self) -> None:
+        if self._busy:
+            return
+        from ..core.overtone_mode import (
+            OVERTONE_OVERLAY_CHOICES,
+            normalize_overtone_overlay,
+            read_overtone_overlay_key,
+            set_overtone_overlay_key,
+        )
+
+        current = normalize_overtone_overlay(read_overtone_overlay_key())
+        ordered = [
+            item for item in OVERTONE_OVERLAY_CHOICES if item[1] == current
+        ] + [
+            item for item in OVERTONE_OVERLAY_CHOICES if item[1] != current
+        ]
+        selected = choose_from_list(
+            self,
+            "选择 Overtone 衣柜快捷键",
+            ordered,
+            labeler=lambda item: item[0],
+            width=520,
+            height=460,
+        )
+        if not selected:
+            return
+        label, code = selected
+        try:
+            set_overtone_overlay_key(code)
+        except Exception as exc:
+            show_warning(self, f"写入 Overtone settings.ini 失败：{exc}")
+            return
+        self._request_redraw()
+        try:
+            notify(
+                self,
+                f"Overtone 衣柜快捷键已设为 {label}（重进游戏后生效）",
+                "success",
+            )
+        except Exception:
+            pass
 
     def _choose_overtone_hotkey(self) -> None:
         if self._busy:

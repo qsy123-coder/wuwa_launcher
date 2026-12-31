@@ -251,6 +251,103 @@ def ensure_fade_key_free(
     _write_ini(target, out, newline)
     return ("F7", replacement)
 
+
+# Overtone's own overlay key lives in %APPDATA%\Overtone\settings.ini
+# [Runtime.wuwa] OverlayKey (names as Overtone prints them: Home, F8,
+# Ctrl+Home).  It is separate from ReShade's [INPUT] KeyOverlay used by the
+# DLSS 5 NR panel.
+OVERTONE_OVERLAY_CHOICES: tuple[tuple[str, str], ...] = (
+    ("Home（默认）", "Home"),
+    ("Insert", "Insert"),
+    ("Delete", "Delete"),
+    ("End", "End"),
+    ("PageUp", "PageUp"),
+    ("PageDown", "PageDown"),
+    ("F8", "F8"),
+    ("F9", "F9"),
+    ("F10", "F10"),
+    ("Ctrl + Home", "Ctrl+Home"),
+    ("Ctrl + Insert", "Ctrl+Insert"),
+    ("Ctrl + End", "Ctrl+End"),
+)
+OVERTONE_OVERLAY_DEFAULT = "Home"
+_OVERTONE_OVERLAY_ALLOWED = {code for _label, code in OVERTONE_OVERLAY_CHOICES}
+_OVERTONE_OVERLAY_LABELS = {
+    code: label for label, code in OVERTONE_OVERLAY_CHOICES
+}
+
+
+def normalize_overtone_overlay(value: object) -> str:
+    text = str(value or "").strip()
+    if text in _OVERTONE_OVERLAY_ALLOWED:
+        return text
+    lowered = text.lower()
+    for code in _OVERTONE_OVERLAY_ALLOWED:
+        if code.lower() == lowered:
+            return code
+    return OVERTONE_OVERLAY_DEFAULT
+
+
+def overtone_overlay_label(value: object) -> str:
+    text = str(value or "").strip()
+    code = normalize_overtone_overlay(text)
+    if text and text.lower() not in {c.lower() for c in _OVERTONE_OVERLAY_ALLOWED}:
+        return text
+    return _OVERTONE_OVERLAY_LABELS.get(code, OVERTONE_OVERLAY_DEFAULT).replace(
+        "（默认）", ""
+    )
+
+
+def read_overtone_overlay_key(path: Path | str | None = None) -> str:
+    target = Path(path) if path else overtone_settings_ini()
+    if target is None or not target.is_file():
+        return OVERTONE_OVERLAY_DEFAULT
+    try:
+        with target.open("r", encoding="utf-8-sig", newline="") as handle:
+            lines = handle.read().splitlines()
+    except (OSError, UnicodeDecodeError):
+        return OVERTONE_OVERLAY_DEFAULT
+    return _ini_get(lines, RUNTIME_SECTION, "OverlayKey") or OVERTONE_OVERLAY_DEFAULT
+
+
+def set_overtone_overlay_key(
+    value: object, path: Path | str | None = None
+) -> bool:
+    """Write ``[Runtime.wuwa] OverlayKey`` into Overtone's settings.ini."""
+    code = normalize_overtone_overlay(value)
+    target = Path(path) if path else overtone_settings_ini()
+    if target is None:
+        return False
+    try:
+        if target.is_file():
+            with target.open("r", encoding="utf-8-sig", newline="") as handle:
+                text = handle.read()
+            newline = "\r\n" if "\r\n" in text else "\n"
+            lines = text.splitlines()
+        else:
+            newline = "\r\n"
+            lines = [
+                "[Overtone]",
+                "Settings=3",
+                "Defaults=4",
+                "",
+                "[Game.wuwa]",
+                "",
+                "[Runtime.wuwa]",
+            ]
+        changed = _ini_set(lines, RUNTIME_SECTION, "OverlayKey", code)
+        if changed or not target.is_file():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            _write_ini(target, lines, newline)
+        if changed:
+            startup_log.log(
+                f"overtone: 已设置衣柜快捷键 OverlayKey={code} ({target})"
+            )
+        return changed
+    except (OSError, UnicodeDecodeError) as exc:
+        startup_log.log(f"overtone: 写入 OverlayKey 失败: {exc}", "WARNING")
+        raise
+
 def _ini_section(lines: list[str], section: str) -> tuple[int, int] | None:
     """(header index, exclusive end) for *section*, or None."""
     header = None
