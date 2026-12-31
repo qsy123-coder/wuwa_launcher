@@ -49,6 +49,15 @@ ReShade 6.8+ Full Add-on，并运行 Lecram **DLSS5 NR v11**（build v15.6.67，
   - `--switch dx11` → `--switch dx12` → `--switch overtone` 往返均成功，
     切到 DX11/DX12 后 `dxgi.reshade.dll`、`ReShade.ini` 与全部 DLSS5 文件已移除，
     切回 Overtone 重新部署完整、哈希一致；
-  - 未执行真实游戏内启动（需要真实游戏登录/RTX 实机画面）与原生 Timbre 实机部署
-    （本机已有另一个 `timbre.exe` pid 27392 在运行，启动器按设计拒绝并行）；
-    原生路径的 extras 调用由单元测试覆盖。
+- 真实游戏内启动（打包版 `WuWaLauncher-Standard.exe --switch overtone`，真实游戏目录）：
+  - Timbre 原生部署成功（`deploy_runtime` 识别 `dxgi.reshade.dll` 为
+    “ReShade, at dxgi.dll: loads after Overtone”），Overtone 26.1224.0 注入
+    `Client-Win64-Shipping.exe`（PID 37488），游戏窗口“鸣潮”正常进入主界面，
+    画面可见 Overtone 衣柜覆盖层；
+  - `Win64\ReShade.log`：ReShade 6.8.0.3 从 `dxgi.reshade.dll` 加载；注册
+    `DLSS5 NR v15.6.67.3000` 与 `MFG Unlock v1.13.0.0`；
+    `NR-RUNTIME v2 ready=1`、`sha256=cdfa6c1e…`（本机 RTX 4060 的 20-30-40 运行时）、
+    `kernels=sm_75,sm_86,sm_89,sm_120`；`NR-NGX evaluate_count evaluates=768 failed=0`；
+    MFG Unlock 安装 4 个 `sl.interposer.dll` hook，最高 6x 帧生成生效；
+  - 日志中 `NR-FAULT ... rip=TPShell64.dll ... nr=0` 为反作弊壳自身异常，未导致游戏退出，
+    游戏进程保持响应。
