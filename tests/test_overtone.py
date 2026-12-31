@@ -15,6 +15,7 @@ from wuwa_dx12_launcher.core.overtone_import import jasm_mods_dir
 from wuwa_dx12_launcher.core.overtone_mode import (
     OVERTONE_FILES,
     OvertoneLauncher,
+    clear_stale_dxgi_run_records,
     build_overtone_args,
     detect_installed_tier,
     tier_fallback_plan,
@@ -805,6 +806,63 @@ sha256 = "{runtime_hash}"
                     launcher.current_overtone_version(), "26.1231.0"
                 )
 
+
+class DxgiRunRecordCleanupTests(unittest.TestCase):
+    def _write(self, local: Path, text: str) -> Path:
+        path = local / "Overtone" / "dxgi-runs.txt"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def test_removes_only_dead_unfinished_handed_run(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            local = Path(tmp)
+            lines = [
+                "# header",
+                "version 1",
+                "10.0.1 handed 111.aaa",
+                "10.0.1 presented 111.aaa",
+                "10.0.1 handed 222.bbb",
+                "10.0.1 ended 222.bbb",
+                "10.0.1 handed 99999999.ccc",
+            ]
+            path = self._write(local, chr(10).join(lines) + chr(10))
+            removed = clear_stale_dxgi_run_records(local)
+            self.assertEqual(removed, 1)
+            kept = path.read_text(encoding="utf-8")
+            self.assertIn("presented 111.aaa", kept)
+            self.assertIn("ended 222.bbb", kept)
+            self.assertNotIn("99999999.ccc", kept)
+            self.assertTrue(kept.startswith("# header" + chr(10) + "version 1"))
+
+    def test_keeps_live_game_run_record(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            local = Path(tmp)
+            text = "version 1" + chr(10) + "10.0.1 handed 4242.ddd" + chr(10)
+            path = self._write(local, text)
+            with mock.patch(
+                "wuwa_dx12_launcher.core.overtone_mode._dxgi_run_pid_is_game",
+                return_value=True,
+            ):
+                removed = clear_stale_dxgi_run_records(local)
+            self.assertEqual(removed, 0)
+            self.assertEqual(path.read_text(encoding="utf-8"), text)
+
+    def test_missing_file_and_healthy_records_are_untouched(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            local = Path(tmp)
+            self.assertEqual(clear_stale_dxgi_run_records(local), 0)
+            text = (
+                "version 1"
+                + chr(10)
+                + "10.0.1 handed 1.a"
+                + chr(10)
+                + "10.0.1 presented 1.a"
+                + chr(10)
+            )
+            path = self._write(local, text)
+            self.assertEqual(clear_stale_dxgi_run_records(local), 0)
+            self.assertEqual(path.read_text(encoding="utf-8"), text)
 
 if __name__ == "__main__":
 

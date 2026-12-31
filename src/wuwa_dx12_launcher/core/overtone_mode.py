@@ -1122,6 +1122,108 @@ def overtone_log_path() -> Path | None:
     return Path(local) / "Overtone" / "wuwa" / "overtone.log"
 
 
+_DXGI_RUNS_LINE = re.compile(
+    r"^(?P<dxgi>\S+)[ 	]+(?P<state>handed|presented|ended)[ 	]+"
+    r"(?P<run>\S+)(?P<rest>.*)$"
+)
+
+
+def _dxgi_run_pid_is_game(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    try:
+        process = psutil.Process(pid)
+        if not process.is_running():
+            return False
+        name = (process.name() or "").lower()
+    except psutil.NoSuchProcess:
+        return False
+    except (psutil.Error, OSError):
+        # Cannot inspect the process: keep the record rather than deleting a
+        # live run.
+        return True
+    return name in _GAME_PROCESS_NAMES
+
+
+def clear_stale_dxgi_run_records(
+    localappdata: Path | str | None = None,
+) -> int:
+    """Drop unfinished ``%LOCALAPPDATA%\\Overtone\\dxgi-runs.txt`` runs.
+
+    Overtone 26.1231 writes a ``handed`` line for every Windows dxgi build it
+    hands a D3D12 queue, then ``presented``/``ended`` once the run is healthy.
+    If the game is killed/crashes before either marker, the next launch sees
+    that dxgi build as having "stopped a run" and stands down entirely
+    (``mods cannot draw: Windows' dxgi.dll stopped a run on this machine``),
+    which disables mods and the wardrobe panel while ReShade/DLSS5 still
+    works.  Deleting the record is Overtone's documented reset.  We only drop
+    runs whose game process is gone and that never reached ``presented`` or
+    ``ended``, leaving healthy and active runs untouched.
+
+    Returns the number of stale run entries removed.
+    """
+    base = (
+        Path(localappdata)
+        if localappdata is not None
+        else Path(os.environ.get("LOCALAPPDATA") or "")
+    )
+    if not str(base) or str(base) == ".":
+        return 0
+    path = base / "Overtone" / "dxgi-runs.txt"
+    if not path.is_file():
+        return 0
+    try:
+        raw = path.read_bytes()
+        text = raw.decode("utf-8")
+    except (OSError, UnicodeDecodeError):
+        return 0
+    lines = text.splitlines(keepends=True)
+    states: dict[str, set[str]] = {}
+    run_pids: dict[str, int] = {}
+    for line in lines:
+        match = _DXGI_RUNS_LINE.match(line.rstrip())
+        if not match:
+            continue
+        run = match.group("run")
+        states.setdefault(run, set()).add(match.group("state"))
+        if match.group("state") == "handed":
+            try:
+                run_pids[run] = int(run.split(".", 1)[0])
+            except (ValueError, IndexError):
+                continue
+    stale: set[str] = set()
+    for run, seen in states.items():
+        if "handed" not in seen:
+            continue
+        if "presented" in seen or "ended" in seen:
+            continue
+        if not _dxgi_run_pid_is_game(run_pids.get(run, 0)):
+            stale.add(run)
+    if not stale:
+        return 0
+    kept: list[str] = []
+    for line in lines:
+        match = _DXGI_RUNS_LINE.match(line.rstrip())
+        if match and match.group("run") in stale:
+            continue
+        kept.append(line)
+    try:
+        temp = path.with_name(path.name + ".tmp")
+        temp.write_bytes("".join(kept).encode("utf-8"))
+        os.replace(temp, path)
+    except OSError:
+        try:
+            temp.unlink()
+        except OSError:
+            pass
+        return 0
+    startup_log.log(
+        "overtone: 清理残留 dxgi-runs 记录 "
+        f"file={path} runs={len(stale)}"
+    )
+    return len(stale)
+
+
 def read_new_log(path: Path | None, offset: int) -> tuple[str, int]:
     if path is None or not path.is_file():
         return "", offset
@@ -2728,7 +2830,13 @@ class OvertoneLauncher:
             )
             return []
         if changed and on_status:
-            on_status("Overtone DLSS5 已准备：" + ", ".join(changed[:6]))
+            if all(item.startswith("-") for item in changed):
+                on_status(
+                    "Overtone 暂不加载 ReShade/DLSS5，已清理："
+                    + ", ".join(item[1:] for item in changed[:6])
+                )
+            else:
+                on_status("Overtone DLSS5 已准备：" + ", ".join(changed[:6]))
         return changed
 
     def native_deploy(
@@ -2935,6 +3043,13 @@ class OvertoneLauncher:
                 ErrorCode.GAME_RUNNING,
                 f"游戏正在运行（{process_name}）",
                 hint="关闭游戏后再启动",
+            )
+        try:
+            clear_stale_dxgi_run_records()
+        except Exception as exc:  # noqa: BLE001
+            startup_log.log(
+                f"overtone: 清理 dxgi-runs 记录失败（继续启动）: {exc}",
+                "WARNING",
             )
 
         service = self.native_service()
@@ -3684,6 +3799,13 @@ class OvertoneLauncher:
                 ErrorCode.GAME_RUNNING,
                 f"游戏正在运行（{process_name}）",
                 hint="关闭游戏后再启动",
+            )
+        try:
+            clear_stale_dxgi_run_records()
+        except Exception as exc:  # noqa: BLE001
+            startup_log.log(
+                f"overtone: 清理 dxgi-runs 记录失败（继续启动）: {exc}",
+                "WARNING",
             )
 
         # A clean PC has no %APPDATA%\Overtone\settings.ini (Timbre writes it),

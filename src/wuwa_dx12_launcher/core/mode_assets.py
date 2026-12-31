@@ -916,13 +916,25 @@ class ModeAssetStore:
         """
         files: list[ModeFile] = []
         win64 = self.game.win64
+        chain_name = overtone_chain_proxy_name(win64)
+        # Overtone 26.1231+ (standalone d3d12.dll runtime) and its chained
+        # ReShade no longer coexist: ReShade's D3D12 hooks replace Overtone's
+        # Present path, so Overtone stops seeing frames and the wardrobe/Home
+        # overlay never opens while DLSS5 works.  Temporarily keep the new
+        # runtime clean until upstream fixes the chain.
+        d3d12_layout = chain_name == D3D12_CHAIN_PROXY_NAME
+        if d3d12_layout and self.overtone_dlss5_enabled:
+            startup_log.log(
+                "overtone-dlss5: Overtone 26.1231+ 运行时暂不与链式 ReShade 共存，"
+                "本次不部署 DLSS5，并清理旧链文件",
+                "INFO",
+            )
         bundle = select_bundle(
             self.payload_root,
-            enabled=self.overtone_dlss5_enabled,
+            enabled=bool(self.overtone_dlss5_enabled and not d3d12_layout),
             generation=self.overtone_dlss5_generation,
             mfg_unlock=self.overtone_mfg_unlock,
         )
-        chain_name = overtone_chain_proxy_name(win64)
         chain_target = win64 / chain_name
         for other_chain in CHAIN_PROXY_NAMES:
             if other_chain != chain_name:
@@ -932,7 +944,9 @@ class ModeAssetStore:
                     )
                 )
         chain_source = self.reshade_chain_source
-        chain_wanted = bool(self.reshade_chain or bundle.active)
+        chain_wanted = bool(
+            (self.reshade_chain or bundle.active) and not d3d12_layout
+        )
         chain_ok = bool(
             chain_wanted
             and chain_source is not None

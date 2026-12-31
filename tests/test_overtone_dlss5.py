@@ -214,7 +214,7 @@ class OvertoneExtrasPlanTests(unittest.TestCase):
             self.assertFalse((win64 / "dlss5-nr.addon64").exists())
             self.assertFalse((win64 / "nvngx_dlssnr.dll").exists())
 
-    def test_new_d3d12_runtime_uses_d3d12_reshade_chain(self) -> None:
+    def test_new_d3d12_runtime_temporarily_disables_reshade_chain(self) -> None:
         from wuwa_dx12_launcher.core.reshade_filters import (
             D3D12_CHAIN_PROXY_NAME,
             overtone_chain_proxy_name,
@@ -226,7 +226,11 @@ class OvertoneExtrasPlanTests(unittest.TestCase):
             (win64 / "d3d12.dll").write_bytes(
                 b"MZ" + b"\x00" * 128 + b"by overtone" + b"overtone.log"
             )
+            (win64 / "d3d12.reshade.dll").write_bytes(b"deployed-chain")
             (win64 / "dxgi.reshade.dll").write_bytes(b"stale-old-chain")
+            (win64 / "dlss5-nr.addon64").write_bytes(b"addon")
+            (win64 / "nvngx_dlssnr.dll").write_bytes(b"runtime")
+            (win64 / "renodx-mfgunlock.addon64").write_bytes(b"mfg")
             self.assertEqual(
                 overtone_chain_proxy_name(win64), D3D12_CHAIN_PROXY_NAME
             )
@@ -245,12 +249,18 @@ class OvertoneExtrasPlanTests(unittest.TestCase):
                     for item in plan.files
                     if item.action == "remove"
                 }
-                self.assertIn(D3D12_CHAIN_PROXY_NAME, installs)
+                self.assertNotIn(D3D12_CHAIN_PROXY_NAME, installs)
+                self.assertNotIn("dlss5-nr.addon64", installs)
+                self.assertIn(D3D12_CHAIN_PROXY_NAME, removes)
                 self.assertIn("dxgi.reshade.dll", removes)
-                self.assertNotIn("d3d12.reshade.dll", removes)
-                store.ensure_overtone_extras()
-            self.assertTrue((win64 / D3D12_CHAIN_PROXY_NAME).is_file())
+                self.assertIn("dlss5-nr.addon64", removes)
+                changed = store.ensure_overtone_extras()
+            self.assertIn("-d3d12.reshade.dll", changed)
+            self.assertFalse((win64 / D3D12_CHAIN_PROXY_NAME).exists())
             self.assertFalse((win64 / "dxgi.reshade.dll").exists())
+            self.assertFalse((win64 / "dlss5-nr.addon64").exists())
+            self.assertFalse((win64 / "nvngx_dlssnr.dll").exists())
+            self.assertFalse((win64 / "renodx-mfgunlock.addon64").exists())
 
     def test_old_dxgi_host_keeps_dxgi_reshade_chain(self) -> None:
         from wuwa_dx12_launcher.core.reshade_filters import (
