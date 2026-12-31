@@ -36,4 +36,7 @@ Timbre 自己去访问已 404 的 `dl.overtone.tools` 和超时的 GitHub。
 
 - 单元测试：717 个全部通过（新增“游戏目录副本补齐缺失运行时 DLL”和“本地无副本时
   走镜像下载补齐”两项回归测试）。
-- 版本号 0.6.24，补丁包只替换 `WuWaLauncher-Standard.exe`。
+- 版本号 0.6.24，补丁包只替换 `WuWaLauncher-Standard.exe`；补丁 zip SHA-256
+  `bef0586e64a9631bb1beb3da775c611669ee2d4246a006f5f4f7161ee32f308a`，
+  exe SHA-256 `9c6018f9b3f1bc711b1d79eb31c8a2c94a472eb4e43894ca3a9df25d0597505e`，
+  已发布到隔离更新服务器（manifest `version=0.6.24`）。
