@@ -313,29 +313,29 @@ class OvertoneDlss5WiringTests(unittest.TestCase):
 
 
 class DlssHotkeyTests(unittest.TestCase):
-    def test_seed_uses_insert_not_home(self) -> None:
+    def test_seed_uses_home(self) -> None:
         from wuwa_dx12_launcher.core.mode_assets import (
             DLSS_PANEL_HOTKEY,
             OVERTONE_RESHADE_INI,
         )
 
-        self.assertEqual(DLSS_PANEL_HOTKEY, "45,0,0,0")
-        self.assertIn("KeyOverlay=45,0,0,0", OVERTONE_RESHADE_INI)
-        self.assertNotIn("KeyOverlay=36,0,0,0", OVERTONE_RESHADE_INI)
+        self.assertEqual(DLSS_PANEL_HOTKEY, "36,0,0,0")
+        self.assertIn("KeyOverlay=36,0,0,0", OVERTONE_RESHADE_INI)
+        self.assertNotIn("KeyOverlay=45,0,0,0", OVERTONE_RESHADE_INI)
 
-    def test_migration_only_rewrites_stock_home(self) -> None:
+    def test_migration_restores_stock_home(self) -> None:
         from wuwa_dx12_launcher.core.mode_assets import migrate_dlss_hotkey
 
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             stock = base / "stock.ini"
             stock.write_text(
-                "[INPUT]\nKeyScreenshot=44,0,0,0\nKeyOverlay=36,0,0,0\n",
+                "[INPUT]\nKeyScreenshot=44,0,0,0\nKeyOverlay=45,0,0,0\n",
                 encoding="utf-8",
             )
             self.assertTrue(migrate_dlss_hotkey(stock))
             text = stock.read_text(encoding="utf-8")
-            self.assertIn("KeyOverlay=45,0,0,0", text)
+            self.assertIn("KeyOverlay=36,0,0,0", text)
             self.assertIn("KeyScreenshot=44,0,0,0", text)
             self.assertFalse(migrate_dlss_hotkey(stock))
 

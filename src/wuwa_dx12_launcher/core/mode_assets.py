@@ -66,10 +66,11 @@ OVERTONE_DLSS5_CONFLICTS = (
     "MFGAdaUnlock.dmp",
     "d3d12.reshade.dll",
 )
-# ReShade overlay key for the DLSS 5 NR panel: Insert on the numeric keypad
-# (VK_INSERT 0x2D = 45, NumLock off).  Home (36) is Overtone's own overlay key,
-# so the old seed made the two overlays fight over the same key.
-DLSS_PANEL_HOTKEY = "45,0,0,0"
+# ReShade overlay key for the DLSS 5 NR panel: keep Home (VK_HOME 0x24 = 36),
+# the upstream ReShade default.  A short-lived 0.6.18 build switched this to
+# Insert (45), which some keyboards/NumLock states did not deliver; 0.6.19
+# restores Home and migrates the 45 seed back.
+DLSS_PANEL_HOTKEY = "36,0,0,0"
 OVERTONE_RESHADE_INI = (
     "[GENERAL]\nPerformanceMode=0\n\n"
     "[ADDON]\nAddonPath=.\n\n"
@@ -212,17 +213,16 @@ class ModePlan:
         return [item.target for item in self.files]
 
 
-_KEY_OVERLAY_HOME_RE = re.compile(
-    r"^(\s*KeyOverlay\s*=\s*)36(\s*,\s*0\s*,\s*0\s*,\s*0\s*)$", re.IGNORECASE
+_KEY_OVERLAY_INSERT_RE = re.compile(
+    r"^(\s*KeyOverlay\s*=\s*)45(\s*,\s*0\s*,\s*0\s*,\s*0\s*)$", re.IGNORECASE
 )
 
 
 def migrate_dlss_hotkey(path: Path | str) -> bool:
-    """Move a stock Home (36) ReShade overlay key to Insert (45).
+    """Restore a stock Insert (45) ReShade overlay key back to Home (36).
 
-    Only the untouched launcher seed ``KeyOverlay=36,0,0,0`` is rewritten;
-    a user-chosen key is left alone.  Overtone uses Home for its own overlay,
-    so the DLSS 5 NR panel must not open on the same key.
+    0.6.18 briefly seeded ``KeyOverlay=45,0,0,0``.  Only that exact stock
+    seed is rewritten; a user-chosen key is left alone.
     """
     target = Path(path)
     try:
@@ -243,7 +243,7 @@ def migrate_dlss_hotkey(path: Path | str) -> bool:
             continue
         if section != "input":
             continue
-        updated = _KEY_OVERLAY_HOME_RE.sub(r"\g<1>45\g<2>", body)
+        updated = _KEY_OVERLAY_INSERT_RE.sub(r"\g<1>36\g<2>", body)
         if updated != body:
             lines[index] = updated + ending
             changed = True
@@ -269,7 +269,7 @@ def migrate_dlss_hotkey(path: Path | str) -> bool:
                 temp_path.unlink()
             except OSError:
                 pass
-    startup_log.log(f"dlss5-nr: 已将 ReShade 面板快捷键从 Home 改为 Insert: {target}")
+    startup_log.log(f"dlss5-nr: 已将 ReShade 面板快捷键恢复为 Home: {target}")
     return True
 
 
@@ -612,7 +612,7 @@ class ModeAssetStore:
 
         if not (self.dx12 / "ReShade.ini").is_file():
             (self.dx12 / "ReShade.ini").write_text(
-                "[GENERAL]\nPerformanceMode=0\n\n[ADDON]\nAddonPath=.\n\n[INPUT]\nKeyOverlay=45,0,0,0\n",
+                "[GENERAL]\nPerformanceMode=0\n\n[ADDON]\nAddonPath=.\n\n[INPUT]\nKeyOverlay=36,0,0,0\n",
                 encoding="utf-8",
             )
         if not (self.dx12 / "wwmi_dx12.ini").is_file():
