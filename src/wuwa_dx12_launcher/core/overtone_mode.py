@@ -2257,24 +2257,25 @@ class OvertoneLauncher:
         return ""
 
     def _clear_legacy_overtone_layout(self) -> bool:
-        """Remove old dxgi/version Overtone files blocking the 26.1231 layout."""
+        """Back up and remove Overtone-named Win64 files after a deploy conflict.
+
+        Timbre 26.1231 reports pathless deployment conflicts when Win64 holds
+        an old/damaged Overtone deployment record (e.g. an old dxgi/version
+        layout plus launcher baseline leftovers).  Removing the five managed
+        names lets Timbre rewrite its own current layout; every removed file
+        is first copied to ``cache/overtone-deploy-backup-*``.
+        """
         win64 = Path(self.game.win64)
         changed = False
-        checks = (
-            ("dxgi.dll", lambda path: is_overtone_dxgi(path)),
-            (
-                "version.dll",
-                lambda path: is_overtone_file("overtone-start.dll", path),
-            ),
-        )
-        for name, predicate in checks:
+        for name in sorted(self._RUNTIME_RUNTIME_TARGETS):
             target = win64 / name
             try:
-                if target.is_file() and predicate(target):
-                    if self._clear_blocking_runtime_file(
-                        target, "legacy Overtone layout"
-                    ):
-                        changed = True
+                if not target.is_file():
+                    continue
+                if self._clear_blocking_runtime_file(
+                    target, "deployment conflict"
+                ):
+                    changed = True
             except OSError:
                 continue
         return changed

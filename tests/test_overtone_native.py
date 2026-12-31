@@ -652,6 +652,63 @@ class NativeDeployRecoveryTests(unittest.TestCase):
             self.assertEqual(backups[0].read_bytes(), b'{"old": true}')
             self.assertEqual(steps[0]["did"], "Wrote")
 
+    def test_pathless_deployment_conflict_clears_all_overtone_runtime_names(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            root = make_game(base)
+            launcher, payload_dir = self._launcher(base, root)
+            win64 = Path(launcher.game.win64)
+            for name in (
+                "d3d12.dll",
+                "dxgi.dll",
+                "version.dll",
+                "dxcompiler.dll",
+                "overtone.settings.json",
+            ):
+                (win64 / name).write_bytes(f"old-{name}".encode("ascii"))
+            service = RetryDeployService(
+                [
+                    [
+                        {
+                            "id": "runtime",
+                            "label": "resolve deployment conflicts first",
+                            "did": "Blocked",
+                        }
+                    ],
+                    [{"id": "runtime", "label": "Runtime updated", "did": "Wrote"}],
+                ]
+            )
+            with (
+                mock.patch.object(
+                    launcher, "native_service", return_value=service
+                ),
+                mock.patch.object(launcher, "native_provision"),
+                mock.patch.object(
+                    launcher,
+                    "_overtone_payload_dir",
+                    return_value=payload_dir,
+                ),
+                mock.patch.object(overtone_mode.time, "sleep"),
+            ):
+                steps = launcher.native_deploy()
+            self.assertEqual(service.deploy_calls, 2)
+            for name in (
+                "d3d12.dll",
+                "dxgi.dll",
+                "version.dll",
+                "dxcompiler.dll",
+                "overtone.settings.json",
+            ):
+                self.assertFalse((win64 / name).exists(), name)
+                backups = list((base / "cache").rglob(name))
+                self.assertEqual(
+                    backups[0].read_bytes(),
+                    f"old-{name}".encode("ascii"),
+                )
+            self.assertEqual(steps[0]["did"], "Wrote")
+
     def test_new_layout_counts_as_deployed_when_runtime_present(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
