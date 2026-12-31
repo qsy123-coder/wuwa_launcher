@@ -2335,7 +2335,6 @@ def choose_from_list(
             text=labeler(item),
             variable=selected,
             value=index,
-            anchor="w",
             font=T.Fonts.body,
             text_color=T.BLACK,
             fg_color=T.PINK,

@@ -1349,8 +1349,8 @@ class LaunchPage(tk.Canvas):
             _key, callback = hit
             try:
                 callback()
-            except Exception:
-                log_error("启动页控件回调失败", None)
+            except Exception as exc:
+                log_error("启动页控件回调失败", exc)
             return "break"
         return None
 
