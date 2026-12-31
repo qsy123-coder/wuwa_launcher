@@ -19,6 +19,7 @@ Results are cached per process; ``force=True`` re-probes (button retries).
 from __future__ import annotations
 
 import os
+import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -350,6 +351,26 @@ def is_newer_version(latest: str, current: str) -> bool:
     return left > right
 
 
+def _index_toml_text(index_text: str) -> str:
+    """Strip the detached signature line some ``kept.toml`` copies carry.
+
+    Timbre's ``%APPDATA%/com.timbre.app/releases/kept.toml`` starts with a
+    128-hex signature line before ``format = 1``; the CDN ``index.toml`` does
+    not.  ``tomllib`` rejects that prefix, which silently disabled runtime
+    version detection and payload repair.  Plain fetched indexes pass through
+    unchanged.
+    """
+    text = str(index_text or "").lstrip("﻿")
+    lines = text.splitlines(keepends=True)
+    while lines:
+        first = lines[0].strip()
+        if first and re.fullmatch(r"[0-9a-fA-F]{64,}", first):
+            lines.pop(0)
+            continue
+        break
+    return "".join(lines)
+
+
 def parse_latest_products(index_text: str) -> dict[str, str]:
     """Return ``{product: newest_version}`` from the official release index."""
     try:
@@ -357,7 +378,7 @@ def parse_latest_products(index_text: str) -> dict[str, str]:
     except Exception:  # pragma: no cover - Python 3.12+ always has tomllib
         return {}
     try:
-        data = tomllib.loads(str(index_text or ""))
+        data = tomllib.loads(_index_toml_text(index_text))
     except Exception:
         return {}
     releases = data.get("release")
@@ -402,7 +423,7 @@ def _runtime_releases(index_text: str) -> list[dict[str, Any]]:
     except Exception:  # pragma: no cover
         return []
     try:
-        data = tomllib.loads(str(index_text or ""))
+        data = tomllib.loads(_index_toml_text(index_text))
     except Exception:
         return []
     releases = data.get("release")
@@ -549,7 +570,7 @@ def find_timbre_installer(
     except Exception:  # pragma: no cover
         return None
     try:
-        data = tomllib.loads(str(index_text or ""))
+        data = tomllib.loads(_index_toml_text(index_text))
     except Exception:
         return None
     releases = data.get("release")

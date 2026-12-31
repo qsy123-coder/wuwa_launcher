@@ -2001,6 +2001,10 @@ class OvertoneLauncher:
                 candidate
             ):
                 continue
+            if source_name in fingerprints:
+                # The payload is what Timbre deploys from; an old game-folder
+                # copy must not mask a freshly updated payload runtime.
+                continue
             try:
                 fingerprints[source_name] = update_network.sha256_file(
                     candidate
@@ -2023,13 +2027,18 @@ class OvertoneLauncher:
             detected = update_network.identify_runtime_version_from_files(
                 index_text, self._local_runtime_fingerprints()
             )
+            # 26.1231 moves the runtime DLLs out of the payload after deploy;
+            # changes.toml stays and names the installed payload version.  An
+            # old game-folder copy can still match an older release, so trust
+            # the newer of the two.
+            change_version = self._local_runtime_changes_version()
+            if change_version and (
+                not detected
+                or update_network.is_newer_version(change_version, detected)
+            ):
+                detected = change_version
             if detected:
                 return detected
-            # 26.1231 moves the runtime DLLs out of the payload after deploy;
-            # changes.toml stays and names the installed payload version.
-            change_version = self._local_runtime_changes_version()
-            if change_version:
-                return change_version
         localappdata = os.environ.get("LOCALAPPDATA", "")
         if localappdata:
             log_path = Path(localappdata) / "Overtone" / "wuwa" / "overtone.log"
@@ -2432,7 +2441,10 @@ class OvertoneLauncher:
             return
         payload_dir = Path(appdata) / "Overtone" / "payload"
         if not payload_dir.is_dir():
-            return
+            try:
+                payload_dir.mkdir(parents=True, exist_ok=True)
+            except OSError:
+                return
         index_text = self._local_release_index_text()
         if not index_text:
             return
@@ -2462,6 +2474,8 @@ class OvertoneLauncher:
                 candidate
             ):
                 continue
+            if source_name in fingerprints:
+                continue
             try:
                 fingerprints[source_name] = update_network.sha256_file(
                     candidate
@@ -2471,10 +2485,16 @@ class OvertoneLauncher:
         local_runtime = update_network.identify_runtime_version_from_files(
             index_text, fingerprints
         )
-        if not local_runtime:
-            local_runtime = update_network.read_runtime_changes_version(
-                payload_dir / "changes.toml"
+        change_version = update_network.read_runtime_changes_version(
+            payload_dir / "changes.toml"
+        )
+        if change_version and (
+            not local_runtime
+            or update_network.is_newer_version(
+                change_version, local_runtime
             )
+        ):
+            local_runtime = change_version
         if not local_runtime:
             local_runtime = OVERTONE_VERSION
         if (

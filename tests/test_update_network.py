@@ -55,6 +55,15 @@ class IndexParsingTests(unittest.TestCase):
         self.assertEqual(latest["mcp"], "26.1224.0")
         self.assertEqual(update_network.parse_latest_products("not toml ["), {})
 
+    def test_signature_prefixed_kept_toml_still_parses(self) -> None:
+        signed = ("ab" * 64) + chr(10) + self.INDEX
+        latest = update_network.parse_latest_products(signed)
+        self.assertEqual(latest["timbre"], "26.1224.0")
+        self.assertEqual(latest["runtime"], "26.1223.0")
+        self.assertEqual(
+            update_network.find_runtime_release(signed)["version"], "26.1223.0"
+        )
+
     def test_version_compare(self) -> None:
         self.assertTrue(update_network.is_newer_version("26.1224.0", "26.1223.0"))
         self.assertFalse(update_network.is_newer_version("26.1224.0", "26.1224.0"))

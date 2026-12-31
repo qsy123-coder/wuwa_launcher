@@ -773,7 +773,8 @@ sha256 = "{dxc_hash}"
         )
         kept = appdata / "com.timbre.app" / "releases" / "kept.toml"
         kept.parent.mkdir(parents=True)
-        kept.write_text(index, encoding="utf-8")
+        # Timbre rewrites kept.toml with a 128-hex signature line first.
+        kept.write_text(("cd" * 64) + chr(10) + index, encoding="utf-8")
         launcher = OvertoneLauncher(
             AppConfig(overtone_native_backend=True),
             build_game_paths(root),
@@ -827,6 +828,122 @@ sha256 = "{dxc_hash}"
                 (payload / "overtone.settings.json").read_bytes(),
                 b"new-settings",
             )
+
+
+    def test_updated_payload_runtime_beats_stale_game_dxgi(self) -> None:
+        import hashlib
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            root = make_game(base)
+            win64 = Path(root) / "Client" / "Binaries" / "Win64"
+            old_dxgi = b"old-game-dxgi"
+            new_dxgi = b"new-payload-dxgi"
+            settings = b"new-settings"
+            (win64 / "dxgi.dll").write_bytes(old_dxgi)
+            index = (
+                "format = 1" + chr(10)
+                + "[[release]]" + chr(10)
+                + 'product = "runtime"' + chr(10)
+                + 'version = "26.1224.0"' + chr(10)
+                + "[[release.file]]" + chr(10)
+                + 'name = "overtone-dxgi.dll"' + chr(10)
+                + 'url = "https://example/old-dxgi.dll"' + chr(10)
+                + "size = 13" + chr(10)
+                + 'sha256 = "' + hashlib.sha256(old_dxgi).hexdigest() + '"' + chr(10)
+                + "[[release]]" + chr(10)
+                + 'product = "runtime"' + chr(10)
+                + 'version = "26.1231.0"' + chr(10)
+                + "[[release.file]]" + chr(10)
+                + 'name = "overtone-dxgi.dll"' + chr(10)
+                + 'url = "https://example/new-dxgi.dll"' + chr(10)
+                + "size = " + str(len(new_dxgi)) + chr(10)
+                + 'sha256 = "' + hashlib.sha256(new_dxgi).hexdigest() + '"' + chr(10)
+                + "[[release.file]]" + chr(10)
+                + 'name = "overtone.settings.json"' + chr(10)
+                + 'url = "https://example/settings.json"' + chr(10)
+                + "size = " + str(len(settings)) + chr(10)
+                + 'sha256 = "' + hashlib.sha256(settings).hexdigest() + '"' + chr(10)
+            )
+            appdata = base / "appdata"
+            payload = appdata / "Overtone" / "payload"
+            payload.mkdir(parents=True)
+            (payload / "overtone-dxgi.dll").write_bytes(new_dxgi)
+            kept = appdata / "com.timbre.app" / "releases" / "kept.toml"
+            kept.parent.mkdir(parents=True)
+            kept.write_text(("ef" * 64) + chr(10) + index, encoding="utf-8")
+            launcher = OvertoneLauncher(
+                AppConfig(overtone_native_backend=True),
+                build_game_paths(root),
+            )
+            calls = []
+
+            def fake_download(url, dest, **kwargs):
+                calls.append(Path(dest).name)
+                Path(dest).write_bytes(settings)
+                return "fake"
+
+            route = overtone_mode.update_network.NetworkRoute(
+                route="direct", ok=True, direct_ok=True
+            )
+            with (
+                mock.patch.dict(os.environ, {"APPDATA": str(appdata)}),
+                mock.patch.object(
+                    overtone_mode.update_network,
+                    "choose_network_route",
+                    return_value=route,
+                ),
+                mock.patch.object(
+                    overtone_mode.update_network,
+                    "download_file",
+                    side_effect=fake_download,
+                ),
+            ):
+                launcher.ensure_native_runtime_ready()
+            self.assertEqual(calls, ["overtone.settings.json"])
+            self.assertEqual(
+                (payload / "overtone.settings.json").read_bytes(), settings
+            )
+
+    def test_changes_toml_newer_than_stale_game_dxgi_is_accepted(self) -> None:
+        import hashlib
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            root = make_game(base)
+            win64 = Path(root) / "Client" / "Binaries" / "Win64"
+            old_dxgi = b"old-game-dxgi"
+            (win64 / "dxgi.dll").write_bytes(old_dxgi)
+            index = (
+                "format = 1" + chr(10)
+                + "[[release]]" + chr(10)
+                + 'product = "runtime"' + chr(10)
+                + 'version = "26.1224.0"' + chr(10)
+                + "[[release.file]]" + chr(10)
+                + 'name = "overtone-dxgi.dll"' + chr(10)
+                + 'url = "https://example/old-dxgi.dll"' + chr(10)
+                + "size = 13" + chr(10)
+                + 'sha256 = "' + hashlib.sha256(old_dxgi).hexdigest() + '"' + chr(10)
+                + "[[release]]" + chr(10)
+                + 'product = "runtime"' + chr(10)
+                + 'version = "26.1231.0"' + chr(10)
+            )
+            appdata = base / "appdata"
+            payload = appdata / "Overtone" / "payload"
+            payload.mkdir(parents=True)
+            (payload / "changes.toml").write_text(
+                'product = "runtime"' + chr(10) + 'version = "26.1231.0"' + chr(10),
+                encoding="utf-8",
+            )
+            kept = appdata / "com.timbre.app" / "releases" / "kept.toml"
+            kept.parent.mkdir(parents=True)
+            kept.write_text(("ab" * 64) + chr(10) + index, encoding="utf-8")
+            launcher = OvertoneLauncher(
+                AppConfig(overtone_native_backend=True),
+                build_game_paths(root),
+            )
+            with mock.patch.dict(os.environ, {"APPDATA": str(appdata)}):
+                launcher.ensure_native_runtime_ready()
 
 
 class FakeOvertoneLauncher:
