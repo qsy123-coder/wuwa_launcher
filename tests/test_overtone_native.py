@@ -946,6 +946,103 @@ sha256 = "{dxc_hash}"
                 launcher.ensure_native_runtime_ready()
 
 
+    def _runtime_repair_fixture(self, base: Path, *, with_game_copy: bool):
+        import hashlib
+
+        root = make_game(base)
+        win64 = Path(root) / "Client" / "Binaries" / "Win64"
+        runtime = b"MZ" + b" " * 64 + b"by overtone" + b"overtone.log"
+        settings = b"new-settings"
+        if with_game_copy:
+            (win64 / "d3d12.dll").write_bytes(runtime)
+        index = (
+            "format = 1" + chr(10)
+            + "[[release]]" + chr(10)
+            + 'product = "runtime"' + chr(10)
+            + 'version = "26.1231.0"' + chr(10)
+            + "[[release.file]]" + chr(10)
+            + 'name = "overtone-d3d12-runtime.dll"' + chr(10)
+            + 'url = "https://example/runtime.dll"' + chr(10)
+            + "size = " + str(len(runtime)) + chr(10)
+            + 'sha256 = "' + hashlib.sha256(runtime).hexdigest() + '"' + chr(10)
+            + "[[release.file]]" + chr(10)
+            + 'name = "overtone.settings.json"' + chr(10)
+            + 'url = "https://example/settings.json"' + chr(10)
+            + "size = " + str(len(settings)) + chr(10)
+            + 'sha256 = "' + hashlib.sha256(settings).hexdigest() + '"' + chr(10)
+        )
+        appdata = base / "appdata"
+        payload = appdata / "Overtone" / "payload"
+        payload.mkdir(parents=True)
+        (payload / "overtone.settings.json").write_bytes(settings)
+        (payload / "changes.toml").write_text(
+            'product = "runtime"' + chr(10) + 'version = "26.1231.0"' + chr(10),
+            encoding="utf-8",
+        )
+        kept = appdata / "com.timbre.app" / "releases" / "kept.toml"
+        kept.parent.mkdir(parents=True)
+        kept.write_text(("ab" * 64) + chr(10) + index, encoding="utf-8")
+        launcher = OvertoneLauncher(
+            AppConfig(overtone_native_backend=True),
+            build_game_paths(root),
+        )
+        return launcher, payload, appdata, runtime
+
+    def test_missing_runtime_dll_is_copied_from_game_copy(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            launcher, payload, appdata, runtime = self._runtime_repair_fixture(
+                Path(tmp), with_game_copy=True
+            )
+            with (
+                mock.patch.dict(os.environ, {"APPDATA": str(appdata)}),
+                mock.patch.object(
+                    overtone_mode.update_network,
+                    "download_file",
+                ) as download,
+            ):
+                launcher.ensure_native_runtime_ready()
+            self.assertFalse(download.called)
+            self.assertEqual(
+                (payload / "overtone-d3d12-runtime.dll").read_bytes(),
+                runtime,
+            )
+
+    def test_missing_runtime_dll_is_downloaded_from_mirror(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            launcher, payload, appdata, runtime = self._runtime_repair_fixture(
+                Path(tmp), with_game_copy=False
+            )
+            calls = []
+
+            def fake_download(url, dest, **kwargs):
+                calls.append(Path(dest).name)
+                Path(dest).write_bytes(runtime)
+                return "fake"
+
+            route = overtone_mode.update_network.NetworkRoute(
+                route="direct", ok=True, direct_ok=True
+            )
+            with (
+                mock.patch.dict(os.environ, {"APPDATA": str(appdata)}),
+                mock.patch.object(
+                    overtone_mode.update_network,
+                    "choose_network_route",
+                    return_value=route,
+                ),
+                mock.patch.object(
+                    overtone_mode.update_network,
+                    "download_file",
+                    side_effect=fake_download,
+                ),
+            ):
+                launcher.ensure_native_runtime_ready()
+            self.assertEqual(calls, ["overtone-d3d12-runtime.dll"])
+            self.assertEqual(
+                (payload / "overtone-d3d12-runtime.dll").read_bytes(),
+                runtime,
+            )
+
+
 class FakeOvertoneLauncher:
     def __init__(self) -> None:
         self.deployed = False

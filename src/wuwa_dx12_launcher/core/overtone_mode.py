@@ -2391,6 +2391,61 @@ class OvertoneLauncher:
                 continue
         return changed
 
+    def _runtime_local_candidate(
+        self, name: str, expected: str
+    ) -> Path | None:
+        """Find an existing copy of a runtime file with the expected SHA-256."""
+        from . import update_network
+
+        digest = str(expected or "").lower()
+        if not digest:
+            return None
+        game_names = {
+            "overtone-d3d12-runtime.dll": "d3d12.dll",
+            "overtone-dxgi.dll": "dxgi.dll",
+            "overtone.settings.json": "overtone.settings.json",
+            "overtone-start.dll": "version.dll",
+            "overtone-d3d12.dll": "d3d12.dll",
+            "dxcompiler.dll": "dxcompiler.dll",
+        }
+        candidates: list[Path] = []
+        win64 = Path(self.game.win64)
+        deployed = game_names.get(name)
+        if deployed:
+            candidates.append(win64 / deployed)
+        if self.payload_root is not None:
+            candidates.append(Path(self.payload_root) / "overtone" / name)
+        localappdata = os.environ.get("LOCALAPPDATA", "")
+        if localappdata:
+            candidates.append(
+                Path(localappdata) / "backline" / "objects" / digest
+            )
+            candidates.append(
+                Path(localappdata) / "Overtone" / "backline" / "objects" / digest
+            )
+        for candidate in candidates:
+            try:
+                if candidate.is_file() and (
+                    update_network.sha256_file(candidate).lower() == digest
+                ):
+                    return candidate
+            except OSError:
+                continue
+        return None
+
+    def _copy_runtime_file_atomic(self, source: Path, dest: Path) -> None:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        temp = dest.with_name(f".{dest.name}.{os.getpid()}.repair")
+        try:
+            shutil.copy2(source, temp)
+            os.replace(temp, dest)
+        finally:
+            try:
+                if temp.exists():
+                    temp.unlink()
+            except OSError:
+                pass
+
     def _repair_runtime_payload_file(
         self,
         payload_dir: Path,
@@ -2402,11 +2457,20 @@ class OvertoneLauncher:
 
         name = str(entry.get("name") or "")
         url = str(entry.get("url") or "")
-        if not name or not url:
-            raise RuntimeError(f"运行时索引缺少文件地址：{name or '?'}")
+        if not name:
+            raise RuntimeError("运行时索引缺少文件名")
         dest = payload_dir / name
         size = int(entry.get("size") or 0)
         expected = str(entry.get("sha256") or "").lower()
+        local = self._runtime_local_candidate(name, expected)
+        if local is not None:
+            self._copy_runtime_file_atomic(local, dest)
+            startup_log.log(
+                f"overtone-native: 已从本地副本补齐运行时文件 {name} <- {local}"
+            )
+            return
+        if not url:
+            raise RuntimeError(f"运行时索引缺少文件地址：{name}")
         startup_log.log(
             f"overtone-native: 本地缺少 {name}（{size} bytes），"
             "改由启动器镜像下载补齐"
@@ -2520,11 +2584,23 @@ class OvertoneLauncher:
         if not release:
             return
         needed: list[dict[str, object]] = []
+        repair_names = {
+            "overtone.settings.json",
+            "overtone-d3d12-runtime.dll",
+            "overtone-d3d12.dll",
+            "overtone-start.dll",
+            "changes.toml",
+            "dxcompiler.dll",
+        }
+        # Legacy 26.1224 layout needed overtone-dxgi.dll; keep repairing it
+        # only when that is the installed runtime generation.
+        if not update_network.is_newer_version(local_runtime, "26.1224.0"):
+            repair_names.add("overtone-dxgi.dll")
         for entry in release.get("files") or []:
             if not isinstance(entry, dict):
                 continue
             name = str(entry.get("name") or "")
-            if name not in ("overtone.settings.json", "dxcompiler.dll"):
+            if name not in repair_names:
                 continue
             expected = str(entry.get("sha256") or "").lower()
             dest = payload_dir / name
@@ -2539,6 +2615,30 @@ class OvertoneLauncher:
                     ok = False
             if not ok:
                 needed.append(entry)
+        # dxcompiler.dll is not listed in the runtime release index, but
+        # Timbre needs it; repair from the local pin when a copy exists.
+        dxc_pin = str(OVERTONE_PINS.get("dxcompiler.dll") or "").lower()
+        dxc_dest = payload_dir / "dxcompiler.dll"
+        if dxc_pin:
+            dxc_ok = False
+            try:
+                dxc_ok = (
+                    dxc_dest.is_file()
+                    and update_network.sha256_file(dxc_dest).lower()
+                    == dxc_pin
+                )
+            except OSError:
+                dxc_ok = False
+            if not dxc_ok:
+                local_dxc = self._runtime_local_candidate(
+                    "dxcompiler.dll", dxc_pin
+                )
+                if local_dxc is not None:
+                    self._copy_runtime_file_atomic(local_dxc, dxc_dest)
+                    startup_log.log(
+                        "overtone-native: 已从本地副本补齐运行时文件 "
+                        f"dxcompiler.dll <- {local_dxc}"
+                    )
         if not needed:
             return
         if on_status:
