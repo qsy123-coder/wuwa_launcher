@@ -323,8 +323,8 @@ class DlssHotkeyTests(unittest.TestCase):
         self.assertIn("KeyOverlay=36,0,0,0", OVERTONE_RESHADE_INI)
         self.assertNotIn("KeyOverlay=45,0,0,0", OVERTONE_RESHADE_INI)
 
-    def test_migration_restores_stock_home(self) -> None:
-        from wuwa_dx12_launcher.core.mode_assets import migrate_dlss_hotkey
+    def test_apply_rewrites_key_overlay_only(self) -> None:
+        from wuwa_dx12_launcher.core.dlss_hotkey import apply_dlss_hotkey
 
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
@@ -333,18 +333,38 @@ class DlssHotkeyTests(unittest.TestCase):
                 "[INPUT]\nKeyScreenshot=44,0,0,0\nKeyOverlay=45,0,0,0\n",
                 encoding="utf-8",
             )
-            self.assertTrue(migrate_dlss_hotkey(stock))
+            self.assertTrue(apply_dlss_hotkey(stock, "36,0,0,0"))
             text = stock.read_text(encoding="utf-8")
             self.assertIn("KeyOverlay=36,0,0,0", text)
             self.assertIn("KeyScreenshot=44,0,0,0", text)
-            self.assertFalse(migrate_dlss_hotkey(stock))
+            self.assertFalse(apply_dlss_hotkey(stock, "36,0,0,0"))
+            self.assertTrue(apply_dlss_hotkey(stock, "120,0,0,0"))
+            self.assertIn("KeyOverlay=120,0,0,0", stock.read_text(encoding="utf-8"))
 
-            custom = base / "custom.ini"
-            custom.write_text(
-                "[INPUT]\nKeyOverlay=65,0,0,0\n", encoding="utf-8"
+    def test_store_and_config_support_custom_hotkey(self) -> None:
+        from wuwa_dx12_launcher.core import dlss_hotkey
+        from wuwa_dx12_launcher.core.mode_assets import ModeAssetStore
+
+        self.assertEqual(dlss_hotkey.normalize_hotkey("120,0,0,0"), "120,0,0,0")
+        self.assertEqual(dlss_hotkey.normalize_hotkey("bad"), "36,0,0,0")
+        self.assertEqual(dlss_hotkey.hotkey_code_from_label("F9"), "120,0,0,0")
+        config = AppConfig.from_dict({"overtone_dlss_hotkey": "121,0,0,0"})
+        self.assertEqual(config.overtone_dlss_hotkey, "121,0,0,0")
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            game_root = base / "game"
+            win64 = game_root / "Client" / "Binaries" / "Win64"
+            win64.mkdir(parents=True)
+            (base / "wwmi").mkdir()
+            store = ModeAssetStore(
+                base / "data",
+                build_game_paths(game_root),
+                base / "wwmi",
+                require_legacy_proxy=False,
+                overtone_dlss_hotkey="121,0,0,0",
             )
-            self.assertFalse(migrate_dlss_hotkey(custom))
-            self.assertIn("KeyOverlay=65,0,0,0", custom.read_text(encoding="utf-8"))
+            ini = store._overtone_reshade_ini()
+            self.assertIn("KeyOverlay=121,0,0,0", ini.read_text(encoding="utf-8"))
 
 
 class OvertoneDlss5ConfigTests(unittest.TestCase):

@@ -119,6 +119,10 @@ class DualModeService:
             overtone_mfg_unlock=bool(
                 getattr(self.config, "overtone_mfg_unlock", True)
             ),
+            overtone_dlss_hotkey=str(
+                getattr(self.config, "overtone_dlss_hotkey", "36,0,0,0")
+                or "36,0,0,0"
+            ),
         )
         guard = ProcessGuard()
         xxmi_exe = (

@@ -185,6 +185,9 @@ class AppConfig:
     overtone_dlss5_enabled: bool = True
     overtone_dlss5_generation: str = "auto"  # auto | 20-30-40 | 50 | off
     overtone_mfg_unlock: bool = True
+    # DX12 Overtone DLSS 5 NR 面板快捷键（ReShade [INPUT] KeyOverlay）：
+    # VK,ctrl,shift,alt；默认 Home(36,0,0,0)，可在设置 → 滤镜里选择。
+    overtone_dlss_hotkey: str = "36,0,0,0"
     # Chained ReShade sees Overtone's mod draws but the game's depth buffer,
     # so depth-based effects (MXAO, SuperDepth3D, DOF) smear a ghost layer
     # behind characters.  The light preset keeps colour/sharpen only.
@@ -215,6 +218,10 @@ class AppConfig:
                 value = value if value in {"dx12", "dx11", "overtone"} else "dx12"
             if item.name == "overtone_dlss5_generation":
                 value = value if value in {"auto", "20-30-40", "50", "off"} else "auto"
+            if item.name == "overtone_dlss_hotkey":
+                from .dlss_hotkey import normalize_hotkey
+
+                value = normalize_hotkey(value)
             if item.name == "overtone_bridge_interval_ms":
                 try:
                     value = max(200, min(2000, int(value)))
