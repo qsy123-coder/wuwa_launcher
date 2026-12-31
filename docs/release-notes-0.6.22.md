@@ -40,4 +40,7 @@ Overtone 与 DLSS5 都不再绘制或只剩 ReShade 面板。
     恢复正常；
   - 旧版 26.1224 `dxgi.dll` 宿主 + `dxgi.reshade.dll` + DLSS5 仍可共存（但该
     运行时无法读取 Timbre 26.1231 写出的 export 36 Mod 描述，因此不采用降级）。
-- 版本号 0.6.22，补丁包只替换 `WuWaLauncher-Standard.exe`。
+- 版本号 0.6.22，补丁包只替换 `WuWaLauncher-Standard.exe`；补丁 zip SHA-256
+  `d030eac8108e38aebf9e1fe4523e2af1cb4f283b9a3f4e08f767f65a68e59a0d`，
+  exe SHA-256 `3c54653feb74a9acbdd6aa67d6da560942657c23507e438c46c7f6049d34c5dc`，
+  已发布到隔离更新服务器（manifest `version=0.6.22`）。
