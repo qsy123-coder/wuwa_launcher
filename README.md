@@ -28,7 +28,7 @@ dist\WuWaLauncher-portable-0.2.14-20261125.zip   # 解压即用（约 780 MB，�
 便携版特性：
 
 - 不需要安装 Python / XXMI / ReShade；`payload` 内置核心和 ReShade。
-  **Overtone 模式不加载 ReShade**；DX11 / DX12 的 ReShade 保持原样。
+  默认 **Overtone 模式只为 DLSS5 链入 ReShade（`dxgi.reshade.dll`），不加载滤镜预设**；DX11 / DX12 的 ReShade 保持原样。
 - 已有 `F:\XXMI` 的用户自动复用现有 XXMI；没有的用户从 `payload` 释放到 `data\XXMI`。
 - 首次在 `data\XXMI\Resources\Security` 生成 ECDSA P-384 密钥，签名 `extra_libraries`，不把私钥打进 payload。
 - 默认 DX11；RenoDX 1114 自动结束进程重试一次。
@@ -63,9 +63,24 @@ powershell -ExecutionPolicy Bypass -File .\build_release.ps1
 |---|---|---|---|
 | DX11 | `XXMI Launcher.exe -x WWMI -n`（无窗口） | XXMI 配置 + `d3d11_mode_cmd_args=-dx11` | `3dmloader` + `d3d11.dll` + ReShade/RenoDX `d3d12.dll` |
 | DX12 | `Wuthering Waves.exe`（UAC 提升） | `-krqlv=<uhd\|hd\|sd> -dx12` | ReShade `dxgi.dll` + `wwmi_dx12.addon64` |
-| DX12 Overtone | `Wuthering Waves.exe`（UAC 提升；可改为直启客户端） | `-dx12 -d3d12 -krqlv=<uhd\|hd\|sd>` | Overtone `dxgi.dll` + `d3d12.dll` + `version.dll` + `dxcompiler.dll` |
+| DX12 Overtone | `Wuthering Waves.exe`（UAC 提升；可改为直启客户端） | `-dx12 -d3d12 -krqlv=<uhd\|hd\|sd>` | Overtone `dxgi.dll` + `d3d12.dll` + `version.dll` + `dxcompiler.dll`；可选 `dxgi.reshade.dll` + `dlss5-nr.addon64` + `nvngx_dlssnr.dll`（DLSS5 NR） |
 
 DX11 不自行调用 `3dmloader.Inject`：XXMI 已经处理注入时机和 `extra_libraries`，重复注入会触发 1114。启动器只调用 XXMI 自带的 `-n/--nogui` 与 `-x WWMI`。
+
+### DX12 Overtone DLSS5 NR
+
+第二个启动方式（DX12 Overtone）可通过 Overtone 的 `<base>.reshade.dll` 链式约定加载
+ReShade 6.8+ Add-on，并运行 Lecram **DLSS5 NR v11**（build v15.6.67，DLSS 310.9.16）：
+
+- 由启动器部署到游戏 `Win64`：`dxgi.reshade.dll`、`ReShade.ini`（只含
+  `AddonPath=.`，不启用滤镜预设）、`dlss5-nr.addon64`、`dlss5-nr.build.json`、
+  `nvngx_dlssnr.dll`（RTX 50 用 50 系运行时；RTX 20/30/40 用 20-30-40 系运行时 +
+  `renodx-mfgunlock.addon64` 6 倍帧生成）。
+- 配置项：`overtone_dlss5_enabled`（默认 true）、`overtone_dlss5_generation`
+  （`auto|20-30-40|50|off`）、`overtone_mfg_unlock`（默认 true）。非 RTX / 识别不到
+  显卡时自动跳过 DLSS5 文件，Overtone 仍可正常启动。
+- 切到 DX11 / DX12 时这些文件全部移除，不会出现两个 NR add-on 或 ReShade 冲突；
+  每次启动/切换 Overtone 前只补缺不覆盖，`ReShade.ini` 中 DLSS5 自己的设置会保留。
 
 ### DX12 Overtone 专用便携包
 
@@ -269,13 +284,13 @@ JASM 的 F7 菜单仍是 3DMigoto 产物，只在 DX11 下可用；Overtone 下�
 
 ### ReShade 滤镜（DX11 / DX12）
 
-ReShade 仍随 payload 内置，只用于 DX11 / DX12；**Overtone 模式不加载 ReShade**。
+ReShade 随 payload 内置，用于 DX11 / DX12；**Overtone 模式只把 ReShade 作为 DLSS5 NR add-on 宿主链式加载（`dxgi.reshade.dll`），不加载滤镜预设**。
 
 | 模式 | ReShade |
 |---|---|
 | DX11 | XXMI 的 `WWMI\reshade\d3d12.dll`，配置 `WWMI\reshade\ReShade.ini` |
 | DX12 | `Win64\dxgi.dll`，配置 `Win64\ReShade.ini` |
-| DX12 Overtone | **不使用**：切换时移除 `Win64\dxgi.reshade.dll`，启动不写滤镜 |
+| DX12 Overtone | 仅 DLSS5：`Win64\dxgi.reshade.dll` + `Win64\ReShade.ini`（`AddonPath=.`），不写滤镜预设；关闭 DLSS5 时移除 |
 
 - 设置页「滤镜」的启用开关、预设、额外 Shaders/预设目录只作用于 DX11/DX12；
   Overtone 的两个链式选项已经灰掉。

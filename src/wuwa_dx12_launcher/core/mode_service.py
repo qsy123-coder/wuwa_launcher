@@ -109,6 +109,16 @@ class DualModeService:
             reshade_chain=False,
             reshade_chain_source=self.paths.modes / "dx12" / "dxgi.dll",
             overtone_only=self.overtone_only,
+            payload_root=self.payload_root,
+            overtone_dlss5_enabled=bool(
+                getattr(self.config, "overtone_dlss5_enabled", True)
+            ),
+            overtone_dlss5_generation=str(
+                getattr(self.config, "overtone_dlss5_generation", "auto") or "auto"
+            ),
+            overtone_mfg_unlock=bool(
+                getattr(self.config, "overtone_mfg_unlock", True)
+            ),
         )
         guard = ProcessGuard()
         xxmi_exe = (
@@ -151,6 +161,7 @@ class DualModeService:
             # restored by the bridge exactly as the GUI does.
             cache_root=self.paths.cache,
             config_path=self.paths.config,
+            asset_store=store,
         )
         switcher = ModeSwitcher(
             self.config,

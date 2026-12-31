@@ -61,7 +61,7 @@ MODE_OPTIONS = (
     (
         "overtone",
         "DX12 Overtone",
-        "Overtone 衣柜（简体中文）· 模组按角色管理 · 不含滤镜 / DLSS5",
+        "Overtone 衣柜（简体中文）· 模组按角色管理 · DLSS5 NR",
     ),
     (
         "dx12",

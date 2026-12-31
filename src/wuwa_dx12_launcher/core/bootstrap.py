@@ -447,7 +447,7 @@ class BootstrapService:
             # Check only the subtrees this run touches: with a working user
             # install the bundled 580 MB XXMI is never opened, and one
             # unreadable file in it used to block every launch with E039.
-            needed = ["dx12", "overtone", "runtimes", "timbre"]
+            needed = ["dx12", "overtone", "dlss5-nr", "runtimes", "timbre"]
             if existing is None:
                 needed.append("XXMI")
             if progress:

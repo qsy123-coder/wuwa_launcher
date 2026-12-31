@@ -73,7 +73,13 @@ CONFLICT_DIRS = (
 )
 
 ADDON_GLOBS = ("*.addon", "*.addon64")
-FOREIGN_ADDON_PREFIXES = ("renodx-dlss", "dlss5-feed", "optiscaler")
+FOREIGN_ADDON_PREFIXES = (
+    "renodx-dlss",
+    "dlss5-feed",
+    "dlss5-nr",
+    "033-nr",
+    "optiscaler",
+)
 MANAGED_ADDONS = {"renodx-dlss5.addon64", "reshadeeffectshadertoggler.addon64"}
 
 

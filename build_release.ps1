@@ -6,6 +6,7 @@
     [string]$Stamp = "",
     [string]$OvertonePayload = "",
     [string]$TimbreDir = "",
+    [string]$Dlss5NrDir = "",
     [switch]$SkipAdminBuild,
     [switch]$SkipStandardBuild,
     [switch]$SkipZip
@@ -43,6 +44,7 @@ if (-not $SkipAdminBuild) {
     # fails parameter binding; only forward the optional paths when set.
     if ($OvertonePayload) { $portableArgs += @("-OvertonePayload", $OvertonePayload) }
     if ($TimbreDir) { $portableArgs += @("-TimbreDir", $TimbreDir) }
+    if ($Dlss5NrDir) { $portableArgs += @("-Dlss5NrDir", $Dlss5NrDir) }
     & powershell.exe @portableArgs
     if ($LASTEXITCODE -ne 0) { throw "admin portable build failed" }
 }

@@ -4,6 +4,7 @@
     [string]$Output = "dist\WuWaLauncher",
     [string]$OvertonePayload = "",
     [string]$TimbreDir = "",
+    [string]$Dlss5NrDir = "",
     [switch]$PayloadOnly,
     [switch]$WithShaders
 )
@@ -39,6 +40,9 @@ if ($OvertonePayload) {
 }
 if ($TimbreDir) {
     $payloadArgs += @("--timbre-dir", $TimbreDir)
+}
+if ($Dlss5NrDir) {
+    $payloadArgs += @("--dlss5-nr-dir", $Dlss5NrDir)
 }
 & $Python @payloadArgs
 if ($LASTEXITCODE -ne 0) { throw "payload build failed" }

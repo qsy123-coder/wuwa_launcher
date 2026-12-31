@@ -9,6 +9,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import startup_log
+from .dlss5_overtone import (
+    ADDON_NAME as DLSS5_ADDON_NAME,
+    BUILD_JSON as DLSS5_BUILD_JSON,
+    MFG_ADDON_NAME as DLSS5_MFG_NAME,
+    RUNTIME_NAME as DLSS5_RUNTIME_NAME,
+    select_bundle,
+)
 from .errors import AppError, ErrorCode
 from .ini_manager import IniManager
 from .models import GamePaths
@@ -36,6 +43,34 @@ DX12_ENGINE_CVARS = {
 }
 DX12_USER_ENGINE_CVARS = {"r.Kuro.SkeletalMesh.DistanceLODBaseFOV": "165"}
 
+# Overtone-only DLSS5 chain files.  DX11 and DX12 must never inherit them:
+# DX12's ReShade (dxgi.dll) would otherwise load dlss5-nr.addon64 by accident,
+# and DX11's XXMI chain would carry a second NR add-on in Win64.
+OVERTONE_DLSS5_FILES = (
+    "dlss5-nr.addon64",
+    "dlss5-nr.build.json",
+    "nvngx_dlssnr.dll",
+    "renodx-mfgunlock.addon64",
+)
+OVERTONE_DLSS5_CONFLICTS = (
+    "040-nr.addon64",
+    "033-nr.addon64",
+    "renodx-dlss5.addon64",
+    "dlss5-feed.addon64",
+    "renodx-mfgunlock-native.addon64",
+    "MFGUnlocker.asi",
+    "MFGAdaUnlock.XeMFG.asi",
+    "MFGAdaUnlock.ini",
+    "MFGAdaUnlock-crash.txt",
+    "MFGAdaUnlock.dmp",
+    "d3d12.reshade.dll",
+)
+OVERTONE_RESHADE_INI = (
+    "[GENERAL]\nPerformanceMode=0\n\n"
+    "[ADDON]\nAddonPath=.\n\n"
+    "[INPUT]\nKeyOverlay=36,0,0,0\n"
+)
+
 DX12_REMOVE_FILES = [
     "ReShade.ini",
     "ReShade.log",
@@ -50,6 +85,8 @@ DX12_REMOVE_FILES = [
     "wwmi_dx12_addon.prev.log",
     "wwmi_dx12_crash.log",
     "licenses",
+    *OVERTONE_DLSS5_FILES,
+    *OVERTONE_DLSS5_CONFLICTS,
 ]
 
 BASELINE_FILES = [
@@ -187,6 +224,10 @@ class ModeAssetStore:
         reshade_chain: bool = False,
         reshade_chain_source: Path | None = None,
         overtone_only: bool = False,
+        payload_root: Path | None = None,
+        overtone_dlss5_enabled: bool = False,
+        overtone_dlss5_generation: str = "auto",
+        overtone_mfg_unlock: bool = True,
     ) -> None:
         self.base = Path(base)
         self.game = game
@@ -206,6 +247,10 @@ class ModeAssetStore:
         self.reshade_chain_source = (
             Path(reshade_chain_source) if reshade_chain_source else None
         )
+        self.payload_root = Path(payload_root) if payload_root else None
+        self.overtone_dlss5_enabled = bool(overtone_dlss5_enabled)
+        self.overtone_dlss5_generation = str(overtone_dlss5_generation or "auto")
+        self.overtone_mfg_unlock = bool(overtone_mfg_unlock)
         self.xxmi_config = self.wwmi_dir.parent / "XXMI Launcher Config.json"
         self.d3dx_ini = self.wwmi_dir / "d3dx.ini"
         self.d3dx_user_ini = self.wwmi_dir / "d3dx_user.ini"
@@ -711,6 +756,8 @@ class ModeAssetStore:
                 )
         for name in ("ReShade.log", "wwmi_dx12_addon.log", "wwmi_dx12_addon.prev.log", "wwmi_dx12_crash.log"):
             files.append(ModeFile(action="remove", target=self.game.win64 / name))
+        for name in (*OVERTONE_DLSS5_FILES, *OVERTONE_DLSS5_CONFLICTS):
+            files.append(ModeFile(action="remove", target=self.game.win64 / name))
         # Leftovers of a previous Overtone deploy would preload a second
         # D3D12 host in front of ReShade.
         files.append(
@@ -750,7 +797,13 @@ class ModeAssetStore:
                     size=source.stat().st_size,
                 )
             )
+        extras = self._overtone_extras_plan()
+        installed = {
+            item.target.name for item in extras.files if item.action == "install"
+        }
         for name in RESHADE_CHAIN_FILES:
+            if name in installed:
+                continue
             files.append(ModeFile(action="remove", target=self.game.win64 / name))
         files.extend(
             [
@@ -760,20 +813,7 @@ class ModeAssetStore:
                 ModeFile(action="remove", target=self.game.win64 / "wwmi_dx12_crash.log"),
             ]
         )
-        chain_target = self.game.win64 / CHAIN_PROXY_NAME
-        if self._chain_available():
-            source = self.reshade_chain_source
-            files.append(
-                ModeFile(
-                    action="install",
-                    target=chain_target,
-                    source=source,
-                    sha256=sha256_file(source),
-                    size=source.stat().st_size,
-                )
-            )
-        else:
-            files.append(ModeFile(action="remove", target=chain_target))
+        files.extend(extras.files)
         return ModePlan(mode="overtone", files=files)
 
     def _chain_available(self) -> bool:
@@ -785,6 +825,155 @@ class ModeAssetStore:
             and source.is_file()
             and is_reshade_proxy(source)
         )
+
+    def _overtone_reshade_ini(self) -> Path:
+        """Path to the minimal ReShade.ini used by Overtone's chained ReShade."""
+        target = self.modes / "overtone-reshade" / "ReShade.ini"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            current = target.read_text(encoding="utf-8")
+        except OSError:
+            current = ""
+        if current != OVERTONE_RESHADE_INI:
+            target.write_text(OVERTONE_RESHADE_INI, encoding="utf-8")
+        return target
+
+    def _overtone_extras_plan(self) -> ModePlan:
+        """ReShade chain + DLSS5 NR files deployed beside Overtone.
+
+        Overtone owns ``dxgi.dll``/``d3d12.dll``; ReShade is chained as
+        ``dxgi.reshade.dll`` and loads ``dlss5-nr.addon64`` from Win64.  When
+        DLSS5 is disabled or the GPU cannot run it, stale chain/DLSS5 files are
+        removed so Overtone returns to its plain layout.
+        """
+        files: list[ModeFile] = []
+        win64 = self.game.win64
+        bundle = select_bundle(
+            self.payload_root,
+            enabled=self.overtone_dlss5_enabled,
+            generation=self.overtone_dlss5_generation,
+            mfg_unlock=self.overtone_mfg_unlock,
+        )
+        chain_target = win64 / CHAIN_PROXY_NAME
+        chain_source = self.reshade_chain_source
+        chain_wanted = bool(self.reshade_chain or bundle.active)
+        chain_ok = bool(
+            chain_wanted
+            and chain_source is not None
+            and chain_source.is_file()
+            and is_reshade_proxy(chain_source)
+        )
+        if chain_ok and chain_source is not None:
+            files.append(
+                ModeFile(
+                    action="install",
+                    target=chain_target,
+                    source=chain_source,
+                    sha256=sha256_file(chain_source),
+                    size=chain_source.stat().st_size,
+                )
+            )
+        elif bundle.active:
+            raise AppError(
+                ErrorCode.MODE_ASSET_MISSING,
+                "缺少 Overtone 链式 ReShade 代理",
+                hint=r"确认 payload\dx12\dxgi.dll 是 ReShade 6.8+ Full Add-on",
+                context={"source": str(chain_source)},
+            )
+        else:
+            files.append(ModeFile(action="remove", target=chain_target))
+
+        if bundle.active:
+            ini = self._overtone_reshade_ini()
+            files.append(
+                ModeFile(
+                    action="install",
+                    target=win64 / "ReShade.ini",
+                    source=ini,
+                    sha256=sha256_file(ini),
+                    size=ini.stat().st_size,
+                    volatile=True,
+                )
+            )
+            pairs = (
+                (bundle.addon, DLSS5_ADDON_NAME),
+                (bundle.build_json, DLSS5_BUILD_JSON),
+                (bundle.runtime, DLSS5_RUNTIME_NAME),
+                (bundle.mfg, DLSS5_MFG_NAME),
+            )
+            for source, name in pairs:
+                if source is None or not source.is_file():
+                    continue
+                files.append(
+                    ModeFile(
+                        action="install",
+                        target=win64 / name,
+                        source=source,
+                        sha256=sha256_file(source),
+                        size=source.stat().st_size,
+                    )
+                )
+            if bundle.mfg is None:
+                files.append(
+                    ModeFile(action="remove", target=win64 / DLSS5_MFG_NAME)
+                )
+        else:
+            for name in OVERTONE_DLSS5_FILES:
+                files.append(ModeFile(action="remove", target=win64 / name))
+        for name in OVERTONE_DLSS5_CONFLICTS:
+            files.append(ModeFile(action="remove", target=win64 / name))
+        return ModePlan(mode="overtone-extras", files=files)
+
+    def ensure_overtone_extras(self) -> list[str]:
+        """Idempotently deploy/clean Overtone's chained ReShade + DLSS5 files.
+
+        Used by the native Timbre path, which deploys Overtone's five files
+        itself and never runs ``install_plan``.  Existing files with the same
+        hash are left alone; ``ReShade.ini`` is never overwritten once present
+        so the DLSS5 add-on's own settings survive.
+        """
+        plan = self._overtone_extras_plan()
+        win64 = self.game.win64
+        if not win64.is_dir():
+            return []
+        changed: list[str] = []
+        for item in plan.files:
+            target = item.target
+            if item.action == "remove":
+                try:
+                    if remove_path(target, ignore_locked=is_runtime_log(target)):
+                        changed.append(f"-{target.name}")
+                except OSError as exc:
+                    startup_log.log(
+                        f"overtone-dlss5: 移除失败 {target}: {exc}", "WARNING"
+                    )
+                continue
+            if target.exists():
+                if target.name == "ReShade.ini":
+                    continue
+                try:
+                    if (
+                        item.sha256
+                        and target.is_file()
+                        and sha256_file(target).lower() == item.sha256.lower()
+                    ):
+                        continue
+                except OSError:
+                    pass
+            if item.source is None or not item.source.is_file():
+                continue
+            try:
+                copy_file_atomic(item.source, target)
+                changed.append(target.name)
+            except OSError as exc:
+                startup_log.log(
+                    f"overtone-dlss5: 写入失败 {target}: {exc}", "WARNING"
+                )
+        if changed:
+            startup_log.log(
+                "overtone-dlss5: 已补齐受管文件: " + ", ".join(changed)
+            )
+        return changed
 
     def detect_mode(self) -> str | None:
         win64 = self.game.win64
@@ -834,6 +1023,11 @@ class ModeAssetStore:
                 self.d3dx_ini,
                 self.d3dx_user_ini,
                 self.game.win64 / CHAIN_PROXY_NAME,
+                self.game.win64 / "ReShade.ini",
+                *(
+                    self.game.win64 / name
+                    for name in (*OVERTONE_DLSS5_FILES, *OVERTONE_DLSS5_CONFLICTS)
+                ),
                 *(self.game.win64 / name for name in OVERTONE_WIN64_FILES),
             ]
         )

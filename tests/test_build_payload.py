@@ -58,6 +58,44 @@ class ReShadePackagingTests(unittest.TestCase):
                 (out / "XXMI" / "WWMI" / "reshade" / "renodx-dlss5.addon64").is_file()
             )
 
+    def test_dlss5_nr_is_staged_for_overtone(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            xxmi = make_xxmi(base)
+            dlss5 = base / "dlss5-src"
+            dlss5.mkdir()
+            for name in (
+                "dlss5-nr.addon64",
+                "dlss5-nr.build.json",
+                "nvngx_dlssnr_20-30-40.dll",
+                "nvngx_dlssnr_50.dll",
+                "renodx-mfgunlock.addon64",
+            ):
+                (dlss5 / name).write_bytes(name.encode("ascii"))
+            out = base / "payload"
+            old_root = build_payload_tool.ROOT
+            build_payload_tool.ROOT = base
+            try:
+                build_payload_tool.build_payload(
+                    xxmi,
+                    None,
+                    out,
+                    with_shaders=False,
+                    overtone_payload=base / "missing-overtone",
+                    dlss5_nr_dir=dlss5,
+                )
+            finally:
+                build_payload_tool.ROOT = old_root
+            for name in (
+                "dlss5-nr.addon64",
+                "nvngx_dlssnr_20-30-40.dll",
+                "nvngx_dlssnr_50.dll",
+                "renodx-mfgunlock.addon64",
+            ):
+                self.assertTrue((out / "dlss5-nr" / name).is_file(), name)
+            manifest = (out / "manifest.json").read_text(encoding="utf-8")
+            self.assertIn("dlss5-nr/dlss5-nr.addon64", manifest)
+
     def test_timbre_is_staged_for_one_click_import(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)

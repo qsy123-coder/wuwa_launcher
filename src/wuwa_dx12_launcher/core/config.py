@@ -179,6 +179,12 @@ class AppConfig:
     # Overtone 模式不加载 ReShade：不部署 dxgi.reshade.dll，也不应用滤镜。
     # DX11 / DX12 不受影响，仍使用 payload 里的 ReShade。
     reshade_overtone_chain: bool = False
+    # Overtone DX12 DLSS5 NR（Lecram v15.6.67）：通过 dxgi.reshade.dll 链入
+    # ReShade，只加载 dlss5-nr.addon64 与对应显卡代际的 nvngx_dlssnr.dll，
+    # 不应用滤镜预设。20/30/40 系可选带 renodx-mfgunlock.addon64（6 倍帧生成）。
+    overtone_dlss5_enabled: bool = True
+    overtone_dlss5_generation: str = "auto"  # auto | 20-30-40 | 50 | off
+    overtone_mfg_unlock: bool = True
     # Chained ReShade sees Overtone's mod draws but the game's depth buffer,
     # so depth-based effects (MXAO, SuperDepth3D, DOF) smear a ghost layer
     # behind characters.  The light preset keeps colour/sharpen only.
@@ -207,6 +213,8 @@ class AppConfig:
                 value = value if value in {"uhd", "hd", "sd"} else "hd"
             if item.name == "mode":
                 value = value if value in {"dx12", "dx11", "overtone"} else "dx12"
+            if item.name == "overtone_dlss5_generation":
+                value = value if value in {"auto", "20-30-40", "50", "off"} else "auto"
             if item.name == "overtone_bridge_interval_ms":
                 try:
                     value = max(200, min(2000, int(value)))
@@ -248,6 +256,8 @@ class AppConfig:
                 "reshade_enabled",
                 "reshade_overtone_chain",
                 "reshade_light_for_overtone",
+                "overtone_dlss5_enabled",
+                "overtone_mfg_unlock",
             }:
                 value = bool(value)
             setattr(config, item.name, value)

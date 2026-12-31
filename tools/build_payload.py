@@ -246,6 +246,7 @@ def build_payload(
     overtone_payload: Path | None = None,
     timbre_dir: Path | None = None,
     overtone_zh: Path | None = None,
+    dlss5_nr_dir: Path | None = None,
 ) -> Path:
     if output.exists():
         shutil.rmtree(output)
@@ -449,6 +450,43 @@ def build_payload(
                 "dxcompiler.dll / overtone.settings.json）。"
             ) from exc
 
+    # Overtone DX12 DLSS5 NR (Lecram v15.6.67 / DLSS5 NR v11): one ReShade
+    # add-on and two per-family runtimes.  The launcher picks the runtime by
+    # GPU generation and chains ReShade as dxgi.reshade.dll in Overtone mode.
+    dlss5_src = (
+        Path(dlss5_nr_dir)
+        if dlss5_nr_dir is not None
+        else ROOT / "assets" / "dlss5-nr"
+    )
+    dlss5_names = (
+        "dlss5-nr.addon64",
+        "dlss5-nr.build.json",
+        "nvngx_dlssnr_20-30-40.dll",
+        "nvngx_dlssnr_50.dll",
+        "renodx-mfgunlock.addon64",
+    )
+    if dlss5_src.is_dir():
+        dlss5_out = output / "dlss5-nr"
+        dlss5_out.mkdir(parents=True, exist_ok=True)
+        staged: list[str] = []
+        for name in dlss5_names:
+            source = dlss5_src / name
+            if source.is_file():
+                shutil.copy2(source, dlss5_out / name)
+                staged.append(name)
+        missing_dlss5 = [name for name in dlss5_names if name not in staged]
+        print(
+            f"dlss5-nr: {len(staged)}/{len(dlss5_names)} files from {dlss5_src}"
+            + (f" (missing: {', '.join(missing_dlss5)})" if missing_dlss5 else ""),
+            file=sys.stderr,
+        )
+    else:
+        print(
+            f"WARNING: dlss5-nr source not found ({dlss5_src}); "
+            "Overtone DLSS5 will be unavailable",
+            file=sys.stderr,
+        )
+
     # Timbre is the only thing that writes overtone.mod.toml for JASM/XXMI
     # mods.  Ship it beside the runtime so a clean PC gets one-click import
     # without a separate install or path setting.
@@ -526,6 +564,12 @@ def main() -> int:
             "overtone_汉化\\*简中*Overtone <version>*.zip)"
         ),
     )
+    parser.add_argument(
+        "--dlss5-nr-dir",
+        type=Path,
+        default=None,
+        help="DLSS5 NR manual-install folder staged into payload/dlss5-nr",
+    )
     args = parser.parse_args()
     if not (args.xxmi_root / "WWMI" / "d3dx.ini").is_file():
         raise SystemExit(f"not an XXMI root: {args.xxmi_root}")
@@ -537,6 +581,7 @@ def main() -> int:
         args.overtone_payload,
         args.timbre_dir,
         args.overtone_zh,
+        args.dlss5_nr_dir,
     )
     manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
     print(f"payload: {out}")

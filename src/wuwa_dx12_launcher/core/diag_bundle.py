@@ -265,6 +265,9 @@ def _log_sources(app: Any | None) -> list[tuple[Path, str]]:
             "wwmi_dx12_addon.log",
             "wwmi_dx12_addon.prev.log",
             "wwmi_dx12_crash.log",
+            "ReShade.ini",
+            "dlss5-nr.build.json",
+            "MFGAdaUnlock.ini",
         ):
             add(win64 / name, "game")
     if xxmi:

@@ -35,7 +35,7 @@
 
 ## 2. 项目概述
 
-- **项目**：鸣潮 DX11 / DX12 三模式启动器（`wuwa-dx12-launcher`，当前版本 **0.6.17**），
+- **项目**：鸣潮 DX11 / DX12 三模式启动器（`wuwa-dx12-launcher`，当前版本 **0.6.18**），
   GPL-3.0-only，Windows 10/11 x64，Python 3.12。
 - **职责**：检测游戏 / XXMI / WWMI / ReShade / add-on，冻结 DX11 基线，准备各模式资产，
   一键结束进程、切换 `Win64` 文件、启动游戏并校验模块/日志；失败自动回滚。
@@ -155,7 +155,7 @@
      不改 `extra_libraries` / 签名 / `d3dx.ini`。
    - 3DMigoto 在非 ASCII 路径下会在游戏首帧退出；选到含中文路径的 XXMI 时自动改用内置 XXMI。
    - DX11 启动前强制 `[RenoDX.DLSS5] NRPasses<=1`、`NRResolutionScale<=0.6`、`NRLookStabilize=0`。
-   - Overtone 模式不加载 ReShade；切回 DX11 要清理游戏目录残留的 DX12 ReShade `dxgi.dll`。
+   - Overtone 模式只通过 Overtone 的 `<base>.reshade.dll` 约定链入 ReShade 作为 DLSS5 NR add-on 宿主（`dxgi.reshade.dll` + `ReShade.ini` + `dlss5-nr.addon64` + 按代际选择的 `nvngx_dlssnr.dll`，20/30/40 系另带 `renodx-mfgunlock.addon64`），不加载滤镜预设；切回 DX11/DX12 要清理 `dxgi.reshade.dll`、`d3d12.reshade.dll` 与全部 DLSS5 文件，切回 DX11 还要清理残留的 DX12 ReShade `dxgi.dll`。
 8. **可回滚**：模式切换 / 部署 / 写 ini 前先备份（`core/backup.py`）；切换失败自动恢复旧文件并
    清理新写文件；一键回退快照在 `data/rollback/first-run`；备份与回退不动 Mod 内容与存档。
 9. **随包 baseline**：`payload\overtone` + `kept.toml` + `payload\timbre` 只在 `%APPDATA%` 缺失或
@@ -168,7 +168,7 @@
 wuwa_launcher/
 ├── CLAUDE.md                 # 本文件（长期规则 + 文档索引）
 ├── README.md                 # 用户/开发者说明（功能、CLI、构建、FAQ）
-├── pyproject.toml            # 版本号（当前 0.6.17）、依赖、entry point
+├── pyproject.toml            # 版本号（当前 0.6.18）、依赖、entry point
 ├── run.py / run_tests.py     # 本地入口 / 单元测试入口（py -3.12）
 ├── build_release.ps1         # 发布包：管理员版 + 标准版 + zip + SHA256SUMS
 ├── build_portable.ps1        # 仅构建管理员版 WuWaLauncher.exe + payload
@@ -294,7 +294,7 @@ powershell -ExecutionPolicy Bypass -File .\build_overtone_only.ps1
 - `docs/timbre-ipc.md` + `tools/timbre_probe.py`：Timbre 26.1224.0 IPC 契约与探测记录。
 - `docs/overtone-strict-hot-reload-prd.md`：Overtone 严格热重载 PRD。
 - `docs/ghosting-performance-plan.md`：Mod 管理/添加模组/任务栏最小化拖影与整体性能优化计划（Phase 1–5）。
-- `docs/release-notes-<版本>.md`：各版本发布说明（当前 0.6.17）。
+- `docs/release-notes-<版本>.md`：各版本发布说明（当前 0.6.18）。
 - `docs/wuwa-*.md`：双模式/三模式共存/一键便携等历史 PRD。
 - 关键实现入口：
   - Overtone 壳子：`core/overtone_mode.py` → `core/timbre_service.py` → `core/timbre_client.py`

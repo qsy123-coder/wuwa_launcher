@@ -42,3 +42,7 @@ private_key.*
 # tools/build_payload.py, never committed)
 overtone_汉化/
 .tmp_hanhua/
+
+# Large DLSS5 NR package files (shipped via release payload, staged into
+# payload/dlss5-nr by tools/build_payload.py)
+assets/dlss5-nr/

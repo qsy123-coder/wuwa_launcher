@@ -238,6 +238,13 @@ class ModeSwitcher:
             if on_status:
                 on_status("部署 Overtone 运行时（Timbre 原生）...")
             steps = self.overtone_launcher.native_deploy(on_status)
+            try:
+                self.store.ensure_overtone_extras()
+            except Exception as exc:
+                startup_log.log(
+                    f"mode-switch: 部署 Overtone DLSS5 组件失败: {exc}",
+                    "WARNING",
+                )
             result: dict[str, object] = {
                 "mode": target,
                 "native": True,

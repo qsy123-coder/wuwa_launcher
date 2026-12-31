@@ -1464,9 +1464,11 @@ class OvertoneLauncher:
         cache_root: Path | str | None = None,
         payload_root: Path | str | None = None,
         config_path: Path | str | None = None,
+        asset_store=None,
     ) -> None:
         self.config = config
         self.game = game
+        self.asset_store = asset_store
         self.asset_dir = Path(asset_dir) if asset_dir else None
         self.managed_mods = [Path(item) for item in (managed_mods or [])]
         self.timbre_dir = Path(timbre_dir) if timbre_dir else None
@@ -2052,6 +2054,31 @@ class OvertoneLauncher:
         }
         return list(step_list) + [fallback]
 
+    def _ensure_dlss5_extras(
+        self, on_status: Callable[[str], None] | None = None
+    ) -> list[str]:
+        """Deploy Overtone's chained ReShade + DLSS5 NR files before launch."""
+        store = self.asset_store
+        if store is None:
+            return []
+        try:
+            changed = store.ensure_overtone_extras()
+        except AppError as exc:
+            startup_log.log(
+                f"overtone-dlss5: 部署 DLSS5 组件失败: {exc}", "WARNING"
+            )
+            if on_status:
+                on_status(f"Overtone DLSS5 组件未部署：{exc.message}")
+            return []
+        except Exception as exc:  # noqa: BLE001
+            startup_log.log(
+                f"overtone-dlss5: 部署 DLSS5 组件异常: {exc}", "WARNING"
+            )
+            return []
+        if changed and on_status:
+            on_status("Overtone DLSS5 已准备：" + ", ".join(changed[:6]))
+        return changed
+
     def native_deploy(
         self, on_status: Callable[[str], None] | None = None
     ) -> list[dict[str, object]]:
@@ -2083,6 +2110,7 @@ class OvertoneLauncher:
                 hint=hint,
             ) from exc
         steps = self._ensure_runtime_deployed(steps, on_status)
+        self._ensure_dlss5_extras(on_status)
         lines = TimbreService.deploy_lines(steps)
         for line in lines:
             startup_log.log(f"overtone-native: {line}")
@@ -2342,6 +2370,7 @@ class OvertoneLauncher:
                 hint=hint,
             ) from play_error
         steps = self._ensure_runtime_deployed(steps, on_status)
+        self._ensure_dlss5_extras(on_status)
         startup_log.log(
             "overtone-native: 调用 play_game deploy_steps="
             + json.dumps(steps, ensure_ascii=False, default=str)[:2000]
