@@ -32,11 +32,11 @@
   - 解压后找不到 Mod 根时，如果解出内容里恰有一个内层 `.zip/.rar/.7z`，继续解包一次
     再查找 Mod 根（兼容外层 SFX 只包内层压缩包的发行方式）；
   - 仍未找到时把解出树的相对路径摘要（最多 32 项）写入 `startup.log`，便于后续诊断。
-- 版本号 0.6.21，706 个单元测试通过。
+- 版本号 0.6.21，708 个单元测试通过。
 
 ## 三、验证
 
-- 706 个单元测试通过（`py -3.12 run_tests.py`），新增 6 个 Mod 导入用例，另追加 11 个 Overtone 更新适配用例（见第四节）：
+- 708 个单元测试通过（`py -3.12 run_tests.py`），新增 6 个 Mod 导入用例，另追加 13 个 Overtone 更新适配用例（见第四节）：
   - JASM 包装层内无 ini 的原生 `model.glb` Mod 能被 `iter_mod_roots()` 找到；
   - 自带 `model.glb` 且有 `Mods/` 子目录的原生 Mod 不被误判为包装层；
   - zip 中 `Pack/NativeMod/model.glb` 可安装；
@@ -69,9 +69,15 @@
   - 冻结基线识别到 Overtone 时代文件时，DX11 计划不再把 `d3d12.dll`、`dxcompiler.dll`、
     `overtone.settings.json`、`version.dll` 恢复进 Win64；
   - Timbre 原生切换失败/恢复 DX11 基线时先调用原生 `remove_runtime`，不再用备份覆盖
-    Timbre 占用中的运行时文件（避免 `occupant_changed`）。
+    Timbre 占用中的运行时文件（避免 `occupant_changed`）；
+  - 启动 Overtone 前预检本地运行时版本：若仍落后已同步索引（如 Timbre 26.1231 配
+    26.1224 运行时），直接提示先点击顶栏「更新」，避免 Timbre 联网请求
+    `dl.overtone.tools`（404）/GitHub 超时导致 `deploy_runtime` 挂起 120 秒后断开；
+  - 若 Timbre 重启并发导致 `overtone.settings.json` / `dxcompiler.dll` 从 payload
+    被移走，启动器通过官方镜像补齐后再调用 `deploy_runtime`；部署遇到旧
+    `dxgi.dll` / `version.dll` 布局冲突时先备份清理并重试。
 
-验证：706 个单元测试通过；真实 26.1231 环境实测清理旧 `d3d12.dll`/`overtone.settings.json`
+验证：708 个单元测试通过；真实 26.1231 环境实测清理旧 `d3d12.dll`/`overtone.settings.json`
 并成功部署；真实启动游戏后 `ReShade.log` 显示从 `d3d12.reshade.dll` 加载 6.8.0.3，
 DLSS5 NR v15.6.67 注册成功且完成 `DLSS5 NR` 初始化，`overtone.log` 确认
 `d3d12.reshade.dll` 在 Overtone 之后加载；本地更新检查返回 `update: null`。

@@ -665,6 +665,113 @@ class NativeDeployRecoveryTests(unittest.TestCase):
             self.assertEqual(launcher._runtime_files_missing(), [])
 
 
+class NativeRuntimePreflightTests(unittest.TestCase):
+    INDEX = """format = 1
+sequence = 70
+[[release]]
+product = "runtime"
+version = "26.1224.0"
+[[release.file]]
+name = "overtone-dxgi.dll"
+url = "https://example/old-dxgi.dll"
+size = 4
+sha256 = "oldhash"
+[[release]]
+product = "runtime"
+version = "26.1231.0"
+[[release.file]]
+name = "overtone.settings.json"
+url = "https://example/settings.json"
+size = {settings_size}
+sha256 = "{settings_hash}"
+[[release.file]]
+name = "dxcompiler.dll"
+url = "https://example/dxcompiler.dll"
+size = {dxc_size}
+sha256 = "{dxc_hash}"
+"""
+
+    def _setup(self, tmp: Path, changes_version: str, *, settings: bytes | None):
+        import hashlib
+
+        base = tmp
+        root = make_game(base)
+        appdata = base / "appdata"
+        payload = appdata / "Overtone" / "payload"
+        payload.mkdir(parents=True)
+        (payload / "changes.toml").write_text(
+            f'product = "runtime"\nversion = "{changes_version}"\n',
+            encoding="utf-8",
+        )
+        settings_bytes = settings if settings is not None else b"new-settings"
+        dxc_bytes = b"new-dxc"
+        if settings is not None:
+            (payload / "overtone.settings.json").write_bytes(settings)
+            (payload / "dxcompiler.dll").write_bytes(dxc_bytes)
+        index = self.INDEX.format(
+            settings_size=len(settings_bytes),
+            settings_hash=hashlib.sha256(settings_bytes).hexdigest(),
+            dxc_size=len(dxc_bytes),
+            dxc_hash=hashlib.sha256(dxc_bytes).hexdigest(),
+        )
+        kept = appdata / "com.timbre.app" / "releases" / "kept.toml"
+        kept.parent.mkdir(parents=True)
+        kept.write_text(index, encoding="utf-8")
+        launcher = OvertoneLauncher(
+            AppConfig(overtone_native_backend=True),
+            build_game_paths(root),
+        )
+        return launcher, payload, appdata
+
+    def test_old_runtime_is_blocked_with_update_hint(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            launcher, _payload, appdata = self._setup(
+                Path(tmp), "26.1224.0", settings=b""
+            )
+            with mock.patch.dict(os.environ, {"APPDATA": str(appdata)}):
+                with self.assertRaises(overtone_mode.AppError) as ctx:
+                    launcher.ensure_native_runtime_ready()
+            self.assertIn("尚未更新", str(ctx.exception))
+
+    def test_missing_settings_is_restored_from_mirror(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            launcher, payload, appdata = self._setup(
+                Path(tmp), "26.1231.0", settings=None
+            )
+            calls = []
+
+            def fake_download(url, dest, **kwargs):
+                calls.append((url, Path(dest).name, kwargs.get("sha256")))
+                Path(dest).write_bytes(b"new-settings")
+                return "fake"
+
+            route = overtone_mode.update_network.NetworkRoute(
+                route="direct", ok=True, direct_ok=True
+            )
+            with (
+                mock.patch.dict(os.environ, {"APPDATA": str(appdata)}),
+                mock.patch.object(
+                    overtone_mode.update_network,
+                    "choose_network_route",
+                    return_value=route,
+                ),
+                mock.patch.object(
+                    overtone_mode.update_network,
+                    "download_file",
+                    side_effect=fake_download,
+                ),
+            ):
+                # dxcompiler is also missing in this fixture; supply it in a
+                # fake download too by creating the expected file first.
+                (payload / "dxcompiler.dll").write_bytes(b"new-dxc")
+                launcher.ensure_native_runtime_ready()
+            self.assertEqual([c[1] for c in calls], ["overtone.settings.json"])
+            self.assertEqual(
+                (payload / "overtone.settings.json").read_bytes(),
+                b"new-settings",
+            )
+
+
 class FakeOvertoneLauncher:
     def __init__(self) -> None:
         self.deployed = False

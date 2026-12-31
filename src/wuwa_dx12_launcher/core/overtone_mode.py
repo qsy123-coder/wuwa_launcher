@@ -2088,6 +2088,8 @@ class OvertoneLauncher:
                 "occupant_changed",
                 "foreign_occupant",
                 "changed occupant",
+                "deployment conflict",
+                "resolve deployment",
                 "rename or remove",
                 "target is held",
                 "is held until",
@@ -2111,6 +2113,8 @@ class OvertoneLauncher:
             or "foreign_occupant" in value
             or "changed occupant" in value
             or "another tool's" in value
+            or "deployment conflict" in value
+            or "resolve deployment conflicts" in value
             or "rename or remove it" in value
         )
 
@@ -2230,6 +2234,216 @@ class OvertoneLauncher:
         )
         return True
 
+    def _local_release_index_text(self) -> str:
+        appdata = os.environ.get("APPDATA", "")
+        candidates: list[Path] = []
+        if appdata:
+            candidates.append(
+                Path(appdata) / "com.timbre.app" / "releases" / "kept.toml"
+            )
+        payload_dir = self._overtone_payload_dir()
+        if payload_dir is not None:
+            candidates.append(payload_dir / "kept.toml")
+        for candidate in candidates:
+            try:
+                if candidate.is_file():
+                    text = candidate.read_text(
+                        encoding="utf-8", errors="replace"
+                    )
+                    if text:
+                        return text
+            except OSError:
+                continue
+        return ""
+
+    def _clear_legacy_overtone_layout(self) -> bool:
+        """Remove old dxgi/version Overtone files blocking the 26.1231 layout."""
+        win64 = Path(self.game.win64)
+        changed = False
+        checks = (
+            ("dxgi.dll", lambda path: is_overtone_dxgi(path)),
+            (
+                "version.dll",
+                lambda path: is_overtone_file("overtone-start.dll", path),
+            ),
+        )
+        for name, predicate in checks:
+            target = win64 / name
+            try:
+                if target.is_file() and predicate(target):
+                    if self._clear_blocking_runtime_file(
+                        target, "legacy Overtone layout"
+                    ):
+                        changed = True
+            except OSError:
+                continue
+        return changed
+
+    def _repair_runtime_payload_file(
+        self,
+        payload_dir: Path,
+        entry: dict[str, object],
+        *,
+        route=None,
+    ) -> None:
+        from . import update_network
+
+        name = str(entry.get("name") or "")
+        url = str(entry.get("url") or "")
+        if not name or not url:
+            raise RuntimeError(f"运行时索引缺少文件地址：{name or '?'}")
+        dest = payload_dir / name
+        size = int(entry.get("size") or 0)
+        expected = str(entry.get("sha256") or "").lower()
+        startup_log.log(
+            f"overtone-native: 本地缺少 {name}（{size} bytes），"
+            "改由启动器镜像下载补齐"
+        )
+        update_network.download_file(
+            url,
+            dest,
+            sha256=expected,
+            size=size,
+            route=route,
+            timeout=300.0,
+        )
+        startup_log.log(f"overtone-native: 已补齐运行时文件 {name}")
+
+    def ensure_native_runtime_ready(
+        self, on_status: Callable[[str], None] | None = None
+    ) -> None:
+        """Check the local Overtone runtime before asking Timbre to deploy.
+
+        Timbre 26.1231 no longer updates the Overtone runtime from the
+        launcher's payload table in the same way: if the payload is from an
+        older release it tries to download files from ``dl.overtone.tools``
+        (404) and GitHub (often unreachable), hanging ``deploy_runtime`` until
+        IPC timeout.  If the installed runtime is behind the synced release
+        index, stop early and tell the user to click the update button.
+        Also repair the payload files Timbre needs for deployment
+        (``overtone.settings.json`` / ``dxcompiler.dll``) through the launcher's
+        official mirror if a concurrent Timbre restart consumed them.
+        """
+        appdata = os.environ.get("APPDATA", "")
+        if not appdata:
+            return
+        payload_dir = Path(appdata) / "Overtone" / "payload"
+        if not payload_dir.is_dir():
+            return
+        index_text = self._local_release_index_text()
+        if not index_text:
+            return
+        from . import update_network
+
+        latest_map = update_network.parse_latest_products(index_text)
+        latest_runtime = latest_map.get("runtime") or ""
+        fingerprints: dict[str, str] = {}
+        for name in update_network.RUNTIME_VERSION_FILES:
+            candidate = payload_dir / name
+            if candidate.is_file():
+                try:
+                    fingerprints[name] = update_network.sha256_file(
+                        candidate
+                    )
+                except OSError:
+                    pass
+        win64 = Path(self.game.win64)
+        for deployed, source_name in (
+            ("dxgi.dll", "overtone-dxgi.dll"),
+            ("d3d12.dll", "overtone-d3d12-runtime.dll"),
+        ):
+            candidate = win64 / deployed
+            if not candidate.is_file():
+                continue
+            if deployed == "d3d12.dll" and not is_overtone_d3d12_runtime(
+                candidate
+            ):
+                continue
+            try:
+                fingerprints[source_name] = update_network.sha256_file(
+                    candidate
+                )
+            except OSError:
+                pass
+        local_runtime = update_network.identify_runtime_version_from_files(
+            index_text, fingerprints
+        )
+        if not local_runtime:
+            local_runtime = update_network.read_runtime_changes_version(
+                payload_dir / "changes.toml"
+            )
+        if not local_runtime:
+            local_runtime = OVERTONE_VERSION
+        if (
+            latest_runtime
+            and local_runtime
+            and update_network.is_newer_version(
+                latest_runtime, local_runtime
+            )
+        ):
+            raise AppError(
+                ErrorCode.MODE_ASSET_MISSING,
+                "Overtone 运行时尚未更新"
+                f"（当前 {local_runtime} → 最新 {latest_runtime}）",
+                hint=(
+                    "请先点击界面顶栏带红点的「更新」按钮完成 Overtone "
+                    "运行时更新，再开始游戏；Timbre 已更新时旧运行时"
+                    "会尝试联网补包并导致部署超时"
+                ),
+            )
+        release = update_network.find_runtime_release(
+            index_text, local_runtime
+        ) or update_network.find_runtime_release(index_text)
+        if not release:
+            return
+        needed: list[dict[str, object]] = []
+        for entry in release.get("files") or []:
+            if not isinstance(entry, dict):
+                continue
+            name = str(entry.get("name") or "")
+            if name not in ("overtone.settings.json", "dxcompiler.dll"):
+                continue
+            expected = str(entry.get("sha256") or "").lower()
+            dest = payload_dir / name
+            ok = False
+            if dest.is_file() and expected:
+                try:
+                    ok = (
+                        update_network.sha256_file(dest).lower()
+                        == expected
+                    )
+                except OSError:
+                    ok = False
+            if not ok:
+                needed.append(entry)
+        if not needed:
+            return
+        if on_status:
+            on_status(
+                "正在补齐 Overtone 运行时文件："
+                + ", ".join(str(e.get("name")) for e in needed)
+            )
+        route = None
+        try:
+            route = update_network.choose_network_route(force=True)
+        except Exception:
+            route = None
+        for entry in needed:
+            try:
+                self._repair_runtime_payload_file(
+                    payload_dir, entry, route=route
+                )
+            except Exception as exc:  # noqa: BLE001
+                raise AppError(
+                    ErrorCode.MODE_ASSET_MISSING,
+                    f"Overtone 运行时文件缺失且无法补齐：{entry.get('name')}",
+                    hint=(
+                        "请点击顶栏「更新」重新下载 Overtone 运行时，"
+                        "或检查网络后重试"
+                    ),
+                    detail=str(exc),
+                ) from exc
+
     def _call_native_deploy(
         self,
         service,
@@ -2266,6 +2480,11 @@ class OvertoneLauncher:
                                 )
                                 or cleared
                             )
+                        if (
+                            not cleared
+                            and self._is_occupant_text(text)
+                        ):
+                            cleared = self._clear_legacy_overtone_layout()
                         if attempt == 0 or attempt % 4 == 0:
                             startup_log.log(
                                 "overtone-native: Timbre deploy_runtime 暂不可用"
@@ -2287,6 +2506,19 @@ class OvertoneLauncher:
                         or cleared
                     )
                 if cleared:
+                    time.sleep(0.2)
+                    continue
+            if (
+                isinstance(steps, list)
+                and any(
+                    isinstance(step, dict)
+                    and self._is_occupant_text(step.get("label"))
+                    for step in steps
+                )
+                and not blocked
+                and attempt + 1 < int(attempts)
+            ):
+                if self._clear_legacy_overtone_layout():
                     time.sleep(0.2)
                     continue
             return steps
@@ -2504,6 +2736,7 @@ class OvertoneLauncher:
         self.native_provision(on_status)
         service = self.native_service()
         self._upgrade_legacy_library_descriptions(service)
+        self.ensure_native_runtime_ready(on_status)
         try:
             steps = self._call_native_deploy(service, on_status)
         except TimbreError as exc:
@@ -2515,6 +2748,11 @@ class OvertoneLauncher:
                 hint = (
                     "游戏目录里的旧版/其他程序 Overtone 运行时文件阻挡了部署；"
                     "已尝试备份并清理，如仍失败请关闭占用程序后重启启动器"
+                )
+            elif "TimbreUnavailable" in detail_text or "超时或连接断开" in detail_text or "timed out" in detail_text.lower():
+                hint = (
+                    "Timbre 部署超时或连接断开（可能在联网补下缺失的运行时文件）；"
+                    "请先点击顶栏「更新」补齐 Overtone 运行时，再重启启动器重试"
                 )
             elif "no Wuthering Waves install is set" in detail_text:
                 hint = (
@@ -2791,6 +3029,7 @@ class OvertoneLauncher:
             on_status("正在通过 Timbre 原生后端部署并启动 Wuthering Waves ...")
         steps: object = None
         play_error: Exception | None = None
+        self.ensure_native_runtime_ready(on_status)
         try:
             steps = self._call_native_deploy(service, on_status)
         except TimbreError as exc:
@@ -2804,6 +3043,11 @@ class OvertoneLauncher:
                 hint = (
                     "游戏目录里的旧版/其他程序 Overtone 运行时文件阻挡了部署；"
                     "已尝试备份并清理，如仍失败请关闭占用程序后重启启动器"
+                )
+            elif "TimbreUnavailable" in detail_text or "超时或连接断开" in detail_text or "timed out" in detail_text.lower():
+                hint = (
+                    "Timbre 部署超时或连接断开（可能在联网补下缺失的运行时文件）；"
+                    "请先点击顶栏「更新」补齐 Overtone 运行时，再重启启动器重试"
                 )
             elif "no Wuthering Waves install is set" in detail_text:
                 hint = (
