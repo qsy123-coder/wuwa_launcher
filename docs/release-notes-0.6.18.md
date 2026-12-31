@@ -19,6 +19,14 @@ ReShade 6.8+ Full Add-on，并运行 Lecram **DLSS5 NR v11**（build v15.6.67，
   `overtone_dlss5_generation`（`auto|20-30-40|50|off`）、
   `overtone_mfg_unlock`（默认 true）。
 
+### DLSS 面板默认快捷键改为小键盘 Insert
+
+DLSS 5 NR 面板走 ReShade 覆盖层打开，而 Overtone 自己的覆盖层也用 Home，两者会抢键。
+现在 Overtone / DX12 的 `ReShade.ini` 种子默认写入 `[INPUT] KeyOverlay=45,0,0,0`
+（Insert，小键盘 NumLock 关闭时按 Insert/Numpad 0），不再使用 Home；
+旧版本生成的 `KeyOverlay=36,0,0,0` 会在启动/切换 Overtone 时自动迁移为 Insert，
+用户自己改过的其它按键保持不变。
+
 ### 模式切换与冲突隔离
 
 - 原生 Timbre 部署链路（`native_deploy`、`_launch_native`、`_switch_native_overtone`）
@@ -35,7 +43,7 @@ ReShade 6.8+ Full Add-on，并运行 Lecram **DLSS5 NR v11**（build v15.6.67，
 
 ## 验证
 
-- 单元测试：684 个全部通过（新增 `tests/test_overtone_dlss5.py` 13 个用例 +
+- 单元测试：686 个全部通过（新增 `tests/test_overtone_dlss5.py` 15 个用例 +
   `tests/test_build_payload.py` 1 个用例：代际选择、MFG 开关、extras plan/幂等部署、
   ReShade.ini 保留、DX11/DX12 清理、原生切换接线、payload 打包）。
 - payload 构建：`dlss5-nr: 5/5 files` 写入 `payload\dlss5-nr\` 并进入

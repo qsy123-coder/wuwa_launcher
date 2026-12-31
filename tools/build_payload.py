@@ -369,7 +369,7 @@ def build_payload(
     else:
         print("WARNING: no wwmi_dx12 source found; DX12 will be unavailable", file=sys.stderr)
     (dx12 / "ReShade.ini").write_text(
-        "[GENERAL]\nPerformanceMode=0\n\n[ADDON]\nAddonPath=.\n\n[INPUT]\nKeyOverlay=36,0,0,0\n",
+        "[GENERAL]\nPerformanceMode=0\n\n[ADDON]\nAddonPath=.\n\n[INPUT]\nKeyOverlay=45,0,0,0\n",
         encoding="utf-8",
     )
 

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import shutil
 import tempfile
 import time
@@ -65,10 +66,14 @@ OVERTONE_DLSS5_CONFLICTS = (
     "MFGAdaUnlock.dmp",
     "d3d12.reshade.dll",
 )
+# ReShade overlay key for the DLSS 5 NR panel: Insert on the numeric keypad
+# (VK_INSERT 0x2D = 45, NumLock off).  Home (36) is Overtone's own overlay key,
+# so the old seed made the two overlays fight over the same key.
+DLSS_PANEL_HOTKEY = "45,0,0,0"
 OVERTONE_RESHADE_INI = (
     "[GENERAL]\nPerformanceMode=0\n\n"
     "[ADDON]\nAddonPath=.\n\n"
-    "[INPUT]\nKeyOverlay=36,0,0,0\n"
+    f"[INPUT]\nKeyOverlay={DLSS_PANEL_HOTKEY}\n"
 )
 
 DX12_REMOVE_FILES = [
@@ -207,6 +212,67 @@ class ModePlan:
         return [item.target for item in self.files]
 
 
+_KEY_OVERLAY_HOME_RE = re.compile(
+    r"^(\s*KeyOverlay\s*=\s*)36(\s*,\s*0\s*,\s*0\s*,\s*0\s*)$", re.IGNORECASE
+)
+
+
+def migrate_dlss_hotkey(path: Path | str) -> bool:
+    """Move a stock Home (36) ReShade overlay key to Insert (45).
+
+    Only the untouched launcher seed ``KeyOverlay=36,0,0,0`` is rewritten;
+    a user-chosen key is left alone.  Overtone uses Home for its own overlay,
+    so the DLSS 5 NR panel must not open on the same key.
+    """
+    target = Path(path)
+    try:
+        raw = target.read_bytes()
+    except OSError:
+        return False
+    bom = raw.startswith(b"\xef\xbb\xbf")
+    text = raw.decode("utf-8-sig", errors="replace")
+    lines = text.splitlines(keepends=True)
+    section = ""
+    changed = False
+    for index, line in enumerate(lines):
+        body = line.rstrip("\r\n")
+        ending = line[len(body):]
+        stripped = body.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            section = stripped[1:-1].strip().lower()
+            continue
+        if section != "input":
+            continue
+        updated = _KEY_OVERLAY_HOME_RE.sub(r"\g<1>45\g<2>", body)
+        if updated != body:
+            lines[index] = updated + ending
+            changed = True
+    if not changed:
+        return False
+    data = "".join(lines).encode("utf-8")
+    if bom:
+        data = b"\xef\xbb\xbf" + data
+    set_readonly(target, False)
+    handle = tempfile.NamedTemporaryFile(
+        "wb", dir=str(target.parent), prefix=f".{target.name}-", suffix=".tmp", delete=False
+    )
+    temp_path = Path(handle.name)
+    try:
+        with handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp_path, target)
+    finally:
+        if temp_path.exists():
+            try:
+                temp_path.unlink()
+            except OSError:
+                pass
+    startup_log.log(f"dlss5-nr: 已将 ReShade 面板快捷键从 Home 改为 Insert: {target}")
+    return True
+
+
 class ModeAssetStore:
     """Frozen DX11 baseline plus DX12 WWMI-DX12/ReShade asset set."""
 
@@ -314,6 +380,7 @@ class ModeAssetStore:
                 pass
         self._ensure_baseline()
         self._ensure_dx12()
+        migrate_dlss_hotkey(self.game.win64 / "ReShade.ini")
 
     # ---------------------------------------------------------------- overtone
     def _overtone_staged(self) -> bool:
@@ -545,7 +612,7 @@ class ModeAssetStore:
 
         if not (self.dx12 / "ReShade.ini").is_file():
             (self.dx12 / "ReShade.ini").write_text(
-                "[GENERAL]\nPerformanceMode=0\n\n[ADDON]\nAddonPath=.\n\n[INPUT]\nKeyOverlay=36,0,0,0\n",
+                "[GENERAL]\nPerformanceMode=0\n\n[ADDON]\nAddonPath=.\n\n[INPUT]\nKeyOverlay=45,0,0,0\n",
                 encoding="utf-8",
             )
         if not (self.dx12 / "wwmi_dx12.ini").is_file():
@@ -969,6 +1036,7 @@ class ModeAssetStore:
                 startup_log.log(
                     f"overtone-dlss5: 写入失败 {target}: {exc}", "WARNING"
                 )
+        migrate_dlss_hotkey(win64 / "ReShade.ini")
         if changed:
             startup_log.log(
                 "overtone-dlss5: 已补齐受管文件: " + ", ".join(changed)
