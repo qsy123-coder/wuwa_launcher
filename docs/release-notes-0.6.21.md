@@ -1,6 +1,6 @@
-# 鸣潮 DX11 / DX12 三模式启动器 v0.6.21（修复原生 GLB Mod / 包装层导入失败）
+# 鸣潮 DX11 / DX12 三模式启动器 v0.6.21（修复原生 GLB Mod 导入 / 适配 Overtone 26.1231 更新）
 
-发布日期：2026-12-31
+发布日期：2027-01-01
 
 ## 一、问题定位（诊断包 WuWaDiagnostics-小衍-20261231-191152）
 
@@ -46,7 +46,8 @@
   `Pack/.JASM_ModConfig.json` + `Pack/Mods/character/feixue/绯雪-皇家织锦 v2.2 by joyshockly/model.glb`）
   实测 `install_dropped`：`installed=['character\feixue\绯雪-皇家织锦 v2.2 by joyshockly'] errors=[]`。
 - 打包版 0.6.21 真机验收：`WuWaLauncher-Standard.exe --portable-check` 返回 0；隔离配置启动 GUI 窗口标题 `鸣潮 DX11 / DX12 三模式启动器  v0.6.21`，关闭后 `last-run.json` 为 `phase=exit, code=0`。
-- 完整包：`dist\WuWaLauncher-portable-0.6.21-20261231a.zip`（SHA-256 `7619f52f7f1ea74ac4c98f89eb0bebad46a70ce11587cbfc77f1c84ce89ac1f9`）。
+- 本轮补丁包：`dist\WuWaLauncher-Standard-0.6.21-patch.zip`（SHA-256 `42db1c5b1f7149ecff5452e1748298ce2285e6223c7ee4f8677ce43bf0b7a291`，exe SHA-256 `300ba67d473ee3533c4a6ed1c7078109af03516137595109ffc25442deb26ea9`）；只替换 `WuWaLauncher-Standard.exe`，payload/data 保留。已发布到隔离更新服务器（manifest `version=0.6.21`）。
+- 新补丁 exe 实机：`--portable-check` 返回 0；隔离环境按 `0.6.20 → 0.6.21` 检查更新清单成功，补丁包解包后 exe SHA-256 与清单一致。
 
 ## 四、追加修复：Overtone / Timbre 26.1231 更新后问题
 
