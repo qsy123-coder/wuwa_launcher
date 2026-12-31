@@ -126,6 +126,57 @@ def _single_wrapper_target(root: Path, mod_root: Path) -> Path | None:
     return Path(parts[0])
 
 
+def _tree_summary(root: Path, limit: int = 32) -> str:
+    """Compact extracted-tree description for diagnosing unrecognized packs."""
+    entries: list[str] = []
+    try:
+        for item in sorted(root.rglob("*"), key=lambda p: str(p).lower()):
+            try:
+                relative = item.relative_to(root).as_posix()
+            except ValueError:
+                continue
+            if len(entries) >= limit:
+                entries.append("...")
+                break
+            if item.is_dir():
+                entries.append(relative + "/")
+            else:
+                entries.append(relative)
+    except OSError:
+        pass
+    return ", ".join(entries) if entries else "<empty>"
+
+
+def _maybe_extract_inner_archive(work_dir: Path) -> Path | None:
+    """Some SFX wrappers only contain one inner zip/rar/7z Mod archive."""
+    try:
+        candidates = sorted(
+            (
+                item
+                for item in work_dir.rglob("*")
+                if item.is_file()
+                and item.suffix.lower() in _ARCHIVE_SUFFIXES
+                and not item.name.startswith(".")
+            ),
+            key=lambda p: str(p).lower(),
+        )
+    except OSError:
+        return None
+    if len(candidates) != 1:
+        return None
+    nested = work_dir / "_nested"
+    try:
+        extract_archive(candidates[0], nested)
+    except ArchiveExtractionError as exc:
+        startup_log.log(
+            f"mod-installer: 内层压缩包 {candidates[0].name} 解压失败 "
+            f"reason={exc.reason.value}: {exc}",
+            "WARNING",
+        )
+        return None
+    return nested
+
+
 def _collect_targets(root: Path, default_name: str) -> list[tuple[Path, Path]]:
     """Mod roots inside *root* with their destination relative to the library."""
     if _is_mod_dir(root):
@@ -293,6 +344,19 @@ def install_dropped(
                 on_status(f"正在安装 {source.name} ...")
             targets = _collect_targets(work_dir, source.stem)
             if not targets:
+                nested_dir = _maybe_extract_inner_archive(work_dir)
+                if nested_dir is not None:
+                    startup_log.log(
+                        f"mod-installer: {source.name} 含单个内层压缩包，"
+                        "继续解包查找 Mod 根"
+                    )
+                    targets = _collect_targets(nested_dir, source.stem)
+            if not targets:
+                startup_log.log(
+                    f"mod-installer: {source.name} 解出内容未识别到 Mod 根: "
+                    + _tree_summary(work_dir),
+                    "WARNING",
+                )
                 report.errors.append(
                     f"{source.name}：压缩包里没有找到 Mod 文件夹"
                     "（缺 mod.ini / overtone.mod.toml / model.glb）"

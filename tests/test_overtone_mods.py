@@ -670,6 +670,35 @@ class InstallerWrapperTests(unittest.TestCase):
             )
             self.assertEqual(iter_mod_roots(root), [nested])
 
+    def test_wrapper_with_native_glb_mods_is_not_a_mod_root(self) -> None:
+        """A GLB-only native Mod under a JASM wrapper must still be found."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            wrapper = root / "character" / "feixue" / "皇家织锦"
+            nested = wrapper / "Mods" / "character" / "feixue" / "NativeMod"
+            nested.mkdir(parents=True)
+            (wrapper / ".JASM_ModConfig.json").write_text("{}", encoding="utf-8")
+            (nested / "model.glb").write_bytes(b"glTF")
+            (nested / "textures").mkdir()
+            self.assertEqual(iter_mod_roots(root), [nested])
+
+    def test_native_glb_root_with_mods_subfolder_is_a_mod_root(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            mod = root / "character" / "feixue" / "NativeMod"
+            (mod / "Mods" / "extra").mkdir(parents=True)
+            (mod / ".JASM_ModConfig.json").write_text("{}", encoding="utf-8")
+            (mod / "model.glb").write_bytes(b"glTF")
+            self.assertEqual(iter_mod_roots(root), [mod])
+
+    def test_nested_glb_mod_without_any_ini_is_a_root(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            mod = root / "Pack" / "NativeMod"
+            mod.mkdir(parents=True)
+            (mod / "model.glb").write_bytes(b"glTF")
+            self.assertEqual(iter_mod_roots(root), [mod])
+
     def test_helper_folder_without_mods_stays_a_root(self) -> None:
         """RabbitFX/UID helpers are roots; Timbre reports them undescribable."""
         with tempfile.TemporaryDirectory() as tmp:

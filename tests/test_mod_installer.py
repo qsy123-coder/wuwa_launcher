@@ -136,6 +136,60 @@ class InstallDroppedTests(unittest.TestCase):
             saved = list(backups.rglob("old.txt"))
             self.assertEqual(len(saved), 1)
 
+    def test_zip_with_nested_glb_mod_without_ini(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            library = base / "Mods"
+            library.mkdir()
+            archive = make_zip(
+                base / "NativePack.zip",
+                {
+                    "NativeMod/model.glb": b"glTF",
+                    "NativeMod/textures/a.dds": b"DDS",
+                },
+            )
+            report = install_dropped([archive], library)
+            self.assertEqual(report.errors, [])
+            self.assertEqual(report.installed, ["NativeMod"])
+            self.assertTrue((library / "NativeMod" / "model.glb").is_file())
+
+    def test_jasm_wrapper_with_native_glb_mod_installs_mod_tree(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            library = base / "Mods"
+            library.mkdir()
+            archive = make_zip(
+                base / "WrapperPack.zip",
+                {
+                    "Pack/.JASM_ModConfig.json": b"{}",
+                    "Pack/Mods/character/feixue/NativeMod/model.glb": b"glTF",
+                    "Pack/Mods/character/feixue/NativeMod/a.dds": b"DDS",
+                },
+            )
+            report = install_dropped([archive], library)
+            self.assertEqual(report.errors, [])
+            self.assertTrue(
+                (library / "character" / "feixue" / "NativeMod" / "model.glb").is_file()
+            )
+
+    def test_zip_wrapping_single_inner_zip_is_extracted_once(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            library = base / "Mods"
+            library.mkdir()
+            inner = make_zip(
+                base / "inner.zip",
+                {"InnerMod/mod.ini": b"[TextureOverride]\n"},
+            )
+            outer = make_zip(
+                base / "Outer.exe",
+                {"payload.zip": inner.read_bytes()},
+            )
+            report = install_dropped([outer], library)
+            self.assertEqual(report.errors, [])
+            self.assertEqual(report.installed, ["InnerMod"])
+            self.assertTrue((library / "InnerMod" / "mod.ini").is_file())
+
     def test_archive_without_mod_reports_error(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)

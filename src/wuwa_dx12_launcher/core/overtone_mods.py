@@ -174,6 +174,7 @@ def _looks_like_mod(path: Path) -> bool:
         (path / JASM_CONFIG).is_file()
         or (path / MOD_TOML).is_file()
         or (path / "mod.ini").is_file()
+        or (path / "model.glb").is_file()
         or has_mod_ini(path)
     )
 
@@ -189,6 +190,8 @@ def _is_installer_wrapper(path: Path) -> bool:
     root: Timbre will report it as undescribable once and it stays out of
     the profile.
     """
+    if (path / "model.glb").is_file():
+        return False
     if not (path / JASM_CONFIG).is_file():
         return False
     if (path / MOD_TOML).is_file() or has_mod_ini(path):
