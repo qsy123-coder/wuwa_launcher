@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Callable
 
 import customtkinter as ctk
 
+from .. import __version__
 from ..core.conflict import find_conflict_files, move_conflicts
 from ..core.diagnostics import get_logger, log_error, log_report
 from ..core.errors import AppError, ErrorCode
@@ -428,6 +429,13 @@ class LaunchPage(tk.Canvas):
         self._update_spin_job = None
         self._update_latest_note = ""
         self._update_note_job = None
+        self._launcher_update_checking = False
+        self._launcher_update_check_manual = False
+        self._launcher_update_checked_once = False
+        self._launcher_update_info = None
+        self._launcher_updating = False
+        self._launcher_update_prompted_for = ""
+        self._launcher_update_prompt_job = None
         self._post = make_threadsafe_post(self)
 
         initial = "overtone" if self._overtone_only else (
@@ -456,6 +464,9 @@ class LaunchPage(tk.Canvas):
             pass
         self.after(1, self._prepare)
         self.after(1400, self._check_updates_async)
+        self.after(1600, self._cleanup_old_launcher)
+        self.after(2200, self._flush_failure_reports)
+        self.after(2600, self._check_launcher_update_async)
 
     # ---------------------------------------------------------------- widgets
     def _build(self) -> None:
@@ -2162,6 +2173,337 @@ class LaunchPage(tk.Canvas):
             pass
         self._set_status(f"更新失败：{exc}")
 
+    # ------------------------------------------------------ failure report
+    def _report_launch_failure(self, exc: Exception) -> None:
+        """Upload logs when the second launch mode (DX12 Overtone) fails."""
+        try:
+            config = self.app.config
+            if not bool(getattr(config, "failure_report_enabled", True)):
+                return
+            base = str(getattr(config, "remote_base_url", "") or "")
+            if not base:
+                return
+            from ..core import failure_report
+
+            logs_dir = getattr(getattr(self.app, "paths", None), "logs", None)
+            failure_report.report_launch_failure_async(
+                exc,
+                target="overtone",
+                trigger="start_failed",
+                app=self.app,
+                base_url=base,
+                version=__version__,
+                logs_dir=logs_dir,
+            )
+        except Exception as report_exc:  # noqa: BLE001
+            try:
+                self._log.warning("上报 Overtone 启动失败日志出错: %s", report_exc)
+            except Exception:
+                pass
+
+    def _flush_failure_reports(self) -> None:
+        try:
+            config = self.app.config
+            if not bool(getattr(config, "failure_report_enabled", True)):
+                return
+            base = str(getattr(config, "remote_base_url", "") or "")
+            if not base:
+                return
+            from ..core import failure_report
+
+            logs_dir = getattr(getattr(self.app, "paths", None), "logs", None)
+            failure_report.flush_pending_reports_async(
+                base, logs_dir=logs_dir
+            )
+        except Exception:
+            pass
+
+    def _cleanup_old_launcher(self) -> None:
+        try:
+            from ..core import launcher_update
+
+            launcher_update.cleanup_old_executable()
+        except Exception:
+            pass
+
+    # ------------------------------------------------------- launcher update
+    def _check_launcher_update_async(
+        self, force: bool = False, manual: bool = False
+    ) -> None:
+        if self._launcher_update_checking or self._launcher_updating:
+            return
+        if not (force or manual) and getattr(
+            self, "_launcher_update_checked_once", False
+        ):
+            return
+        if not self._alive():
+            return
+        if not bool(getattr(self.app.config, "launcher_update_enabled", True)):
+            return
+        base = str(getattr(self.app.config, "remote_base_url", "") or "")
+        if not base:
+            return
+        from ..core import launcher_update
+
+        exe = launcher_update.launcher_executable_path()
+        if exe is None:
+            if manual:
+                self._set_status("当前不是打包版启动器，无法自动下载补丁更新。")
+            return
+        if force or manual:
+            self._launcher_update_prompted_for = ""
+        self._launcher_update_checking = True
+        self._launcher_update_checked_once = True
+        self._launcher_update_check_manual = bool(manual or force)
+        try:
+            from ..core import startup_log
+
+            startup_log.log(
+                "launcher-update: 开始检查启动器更新 "
+                f"current={__version__} exe={exe.name}"
+            )
+        except Exception:
+            pass
+
+        def job():
+            return launcher_update.check_for_update(
+                base, __version__, exe.name
+            )
+
+        self._thread(
+            job,
+            self._launcher_update_checked,
+            self._launcher_update_check_failed,
+        )
+
+    def _launcher_update_checked(self, info) -> None:
+        self._launcher_update_checking = False
+        if not self._alive():
+            return
+        if info is None:
+            try:
+                from ..core import startup_log
+
+                startup_log.log(
+                    f"launcher-update: 当前已是最新版本 {__version__}"
+                )
+            except Exception:
+                pass
+            if self._launcher_update_check_manual:
+                self._set_status(f"启动器已是最新版本 v{__version__}")
+            return
+        self._launcher_update_info = info
+        try:
+            from ..core import startup_log
+
+            startup_log.log(
+                f"launcher-update: 发现启动器新版本 {info.version} "
+                f"（当前 {__version__}）"
+            )
+        except Exception:
+            pass
+        self._schedule_launcher_update_prompt(0)
+
+    def _launcher_update_check_failed(self, exc: Exception) -> None:
+        self._launcher_update_checking = False
+        try:
+            from ..core import startup_log
+
+            startup_log.log(
+                f"launcher-update: 检查失败: {exc}", "WARNING"
+            )
+        except Exception:
+            pass
+        if (
+            not self._alive()
+            or not self._launcher_update_check_manual
+        ):
+            return
+        self._set_status(f"检查启动器更新失败：{exc}")
+
+    def _schedule_launcher_update_prompt(self, delay: int = 400) -> None:
+        try:
+            previous = getattr(self, "_launcher_update_prompt_job", None)
+            if previous:
+                try:
+                    self.after_cancel(previous)
+                except Exception:
+                    pass
+            self._launcher_update_prompt_job = self.after(
+                max(0, int(delay)), self._prompt_launcher_update
+            )
+        except Exception:
+            self._prompt_launcher_update()
+
+    def _prompt_launcher_update(self) -> None:
+        self._launcher_update_prompt_job = None
+        info = self._launcher_update_info
+        if (
+            info is None
+            or not self._alive()
+            or self._launcher_updating
+        ):
+            return
+        if not self._alive():
+            return
+        if self._busy or self._updating:
+            self._schedule_launcher_update_prompt(1200)
+            return
+        if not getattr(self.window, "_revealed", True):
+            self._schedule_launcher_update_prompt(350)
+            return
+        modal_depth = int(getattr(self.window, "_modal_depth", 0) or 0)
+        modal_canvas = getattr(self.window, "_modal_canvas", None)
+        if modal_depth > 0 or bool(
+            getattr(modal_canvas, "active", False)
+        ):
+            self._schedule_launcher_update_prompt(800)
+            return
+        if self._launcher_update_prompted_for == info.version:
+            return
+        self._launcher_update_prompted_for = info.version
+        notes = str(info.notes or "").strip()
+        prompt_lines = [
+            f"当前版本：v{__version__}",
+            f"新版本：v{info.version}",
+        ]
+        if notes:
+            prompt_lines.append("")
+            prompt_lines.append(notes[:1200])
+        prompt_lines.append("")
+        prompt_lines.append(
+            "将自动下载补丁包并替换当前启动器，完成后自动重启。现在更新吗？"
+        )
+        if ask_confirm(
+            self,
+            f"发现启动器新版本 v{info.version}",
+            chr(10).join(prompt_lines),
+            confirm_text="立即更新",
+            cancel_text="稍后",
+        ):
+            self._start_launcher_update()
+        else:
+            self._set_status(
+                f"发现启动器新版本 v{info.version}，可点右上角刷新重新检查。"
+            )
+
+    def _start_launcher_update(self) -> bool:
+        if self._launcher_updating:
+            return False
+        info = self._launcher_update_info
+        if info is None or not self._alive():
+            return False
+        if self._busy or self._updating:
+            self._set_status("当前有任务进行中，完成后再更新启动器。")
+            self._schedule_launcher_update_prompt(1200)
+            return False
+        self._launcher_updating = True
+        self._set_busy(True, f"正在下载启动器补丁 v{info.version} ...")
+        self.primary.configure(
+            text="正在更新启动器 ...", state="disabled"
+        )
+
+        def on_progress(current, total, message=""):
+            try:
+                c, t, m = int(current), int(total), str(message)
+            except Exception:
+                return
+            self._post(
+                lambda: self._apply_install_progress(c, t, m)
+            )
+
+        def job():
+            from ..core import launcher_update
+
+            return launcher_update.install_patch(
+                info, progress=on_progress
+            )
+
+        self._thread(
+            job,
+            self._launcher_update_done,
+            self._launcher_update_failed,
+        )
+        return True
+
+    def _launcher_update_done(self, result) -> None:
+        self._launcher_update_checking = False
+        if not isinstance(result, dict) or not result.get("exe"):
+            self._launcher_update_failed(RuntimeError("更新结果无效"))
+            return
+        exe = str(result.get("exe") or "")
+        version = str(result.get("version") or "")
+        try:
+            self._set_busy(False)
+        except Exception:
+            pass
+        self._launcher_update_info = None
+        if not self._alive():
+            return
+        self._set_status(
+            f"启动器已更新到 v{version}，正在重启 ..."
+        )
+        try:
+            mutex = getattr(self.app, "app_mutex", None)
+            if mutex is not None:
+                try:
+                    mutex.close()
+                except Exception:
+                    pass
+                try:
+                    self.app.app_mutex = None
+                except Exception:
+                    pass
+            from ..core import launcher_update, startup_log
+
+            script = str(result.get("swap_script") or "")
+            if script:
+                pid = launcher_update.schedule_swap_script(script)
+                startup_log.log(
+                    f"launcher-update: 已安排退出后替换并重启 pid={pid} "
+                    f"script={Path(script).name} version={version}"
+                )
+            else:
+                pid = launcher_update.restart_launcher(exe)
+                startup_log.log(
+                    f"launcher-update: 已启动新版本 pid={pid} exe={exe}"
+                )
+        except Exception as exc:  # noqa: BLE001
+            self._launcher_update_failed(exc)
+            return
+        try:
+            self.app.save_config()
+        except Exception:
+            pass
+        try:
+            self.after(350, self.window._close)
+        except Exception:
+            try:
+                self.window._close()
+            except Exception:
+                pass
+
+    def _launcher_update_failed(self, exc: Exception) -> None:
+        self._launcher_update_checking = False
+        self._launcher_updating = False
+        self._launcher_update_prompted_for = ""
+        if not self._alive():
+            return
+        try:
+            self._set_busy(False)
+        except Exception:
+            pass
+        try:
+            self.primary.configure(
+                text=self._start_text(self.mode_var.get()),
+                state="normal",
+                command=self._on_start,
+            )
+        except Exception:
+            pass
+        self._set_status(f"启动器更新失败：{exc}")
+        self._set_banner(f"启动器更新失败：{exc}", "error")
+
     def _set_busy(self, busy: bool, text: str | None = None) -> None:
         self._busy = busy
         if not self._alive():
@@ -2287,6 +2629,7 @@ class LaunchPage(tk.Canvas):
             )
             self._set_status("未检测到 WWMI 目录，请在设置里选择。")
         self.after(400, self._check_updates_async)
+        self.after(700, self._check_launcher_update_async)
         try:
             self.window.reveal()
         except Exception:
@@ -2864,6 +3207,8 @@ class LaunchPage(tk.Canvas):
             self.app.disable_key_menu()
 
     def _start_failed(self, exc: Exception, target: str) -> None:
+        if target == "overtone":
+            self._report_launch_failure(exc)
         if getattr(exc, "code", None) in {
             ErrorCode.ADMIN_REQUIRED,
             ErrorCode.ELEVATION_REQUIRED,
@@ -3027,6 +3372,15 @@ class LaunchPage(tk.Canvas):
         if not self._busy:
             try:
                 self.after(0, lambda: self._check_updates_async(force=True))
+            except Exception:
+                pass
+            try:
+                self.after(
+                    0,
+                    lambda: self._check_launcher_update_async(
+                        force=True, manual=True
+                    ),
+                )
             except Exception:
                 pass
         if self._busy:

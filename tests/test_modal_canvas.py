@@ -116,6 +116,21 @@ class ModalCanvasWidgetTests(unittest.TestCase):
         self.assertEqual(canvas._decided.get(), 1)
         canvas._hide()
 
+    def test_return_key_confirms_only_when_configured(self):
+        root = self._root()
+        canvas = ModalCanvas(root)
+        buttons = [ModalButton("取消", False), ModalButton("确定", True, variant="primary")]
+        canvas._open("标题", "正文", buttons, cancel_value=False, return_value=True)
+        canvas._on_return()
+        self.assertEqual(canvas._value, True)
+        self.assertEqual(canvas._decided.get(), 1)
+        canvas._hide()
+        canvas._open("标题", "正文", buttons, cancel_value=False)
+        canvas._on_return()
+        self.assertTrue(canvas.active)
+        self.assertEqual(canvas._decided.get(), 0)
+        canvas._hide()
+
     def test_hover_inverts_primary_button_colors(self):
         root = self._root()
         canvas = ModalCanvas(root)

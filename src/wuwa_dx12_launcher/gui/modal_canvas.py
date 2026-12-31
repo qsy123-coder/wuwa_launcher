@@ -18,6 +18,7 @@ from . import theme as T
 _DEFAULT_TITLE_FONT = ("Microsoft YaHei UI", 18, "bold")
 _DEFAULT_BODY_FONT = ("Microsoft YaHei UI", 15)
 _DEFAULT_BUTTON_FONT = ("Microsoft YaHei UI", 15, "bold")
+_UNSET = object()
 
 
 class ModalButton:
@@ -71,6 +72,8 @@ class ModalCanvas(tk.Canvas):
         self.bind("<Motion>", self._on_motion)
         self.bind("<Leave>", self._on_leave)
         self.bind("<Escape>", self._on_escape)
+        self.bind("<Return>", self._on_return)
+        self.bind("<KP_Enter>", self._on_return)
         self.bind("<Configure>", self._on_configure)
 
     # ------------------------------------------------------------------ api
@@ -96,6 +99,7 @@ class ModalCanvas(tk.Canvas):
         card_width: int = 560,
         wrap: int = 500,
         cancel_value: Any = None,
+        return_value: Any = _UNSET,
     ) -> bool:
         """Prepare and show the modal surface without blocking."""
         if self._active:
@@ -115,6 +119,7 @@ class ModalCanvas(tk.Canvas):
             "buttons": list(buttons),
             "card_width": max(240, int(card_width)),
             "wrap": max(120, int(wrap)),
+            "return_value": return_value,
         }
         self._decided = tk.IntVar(master=self, value=0)
         self.delete("all")
@@ -139,6 +144,7 @@ class ModalCanvas(tk.Canvas):
         card_width: int = 560,
         wrap: int = 500,
         cancel_value: Any = None,
+        return_value: Any = _UNSET,
     ) -> Any:
         """Show the modal and block the caller until a button/Escape is used."""
         if not self._open(
@@ -148,6 +154,7 @@ class ModalCanvas(tk.Canvas):
             card_width=card_width,
             wrap=wrap,
             cancel_value=cancel_value,
+            return_value=return_value,
         ):
             return None
         try:
@@ -377,6 +384,13 @@ class ModalCanvas(tk.Canvas):
     def _on_escape(self, _event=None) -> None:
         if self._active:
             self._finish(self._cancel_value)
+
+    def _on_return(self, _event=None) -> None:
+        if not self._active:
+            return
+        value = self._spec.get("return_value", _UNSET)
+        if value is not _UNSET:
+            self._finish(value)
 
     def _finish(self, value: Any) -> None:
         if not self._active:

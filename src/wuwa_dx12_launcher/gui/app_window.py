@@ -965,6 +965,7 @@ class AppWindow(ctk.CTk):
                 card_width=520,
                 wrap=460,
                 cancel_value=False,
+                return_value=True,
             )
             return bool(result)
         finally:

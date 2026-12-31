@@ -91,6 +91,11 @@ class AppConfig:
     skip_payload_verify_for: str = ""
     update_base_url: str = "https://CDN_BASE_URL/wuwa/"
     auto_check_update: bool = True
+    # Isolated WuWa network service (Tencent host, nginx prefix /wuwa/):
+    # failure log uploads for the second launch mode and launcher patch updates.
+    remote_base_url: str = "https://43-135-10-175.sslip.io/wuwa/"
+    failure_report_enabled: bool = True
+    launcher_update_enabled: bool = True
     advanced_ui: bool = False
     use_bundled_xxmi: bool = False
     # On by default since 0.2.31: the swap-chain proxy fixed the Smooth Motion
@@ -222,6 +227,8 @@ class AppConfig:
                 "portable",
                 "bootstrapped",
                 "auto_check_update",
+                "failure_report_enabled",
+                "launcher_update_enabled",
                 "advanced_ui",
                 "use_bundled_xxmi",
                 "overtone_allow_drift",
