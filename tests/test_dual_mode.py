@@ -203,11 +203,31 @@ class Dx11OvertoneBaselineTests(unittest.TestCase):
                 plan = store.dx11_plan()
                 actions = {str(item.target).lower(): item.action for item in plan.files}
                 self.assertNotIn(str(game.win64 / "dxgi.dll").lower(), actions)
+                # The legacy dxgi host may stay byte-identical to baseline,
+                # but the other Overtone runtime files from a polluted
+                # baseline must be removed from Win64.
+                for name in (
+                    "d3d12.dll",
+                    "dxcompiler.dll",
+                    "overtone.settings.json",
+                ):
+                    self.assertEqual(
+                        actions[str(game.win64 / name).lower()],
+                        "remove",
+                        name,
+                    )
+                store.install_plan(plan)
                 self.assertEqual(store.verify_plan(plan), [])
                 # DX11 and a real Overtone deploy are byte-identical here; the
                 # saved config.mode must decide instead of a forced switch.
                 self.assertIsNone(store.detect_mode())
                 self.assertTrue((game.win64 / "dxgi.dll").exists())
+                for name in (
+                    "d3d12.dll",
+                    "dxcompiler.dll",
+                    "overtone.settings.json",
+                ):
+                    self.assertFalse((game.win64 / name).exists(), name)
 
     def test_changed_host_is_still_removed(self) -> None:
         with tempfile.TemporaryDirectory() as temp:

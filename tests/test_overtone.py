@@ -714,6 +714,98 @@ class OfficialStoreTests(unittest.TestCase):
             )
 
 
+class LocalRuntimeVersionTests(unittest.TestCase):
+    INDEX = """[[release]]
+product = "runtime"
+version = "26.1224.0"
+[[release.file]]
+name = "overtone-dxgi.dll"
+size = 10
+sha256 = "old-dxgi"
+[[release]]
+product = "runtime"
+version = "26.1231.0"
+[[release.file]]
+name = "overtone-dxgi.dll"
+size = 10
+sha256 = "new-dxgi"
+[[release.file]]
+name = "overtone-d3d12-runtime.dll"
+size = 20
+sha256 = "{runtime_hash}"
+"""
+
+    def _launcher(self, base: Path, root: Path, runtime_hash: str):
+        index = self.INDEX.format(runtime_hash=runtime_hash)
+        appdata = base / "appdata"
+        payload = appdata / "Overtone" / "payload"
+        payload.mkdir(parents=True, exist_ok=True)
+        local = base / "local"
+        local.mkdir()
+        (appdata / "com.timbre.app" / "releases").mkdir(parents=True)
+        (appdata / "com.timbre.app" / "releases" / "kept.toml").write_text(
+            index, encoding="utf-8"
+        )
+        launcher = OvertoneLauncher(
+            AppConfig(), build_game_paths(root)
+        )
+        return launcher, payload, appdata, local, index
+
+    def test_changes_toml_detects_version_after_runtime_dlls_move(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            root = make_game(base)
+            launcher, payload, appdata, local, index = self._launcher(
+                base, root, "unused"
+            )
+            (payload / "changes.toml").write_text(
+                'product = "runtime"\nversion = "26.1231.0"\n',
+                encoding="utf-8",
+            )
+            with mock.patch.dict(
+                os.environ,
+                {
+                    "APPDATA": str(appdata),
+                    "LOCALAPPDATA": str(local),
+                },
+            ):
+                self.assertEqual(
+                    launcher.overtone_runtime_version(index), "26.1231.0"
+                )
+                self.assertEqual(
+                    launcher.current_overtone_version(), "26.1231.0"
+                )
+
+    def test_deployed_d3d12_runtime_hash_detects_version(self) -> None:
+        import hashlib
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            root = make_game(base)
+            win64 = root / "Client" / "Binaries" / "Win64"
+            runtime_bytes = (
+                b"MZ" + b"\x00" * 128 + b"by overtone" + b"overtone.log"
+            )
+            (win64 / "d3d12.dll").write_bytes(runtime_bytes)
+            digest = hashlib.sha256(runtime_bytes).hexdigest()
+            launcher, payload, appdata, local, index = self._launcher(
+                base, root, digest
+            )
+            with mock.patch.dict(
+                os.environ,
+                {
+                    "APPDATA": str(appdata),
+                    "LOCALAPPDATA": str(local),
+                },
+            ):
+                self.assertEqual(
+                    launcher.overtone_runtime_version(index), "26.1231.0"
+                )
+                self.assertEqual(
+                    launcher.current_overtone_version(), "26.1231.0"
+                )
+
+
 if __name__ == "__main__":
 
     unittest.main()

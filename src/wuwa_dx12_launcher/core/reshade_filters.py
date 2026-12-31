@@ -29,6 +29,30 @@ GENERAL = "GENERAL"
 RELATIVE_SHADERS = r".\reshade-shaders\Shaders\**"
 RELATIVE_TEXTURES = r".\reshade-shaders\Textures\**"
 CHAIN_PROXY_NAME = "dxgi.reshade.dll"
+D3D12_CHAIN_PROXY_NAME = "d3d12.reshade.dll"
+CHAIN_PROXY_NAMES = (CHAIN_PROXY_NAME, D3D12_CHAIN_PROXY_NAME)
+
+
+def overtone_chain_proxy_name(win64: Path | str) -> str:
+    """Which ``<base>.reshade.dll`` Overtone will chain-load in *win64*.
+
+    Overtone 26.1224 and earlier used ``dxgi.dll`` as the host and looked for
+    ``dxgi.reshade.dll``.  Overtone 26.1231+ replaced the game's
+    ``d3d12.dll`` with ``overtone-d3d12-runtime.dll``, falls back to Windows'
+    own ``dxgi.dll``, and looks for ``d3d12.reshade.dll`` beside it.  Deploying
+    the old name leaves ReShade (and its DLSS 5 NR add-on/Home panel) unloaded.
+    """
+    root = Path(win64)
+    dxgi = root / "dxgi.dll"
+    d3d12 = root / "d3d12.dll"
+    from .overtone_mode import is_overtone_d3d12_runtime, is_overtone_dxgi
+
+    # An old Overtone dxgi host still takes precedence if one is present.
+    if is_overtone_dxgi(dxgi):
+        return CHAIN_PROXY_NAME
+    if is_overtone_d3d12_runtime(d3d12):
+        return D3D12_CHAIN_PROXY_NAME
+    return CHAIN_PROXY_NAME
 
 # 链在 Overtone 后面的 ReShade 只能安全做颜色/锐化类后处理：Overtone 的
 # mod 角色绘制不进游戏的 depth buffer，MXAO / SuperDepth3D / DOF 这类
@@ -353,7 +377,8 @@ class ReshadeFilters:
         return None
 
     def chain_status(self) -> dict[str, object]:
-        proxy = Path(self.game.win64) / CHAIN_PROXY_NAME
+        win64 = Path(self.game.win64)
+        proxy = win64 / overtone_chain_proxy_name(win64)
         return {
             "enabled": self.enabled and self.chain_overtone,
             "proxy": str(proxy),

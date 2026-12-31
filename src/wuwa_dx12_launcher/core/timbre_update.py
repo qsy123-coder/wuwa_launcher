@@ -611,14 +611,24 @@ def install_update_from_index(
     )
     runtime_dir = Path(appdata) / "Overtone" / "payload"
     current_runtime = ""
-    if (runtime_dir / "overtone-dxgi.dll").is_file():
-        try:
-            current_runtime = update_network.identify_runtime_version(
-                index_text,
-                update_network.sha256_file(runtime_dir / "overtone-dxgi.dll"),
-            )
-        except OSError:
-            current_runtime = ""
+    fingerprints: dict[str, str] = {}
+    for runtime_name in update_network.RUNTIME_VERSION_FILES:
+        runtime_file = runtime_dir / runtime_name
+        if runtime_file.is_file():
+            try:
+                fingerprints[runtime_name] = update_network.sha256_file(
+                    runtime_file
+                )
+            except OSError:
+                pass
+    if fingerprints:
+        current_runtime = update_network.identify_runtime_version_from_files(
+            index_text, fingerprints
+        )
+    if not current_runtime:
+        current_runtime = update_network.read_runtime_changes_version(
+            runtime_dir / "changes.toml"
+        )
 
     timbre_needs = bool(
         installer

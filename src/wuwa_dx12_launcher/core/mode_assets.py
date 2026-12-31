@@ -37,7 +37,13 @@ from .overtone_mode import (
     verify_payload,
 )
 from .reshade_config import sanitize_reshade_ini
-from .reshade_filters import CHAIN_PROXY_NAME, is_reshade_proxy
+from .reshade_filters import (
+    CHAIN_PROXY_NAME,
+    CHAIN_PROXY_NAMES,
+    D3D12_CHAIN_PROXY_NAME,
+    is_reshade_proxy,
+    overtone_chain_proxy_name,
+)
 from .win32 import get_file_version_info, parse_version, set_readonly
 
 DX12_ENGINE_CVARS = {
@@ -70,7 +76,6 @@ OVERTONE_DLSS5_CONFLICTS = (
     "MFGAdaUnlock.ini",
     "MFGAdaUnlock-crash.txt",
     "MFGAdaUnlock.dmp",
-    "d3d12.reshade.dll",
 )
 # Default ReShade overlay key for the DLSS 5 NR panel (Home).  The launcher
 # setting overtone_dlss_hotkey overrides it; see core/dlss_hotkey.py.
@@ -595,6 +600,39 @@ class ModeAssetStore:
         "overtone.settings.json": "overtone.settings.json",
     }
 
+    def _baseline_is_overtone_contaminated(self) -> bool:
+        """True when the frozen baseline was captured while Overtone was deployed.
+
+        Older launchers froze the whole Win64 folder without filtering Overtone
+        files, so ``modes/baseline`` can hold ``dxgi.dll``/``d3d12.dll``/
+        ``dxcompiler.dll``/``overtone.settings.json`` from an old Overtone
+        build.  Restoring those into Win64 makes Timbre 26.1231 refuse to
+        overwrite ``d3d12.dll`` ("another tool's" / ``occupant_changed``).
+        """
+        cached = getattr(self, "_baseline_overtone_cached", None)
+        if cached is not None:
+            return bool(cached)
+        contaminated = False
+        try:
+            if (self.baseline / "overtone.settings.json").is_file():
+                contaminated = True
+            if not contaminated:
+                for name, pin_name in (
+                    ("dxgi.dll", "overtone-dxgi.dll"),
+                    ("d3d12.dll", "overtone-d3d12.dll"),
+                    ("version.dll", "overtone-start.dll"),
+                ):
+                    candidate = self.baseline / name
+                    if candidate.is_file() and is_overtone_file(
+                        pin_name, candidate
+                    ):
+                        contaminated = True
+                        break
+        except OSError:
+            contaminated = False
+        self._baseline_overtone_cached = contaminated
+        return contaminated
+
     def _baseline_usable(self, name: str, source: Path) -> bool:
         """Baseline files that must not go back into Win64 for DX11.
 
@@ -602,11 +640,21 @@ class ModeAssetStore:
         injects WWMI's own ReShade d3d12.dll for DX11 and a second proxy
         aborts initialization.  The Overtone stub/dxcompiler/settings are
         equally foreign to the DX11 chain, but ``dx11_plan()`` may still
-        leave them in place when the frozen baseline owns the same bytes and
-        3DMigoto redirects system DLL loads (see
-        ``_keep_redirected_leftover``).
+        leave ``dxgi.dll`` in place when the frozen baseline owns the same
+        bytes and 3DMigoto redirects system DLL loads.  The other Overtone
+        runtime pieces (``d3d12.dll``, ``version.dll``, ``dxcompiler.dll``,
+        ``overtone.settings.json``) must never be restored to Win64: Timbre
+        26.1231 treats a pre-existing foreign ``d3d12.dll`` as another
+        tool's file and refuses to deploy.
         """
         if not source.is_file():
+            return False
+        if self._baseline_is_overtone_contaminated() and name in {
+            "d3d12.dll",
+            "version.dll",
+            "dxcompiler.dll",
+            "overtone.settings.json",
+        }:
             return False
         if name == "dxgi.dll" and self._is_reshade_dxgi(source):
             return False
@@ -632,6 +680,12 @@ class ModeAssetStore:
             return False
         baseline = self.baseline / name
         if not baseline.is_file() or not target.is_file():
+            return False
+        # Only the legacy dxgi host is intentionally left when it is byte-
+        # identical to the frozen baseline (see test_baseline_owned_host...).
+        # The Overtone d3d12 runtime/stub and stubs must be removed from Win64
+        # so Timbre can deploy without a foreign-file refusal.
+        if name != "dxgi.dll":
             return False
         if not is_overtone_file(pin_name, baseline):
             return False
@@ -706,9 +760,10 @@ class ModeAssetStore:
                 )
         for name in DX12_REMOVE_FILES:
             files.append(ModeFile(action="remove", target=self.game.win64 / name))
-        files.append(
-            ModeFile(action="remove", target=self.game.win64 / CHAIN_PROXY_NAME)
-        )
+        for chain_name in CHAIN_PROXY_NAMES:
+            files.append(
+                ModeFile(action="remove", target=self.game.win64 / chain_name)
+            )
         return ModePlan(mode="dx11", files=files)
 
     def dx12_plan(self) -> ModePlan:
@@ -777,9 +832,10 @@ class ModeAssetStore:
             files.append(ModeFile(action="remove", target=self.game.win64 / "dxcompiler.dll"))
         if is_overtone_file("overtone-start.dll", self.game.win64 / "version.dll"):
             files.append(ModeFile(action="remove", target=self.game.win64 / "version.dll"))
-        files.append(
-            ModeFile(action="remove", target=self.game.win64 / CHAIN_PROXY_NAME)
-        )
+        for chain_name in CHAIN_PROXY_NAMES:
+            files.append(
+                ModeFile(action="remove", target=self.game.win64 / chain_name)
+            )
         return ModePlan(mode="dx12", files=files)
 
     def overtone_plan(self) -> ModePlan:
@@ -852,10 +908,11 @@ class ModeAssetStore:
     def _overtone_extras_plan(self) -> ModePlan:
         """ReShade chain + DLSS5 NR files deployed beside Overtone.
 
-        Overtone owns ``dxgi.dll``/``d3d12.dll``; ReShade is chained as
-        ``dxgi.reshade.dll`` and loads ``dlss5-nr.addon64`` from Win64.  When
-        DLSS5 is disabled or the GPU cannot run it, stale chain/DLSS5 files are
-        removed so Overtone returns to its plain layout.
+        Overtone owns ``dxgi.dll`` (up to 26.1224) or ``d3d12.dll``
+        (26.1231+); ReShade is chained as the matching ``<base>.reshade.dll``
+        and loads ``dlss5-nr.addon64`` from Win64.  When DLSS5 is disabled or
+        the GPU cannot run it, stale chain/DLSS5 files are removed so Overtone
+        returns to its plain layout.
         """
         files: list[ModeFile] = []
         win64 = self.game.win64
@@ -865,7 +922,15 @@ class ModeAssetStore:
             generation=self.overtone_dlss5_generation,
             mfg_unlock=self.overtone_mfg_unlock,
         )
-        chain_target = win64 / CHAIN_PROXY_NAME
+        chain_name = overtone_chain_proxy_name(win64)
+        chain_target = win64 / chain_name
+        for other_chain in CHAIN_PROXY_NAMES:
+            if other_chain != chain_name:
+                files.append(
+                    ModeFile(
+                        action="remove", target=win64 / other_chain
+                    )
+                )
         chain_source = self.reshade_chain_source
         chain_wanted = bool(self.reshade_chain or bundle.active)
         chain_ok = bool(
@@ -1035,6 +1100,7 @@ class ModeAssetStore:
                 self.d3dx_ini,
                 self.d3dx_user_ini,
                 self.game.win64 / CHAIN_PROXY_NAME,
+                self.game.win64 / D3D12_CHAIN_PROXY_NAME,
                 self.game.win64 / "ReShade.ini",
                 *(
                     self.game.win64 / name

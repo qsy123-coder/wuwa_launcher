@@ -508,6 +508,163 @@ class ElevatedDeployFallbackTests(unittest.TestCase):
             self.assertFalse((Path(launcher.game.win64) / "dxgi.dll").exists())
 
 
+class RetryDeployService(FakeService):
+    def __init__(self, responses):
+        super().__init__()
+        self.responses = list(responses)
+        self.deploy_calls = 0
+
+    def deploy(self):
+        self.deploy_calls += 1
+        self.calls.append(("deploy",))
+        if not self.responses:
+            return [{"id": "runtime", "label": "Runtime is current", "did": "Held"}]
+        item = self.responses.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+
+class NativeDeployRecoveryTests(unittest.TestCase):
+    def _launcher(self, base: Path, root: Path):
+        payload = base / "payload"
+        payload_dir = payload / "overtone"
+        payload_dir.mkdir(parents=True)
+        for source_name in overtone_mode.OVERTONE_FILES:
+            (payload_dir / source_name).write_bytes(
+                f"new-{source_name}".encode("ascii")
+            )
+        launcher = overtone_mode.OvertoneLauncher(
+            AppConfig(overtone_native_backend=True),
+            build_game_paths(root),
+            payload_root=payload,
+            cache_root=base / "cache",
+        )
+        return launcher, payload_dir
+
+    def test_target_is_held_is_retried(self) -> None:
+        from wuwa_dx12_launcher.core.timbre_client import TimbreCommandError
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            root = make_game(base)
+            launcher, payload_dir = self._launcher(base, root)
+            service = RetryDeployService(
+                [
+                    TimbreCommandError(
+                        "deploy_runtime",
+                        "NotFound",
+                        "not found: target is held (Unknown)",
+                    ),
+                    [{"id": "runtime", "label": "Runtime updated", "did": "Wrote"}],
+                ]
+            )
+            with (
+                mock.patch.object(
+                    launcher, "native_service", return_value=service
+                ),
+                mock.patch.object(launcher, "native_provision"),
+                mock.patch.object(
+                    launcher,
+                    "_overtone_payload_dir",
+                    return_value=payload_dir,
+                ),
+                mock.patch.object(overtone_mode.time, "sleep"),
+            ):
+                steps = launcher.native_deploy()
+            self.assertEqual(service.deploy_calls, 2)
+            self.assertEqual(steps[0]["did"], "Wrote")
+
+    def test_blocked_foreign_runtime_file_is_backed_up_cleared_and_retried(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            root = make_game(base)
+            launcher, payload_dir = self._launcher(base, root)
+            win64 = Path(launcher.game.win64)
+            foreign = win64 / "d3d12.dll"
+            foreign.write_bytes(b"old-overtone-baseline-stub")
+            blocked = (
+                f"{foreign} is another tool's, in the place Overtone needs. "
+                "Rename or remove it."
+            )
+            service = RetryDeployService(
+                [
+                    [{"id": "runtime", "label": blocked, "did": "Blocked"}],
+                    [{"id": "runtime", "label": "Runtime updated", "did": "Wrote"}],
+                ]
+            )
+            with (
+                mock.patch.object(
+                    launcher, "native_service", return_value=service
+                ),
+                mock.patch.object(launcher, "native_provision"),
+                mock.patch.object(
+                    launcher,
+                    "_overtone_payload_dir",
+                    return_value=payload_dir,
+                ),
+                mock.patch.object(overtone_mode.time, "sleep"),
+            ):
+                steps = launcher.native_deploy()
+            self.assertEqual(service.deploy_calls, 2)
+            self.assertFalse(foreign.exists())
+            backups = list((base / "cache").rglob("d3d12.dll"))
+            self.assertEqual(len(backups), 1)
+            self.assertEqual(backups[0].read_bytes(), b"old-overtone-baseline-stub")
+            self.assertEqual(steps[0]["did"], "Wrote")
+
+    def test_foreign_occupant_settings_is_backed_up_cleared_and_retried(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            root = make_game(base)
+            launcher, payload_dir = self._launcher(base, root)
+            win64 = Path(launcher.game.win64)
+            foreign = win64 / "overtone.settings.json"
+            foreign.write_bytes(b'{"old": true}')
+            blocked = f"{foreign} — foreign_occupant"
+            service = RetryDeployService(
+                [
+                    [{"id": "runtime", "label": blocked, "did": "Blocked"}],
+                    [{"id": "runtime", "label": "Runtime updated", "did": "Wrote"}],
+                ]
+            )
+            with (
+                mock.patch.object(
+                    launcher, "native_service", return_value=service
+                ),
+                mock.patch.object(launcher, "native_provision"),
+                mock.patch.object(
+                    launcher,
+                    "_overtone_payload_dir",
+                    return_value=payload_dir,
+                ),
+                mock.patch.object(overtone_mode.time, "sleep"),
+            ):
+                steps = launcher.native_deploy()
+            self.assertEqual(service.deploy_calls, 2)
+            self.assertFalse(foreign.exists())
+            backups = list(
+                (base / "cache").rglob("overtone.settings.json")
+            )
+            self.assertEqual(len(backups), 1)
+            self.assertEqual(backups[0].read_bytes(), b'{"old": true}')
+            self.assertEqual(steps[0]["did"], "Wrote")
+
+    def test_new_layout_counts_as_deployed_when_runtime_present(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            root = make_game(base)
+            launcher, _payload_dir = self._launcher(base, root)
+            win64 = Path(launcher.game.win64)
+            (win64 / "d3d12.dll").write_bytes(
+                b"MZ" + b"\x00" * 64 + b"by overtone" + b"overtone.log"
+            )
+            (win64 / "overtone.settings.json").write_bytes(b"{}")
+            self.assertEqual(launcher._runtime_files_missing(), [])
+
+
 class FakeOvertoneLauncher:
     def __init__(self) -> None:
         self.deployed = False

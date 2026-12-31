@@ -214,6 +214,68 @@ class OvertoneExtrasPlanTests(unittest.TestCase):
             self.assertFalse((win64 / "dlss5-nr.addon64").exists())
             self.assertFalse((win64 / "nvngx_dlssnr.dll").exists())
 
+    def test_new_d3d12_runtime_uses_d3d12_reshade_chain(self) -> None:
+        from wuwa_dx12_launcher.core.reshade_filters import (
+            D3D12_CHAIN_PROXY_NAME,
+            overtone_chain_proxy_name,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store, win64 = self._store(Path(tmp))
+            # Overtone 26.1231 deploys its full runtime as d3d12.dll.
+            (win64 / "d3d12.dll").write_bytes(
+                b"MZ" + b"\x00" * 128 + b"by overtone" + b"overtone.log"
+            )
+            (win64 / "dxgi.reshade.dll").write_bytes(b"stale-old-chain")
+            self.assertEqual(
+                overtone_chain_proxy_name(win64), D3D12_CHAIN_PROXY_NAME
+            )
+            with mock.patch(
+                "wuwa_dx12_launcher.core.mode_assets.is_reshade_proxy",
+                return_value=True,
+            ):
+                plan = store._overtone_extras_plan()
+                installs = {
+                    item.target.name
+                    for item in plan.files
+                    if item.action == "install"
+                }
+                removes = {
+                    item.target.name
+                    for item in plan.files
+                    if item.action == "remove"
+                }
+                self.assertIn(D3D12_CHAIN_PROXY_NAME, installs)
+                self.assertIn("dxgi.reshade.dll", removes)
+                self.assertNotIn("d3d12.reshade.dll", removes)
+                store.ensure_overtone_extras()
+            self.assertTrue((win64 / D3D12_CHAIN_PROXY_NAME).is_file())
+            self.assertFalse((win64 / "dxgi.reshade.dll").exists())
+
+    def test_old_dxgi_host_keeps_dxgi_reshade_chain(self) -> None:
+        from wuwa_dx12_launcher.core.reshade_filters import (
+            CHAIN_PROXY_NAME,
+            D3D12_CHAIN_PROXY_NAME,
+            overtone_chain_proxy_name,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store, win64 = self._store(Path(tmp))
+            (win64 / "dxgi.dll").write_bytes(
+                b"MZ" + b"\x00" * 128 + b"by overtone" + b"overtone.log"
+            )
+            (win64 / "d3d12.reshade.dll").write_bytes(b"stale-new-chain")
+            self.assertEqual(
+                overtone_chain_proxy_name(win64), CHAIN_PROXY_NAME
+            )
+            with mock.patch(
+                "wuwa_dx12_launcher.core.mode_assets.is_reshade_proxy",
+                return_value=True,
+            ):
+                store.ensure_overtone_extras()
+            self.assertTrue((win64 / CHAIN_PROXY_NAME).is_file())
+            self.assertFalse((win64 / D3D12_CHAIN_PROXY_NAME).exists())
+
     def test_dx11_and_dx12_plans_remove_overtone_dlss5(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             store, _ = self._store(Path(tmp))

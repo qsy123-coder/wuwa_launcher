@@ -271,11 +271,12 @@ class ModeSwitcher:
                 self.process_guard.stop()
             except Exception:
                 pass
-            if backup_dir is not None:
-                try:
-                    self.backup.restore(backup_dir)
-                except Exception:
-                    pass
+            # Native Timbre tracks the Win64 runtime files it deployed.  Do
+            # NOT restore the pre-switch backup over them here: overwriting
+            # d3d12.dll behind Timbre's back made its next play_game fail with
+            # ``occupant_changed``.  The snapshot stays on disk for manual
+            # recovery, and the DX11 fallback cleans runtime files through
+            # Timbre's own remove_runtime first.
             self.config.mode = current
             try:
                 self.config.save(self.paths.config)
@@ -303,6 +304,35 @@ class ModeSwitcher:
         self.backup.create(
             self.store.all_switch_targets(), tag="before-restore-baseline"
         )
+        # Tell native Timbre to remove its runtime files before the DX11 plan
+        # touches Win64.  Otherwise the plan overwrites d3d12.dll behind
+        # Timbre's back and the next Overtone launch gets occupant_changed.
+        # Do not start Timbre just to clean up when the game never had
+        # Overtone deployed (e.g. a DX12-only failure).
+        if (
+            self.overtone_launcher is not None
+            and self.overtone_launcher.native_enabled()
+        ):
+            from .overtone_mode import (
+                is_overtone_d3d12_runtime,
+                is_overtone_dxgi,
+            )
+
+            win64 = Path(self.store.game.win64)
+            overtone_present = bool(
+                getattr(self.config, "mode", "") == "overtone"
+                or self.store.detect_mode() == "overtone"
+                or is_overtone_dxgi(win64 / "dxgi.dll")
+                or is_overtone_d3d12_runtime(win64 / "d3d12.dll")
+            )
+            if overtone_present:
+                try:
+                    self.overtone_launcher.native_remove_runtime()
+                except Exception as exc:
+                    startup_log.log(
+                        f"restore-baseline: Timbre remove_runtime 失败: {exc}",
+                        "WARNING",
+                    )
         plan = self.store.dx11_plan()
         self.store.install_plan(plan)
         problems = self.store.verify_plan(plan)

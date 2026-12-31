@@ -108,6 +108,109 @@ sha256 = "starthash"
         )
 
 
+class RuntimeFingerprintTests(unittest.TestCase):
+    INDEX = """[[release]]
+product = "runtime"
+version = "26.1224.0"
+[[release.file]]
+name = "overtone-dxgi.dll"
+url = "https://example/old-dxgi.dll"
+size = 10
+sha256 = "dxgi-old"
+[[release.file]]
+name = "overtone.settings.json"
+url = "https://example/old.json"
+size = 3
+sha256 = "settings-same"
+[[release.file]]
+name = "overtone-d3d12-runtime.dll"
+url = "https://example/old-runtime.dll"
+size = 20
+sha256 = "runtime-old"
+[[release]]
+product = "runtime"
+version = "26.1231.0"
+[[release.file]]
+name = "overtone-dxgi.dll"
+url = "https://example/new-dxgi.dll"
+size = 10
+sha256 = "dxgi-new"
+[[release.file]]
+name = "overtone.settings.json"
+url = "https://example/new.json"
+size = 3
+sha256 = "settings-same"
+[[release.file]]
+name = "overtone-d3d12-runtime.dll"
+url = "https://example/new-runtime.dll"
+size = 20
+sha256 = "runtime-new"
+"""
+
+    def test_identify_runtime_version_by_d3d12_runtime_hash(self) -> None:
+        self.assertEqual(
+            update_network.identify_runtime_version(
+                self.INDEX,
+                "runtime-new",
+                filename="overtone-d3d12-runtime.dll",
+            ),
+            "26.1231.0",
+        )
+        self.assertEqual(
+            update_network.identify_runtime_version(
+                self.INDEX,
+                "runtime-new",
+                filename="overtone-dxgi.dll",
+            ),
+            "",
+        )
+
+    def test_identify_from_multiple_files_prefers_newest(self) -> None:
+        self.assertEqual(
+            update_network.identify_runtime_version_from_files(
+                self.INDEX,
+                {
+                    "overtone-dxgi.dll": "dxgi-old",
+                    "overtone-d3d12-runtime.dll": "runtime-new",
+                },
+            ),
+            "26.1231.0",
+        )
+        # A shared unchanged file must not make the version look newer than
+        # the changed binaries; the newest release with that hash wins.
+        self.assertEqual(
+            update_network.identify_runtime_version_from_files(
+                self.INDEX, {"overtone.settings.json": "settings-same"}
+            ),
+            "26.1231.0",
+        )
+
+    def test_read_runtime_changes_version(self) -> None:
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "changes.toml"
+            path.write_text(
+                'format = 1\nproduct = "runtime"\nversion = "26.1231.0"\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                update_network.read_runtime_changes_version(path),
+                "26.1231.0",
+            )
+            path.write_text(
+                'product = "timbre"\nversion = "26.1231.0"\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                update_network.read_runtime_changes_version(path), ""
+            )
+            self.assertEqual(
+                update_network.read_runtime_changes_version(Path(tmp) / "no"), ""
+            )
+
+
 class InstallerEntryTests(unittest.TestCase):
     INDEX = """[[release]]
 product = "timbre"

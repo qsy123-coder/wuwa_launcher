@@ -42,7 +42,7 @@ from .mode_assets import BASELINE_FILES, copy_file_atomic, remove_path
 from .overtone_import import TIMBRE_PROCESS
 from .overtone_mode import OVERTONE_WIN64_FILES
 from .process_guard import DEFAULT_NAMES, ProcessGuard
-from .reshade_filters import CHAIN_PROXY_NAME
+from .reshade_filters import CHAIN_PROXY_NAME, D3D12_CHAIN_PROXY_NAME
 
 SNAPSHOT_DIR = Path("rollback") / "first-run"
 BACKUP_PREFIX = "before-rollback"
@@ -134,6 +134,7 @@ def rollback_targets(
                 "wwmi_dx12",
                 "licenses",
                 CHAIN_PROXY_NAME,
+                D3D12_CHAIN_PROXY_NAME,
             }
         )
         targets.extend(win64 / name for name in sorted(names))

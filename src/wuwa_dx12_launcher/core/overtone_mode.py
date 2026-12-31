@@ -1034,6 +1034,30 @@ def is_overtone_dxgi(path: Path | str | None) -> bool:
     return is_overtone_file("overtone-dxgi.dll", path)
 
 
+def is_overtone_d3d12_runtime(path: Path | str | None) -> bool:
+    """True when *path* is Overtone 26.1231+'s full ``d3d12.dll`` runtime.
+
+    The previous generation deployed a tiny 40 KiB ``overtone-d3d12.dll``
+    stub; the new release ships a 75 MiB runtime (``overtone-d3d12-runtime``)
+    as ``d3d12.dll``.  Host markers distinguish the runtime from the old stub
+    (whose pinned hash is in ``OVERTONE_PINS``).
+    """
+    if path is None:
+        return False
+    target = Path(path)
+    if not target.is_file():
+        return False
+    try:
+        if (
+            sha256_file(target).lower()
+            == OVERTONE_PINS["overtone-d3d12.dll"].lower()
+        ):
+            return False
+    except OSError:
+        return False
+    return _overtone_host_bytes(target)
+
+
 def detect_installed_tier(game) -> str:
     """The first tier whose paks the install holds: HD, then UHD, else SD."""
     content = Path(getattr(game, "content_dir", Path(game.root) / "Client" / "Content"))
@@ -1842,22 +1866,91 @@ class OvertoneLauncher:
                 return candidate
         return None
 
-    def overtone_runtime_version(self, index_text: str = "") -> str:
-        """Detect the local Overtone runtime version via its dxgi hash."""
+    def _local_runtime_fingerprints(self) -> dict[str, str]:
+        """Local runtime file hashes keyed by their official release names.
+
+        Checks both Overtone generations:
+        * old payload/game host: ``overtone-dxgi.dll`` -> ``dxgi.dll``;
+        * 26.1231+: ``overtone-d3d12-runtime.dll`` -> deployed ``d3d12.dll``.
+        The old 40 KiB ``overtone-d3d12.dll`` stub is intentionally ignored
+        because its hash is identical across releases.
+        """
+        fingerprints: dict[str, str] = {}
         payload_dir = self._overtone_payload_dir()
-        if payload_dir is not None and index_text:
-            dxgi = payload_dir / "overtone-dxgi.dll"
-            if dxgi.is_file():
-                try:
-                    digest = update_network.sha256_file(dxgi)
-                    detected = update_network.identify_runtime_version(
-                        index_text, digest
+        if payload_dir is not None:
+            for name in ("overtone-dxgi.dll", "overtone-d3d12-runtime.dll"):
+                candidate = payload_dir / name
+                if candidate.is_file():
+                    try:
+                        fingerprints[name] = update_network.sha256_file(
+                            candidate
+                        )
+                    except OSError:
+                        pass
+        win64 = Path(self.game.win64)
+        for deployed, source_name in (
+            ("dxgi.dll", "overtone-dxgi.dll"),
+            ("d3d12.dll", "overtone-d3d12-runtime.dll"),
+        ):
+            candidate = win64 / deployed
+            if not candidate.is_file():
+                continue
+            if deployed == "d3d12.dll" and not is_overtone_d3d12_runtime(
+                candidate
+            ):
+                continue
+            try:
+                fingerprints[source_name] = update_network.sha256_file(
+                    candidate
+                )
+            except OSError:
+                pass
+        return fingerprints
+
+    def _local_runtime_changes_version(self) -> str:
+        payload_dir = self._overtone_payload_dir()
+        if payload_dir is None:
+            return ""
+        return update_network.read_runtime_changes_version(
+            payload_dir / "changes.toml"
+        )
+
+    def _detect_overtone_runtime_version(self, index_text: str) -> str:
+        """Detect the installed Overtone runtime version from local state."""
+        if index_text:
+            detected = update_network.identify_runtime_version_from_files(
+                index_text, self._local_runtime_fingerprints()
+            )
+            if detected:
+                return detected
+            # 26.1231 moves the runtime DLLs out of the payload after deploy;
+            # changes.toml stays and names the installed payload version.
+            change_version = self._local_runtime_changes_version()
+            if change_version:
+                return change_version
+        localappdata = os.environ.get("LOCALAPPDATA", "")
+        if localappdata:
+            log_path = Path(localappdata) / "Overtone" / "wuwa" / "overtone.log"
+            try:
+                if log_path.is_file():
+                    text = log_path.read_text(
+                        encoding="utf-8", errors="replace"
                     )
-                    if detected:
-                        self._runtime_version_cache = detected
-                        return detected
-                except OSError:
-                    pass
+                    versions = re.findall(
+                        r"by overtone\s+([0-9]+(?:\.[0-9]+)+)", text
+                    )
+                    if versions:
+                        return versions[-1]
+            except OSError:
+                pass
+        return ""
+
+    def overtone_runtime_version(self, index_text: str = "") -> str:
+        """Detect the local Overtone runtime version against the index."""
+        detected = self._detect_overtone_runtime_version(index_text)
+        if detected:
+            self._runtime_version_cache = detected
+            return detected
         return OVERTONE_VERSION
 
     def current_overtone_version(self) -> str:
@@ -1885,34 +1978,10 @@ class OvertoneLauncher:
                         break
             except OSError:
                 continue
-        if payload_dir is not None and index_text:
-            dxgi = payload_dir / "overtone-dxgi.dll"
-            if dxgi.is_file():
-                try:
-                    detected = update_network.identify_runtime_version(
-                        index_text, update_network.sha256_file(dxgi)
-                    )
-                    if detected:
-                        self._runtime_version_cache = detected
-                        return detected
-                except OSError:
-                    pass
-        localappdata = os.environ.get("LOCALAPPDATA", "")
-        if localappdata:
-            log_path = Path(localappdata) / "Overtone" / "wuwa" / "overtone.log"
-            try:
-                if log_path.is_file():
-                    text = log_path.read_text(
-                        encoding="utf-8", errors="replace"
-                    )
-                    versions = re.findall(
-                        r"by overtone\s+([0-9]+(?:\.[0-9]+)+)", text
-                    )
-                    if versions:
-                        self._runtime_version_cache = versions[-1]
-                        return versions[-1]
-            except OSError:
-                pass
+        detected = self._detect_overtone_runtime_version(index_text)
+        if detected:
+            self._runtime_version_cache = detected
+            return detected
         return OVERTONE_VERSION
 
     def timbre_version(self) -> str:
@@ -1977,21 +2046,253 @@ class OvertoneLauncher:
                 upgraded_paths.extend(path for path, _ in upgraded)
         return upgraded_paths
 
+    _RUNTIME_RUNTIME_TARGETS = frozenset(
+        {
+            "d3d12.dll",
+            "dxgi.dll",
+            "version.dll",
+            "dxcompiler.dll",
+            "overtone.settings.json",
+        }
+    )
+
     def _runtime_files_missing(self) -> list[str]:
         win64 = Path(self.game.win64)
-        return [
+        old_missing = [
             name for name in OVERTONE_WIN64_FILES if not (win64 / name).is_file()
         ]
+        if not old_missing:
+            return []
+        # Overtone 26.1231+ deploys a single full runtime as d3d12.dll (no
+        # dxgi.dll/version.dll).  Treat that layout as complete too.
+        if is_overtone_d3d12_runtime(win64 / "d3d12.dll") and (
+            win64 / "overtone.settings.json"
+        ).is_file():
+            return []
+        return old_missing
 
     @staticmethod
     def _step_refused(step: object) -> bool:
         if not isinstance(step, dict):
             return False
         did = str(step.get("did") or "").lower()
-        if did == "refused":
+        if did in {"refused", "blocked"}:
             return True
-        label = str(step.get("label") or "")
-        return "拒绝访问" in label or "os error 5" in label.lower()
+        label = str(step.get("label") or "").lower()
+        return any(
+            marker in label
+            for marker in (
+                "拒绝访问",
+                "os error 5",
+                "another tool's",
+                "occupant_changed",
+                "foreign_occupant",
+                "changed occupant",
+                "rename or remove",
+                "target is held",
+                "is held until",
+            )
+        )
+
+    @staticmethod
+    def _is_held_text(text: object) -> bool:
+        value = str(text or "").lower()
+        return (
+            "target is held" in value
+            or "is held until" in value
+            or "held (unknown)" in value
+        )
+
+    @staticmethod
+    def _is_occupant_text(text: object) -> bool:
+        value = str(text or "").lower()
+        return (
+            "occupant_changed" in value
+            or "foreign_occupant" in value
+            or "changed occupant" in value
+            or "another tool's" in value
+            or "rename or remove it" in value
+        )
+
+    def _runtime_path_from_text(self, text: object) -> Path | None:
+        raw = str(text or "")
+        if not raw:
+            return None
+        win64 = Path(self.game.win64)
+        pattern = re.compile(
+            re.escape(str(win64)) + r"[\/]([^\/\s]+)", re.I
+        )
+        for match in pattern.finditer(raw):
+            name = match.group(1).strip().rstrip(".,;:")
+            if name.lower() not in self._RUNTIME_RUNTIME_TARGETS:
+                continue
+            candidate = win64 / name
+            try:
+                if candidate.resolve().parent != win64.resolve():
+                    continue
+            except OSError:
+                pass
+            return candidate
+        lowered = raw.lower()
+        for name in self._RUNTIME_RUNTIME_TARGETS:
+            if name.lower() in lowered:
+                candidate = win64 / name
+                if candidate.exists():
+                    return candidate
+        return None
+
+    def _blocking_runtime_paths(
+        self, steps: object = None, error_text: str = ""
+    ) -> list[Path]:
+        texts: list[str] = []
+        if error_text:
+            texts.append(str(error_text))
+        if isinstance(steps, list):
+            for step in steps:
+                if not isinstance(step, dict):
+                    continue
+                label = str(step.get("label") or "")
+                did = str(step.get("did") or "").lower()
+                if did in {"blocked", "refused"} or self._is_occupant_text(
+                    label
+                ):
+                    texts.append(label)
+        found: list[Path] = []
+        seen: set[str] = set()
+        for text in texts:
+            if not (
+                self._is_occupant_text(text)
+                or "another tool's" in text.lower()
+                or "rename or remove" in text.lower()
+            ):
+                continue
+            path = self._runtime_path_from_text(text)
+            if path is None:
+                continue
+            key = str(path).lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            found.append(path)
+        return found
+
+    def _backup_runtime_file(self, path: Path) -> Path | None:
+        cache_root = getattr(self, "cache_root", None)
+        if cache_root is None:
+            return None
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        backup_root = (
+            Path(cache_root) / "overtone-deploy-backup" / stamp
+        )
+        try:
+            backup_root.mkdir(parents=True, exist_ok=True)
+            target = backup_root / path.name
+            if not target.exists():
+                shutil.copy2(path, target)
+            return target
+        except OSError as exc:
+            startup_log.log(
+                f"overtone-native: 备份阻挡部署的旧文件失败 {path}: {exc}",
+                "WARNING",
+            )
+            return None
+
+    def _clear_blocking_runtime_file(
+        self, path: Path | None, reason: str = ""
+    ) -> bool:
+        if path is None:
+            return False
+        win64 = Path(self.game.win64)
+        try:
+            if path.resolve().parent != win64.resolve():
+                return False
+        except OSError:
+            return False
+        if path.name.lower() not in self._RUNTIME_RUNTIME_TARGETS:
+            return False
+        if not path.is_file():
+            return False
+        backup = self._backup_runtime_file(path)
+        try:
+            from .mode_assets import remove_path
+
+            remove_path(path)
+        except Exception as exc:  # noqa: BLE001
+            startup_log.log(
+                f"overtone-native: 移除阻挡部署的旧文件失败 {path}: {exc}",
+                "WARNING",
+            )
+            return False
+        startup_log.log(
+            "overtone-native: 已清理阻挡 Timbre 部署的旧运行时文件 "
+            f"{path.name} ({reason or 'blocked'})"
+            + (f" backup={backup}" if backup else "")
+        )
+        return True
+
+    def _call_native_deploy(
+        self,
+        service,
+        on_status: Callable[[str], None] | None = None,
+        *,
+        attempts: int = 24,
+        delay: float = 0.5,
+    ):
+        """Call Timbre ``deploy_runtime`` with held/occupant recovery.
+
+        Timbre 26.1231 holds Win64 briefly after the game exits
+        (``target is held``) and refuses to overwrite a foreign/old
+        ``d3d12.dll`` left by an earlier baseline restore
+        (``occupant_changed`` / "another tool's").  Retrying clears the hold;
+        removing the blocked Overtone-named file (after backup) lets Timbre
+        own it again and redeploy the current runtime.
+        """
+        last_error: Exception | None = None
+        for attempt in range(max(1, int(attempts))):
+            try:
+                steps = service.deploy()
+            except TimbreCommandError as exc:
+                last_error = exc
+                text = str(exc)
+                if self._is_held_text(text) or self._is_occupant_text(text):
+                    if attempt + 1 < int(attempts):
+                        cleared = False
+                        for path in self._blocking_runtime_paths(
+                            error_text=text
+                        ):
+                            cleared = (
+                                self._clear_blocking_runtime_file(
+                                    path, "occupant"
+                                )
+                                or cleared
+                            )
+                        if attempt == 0 or attempt % 4 == 0:
+                            startup_log.log(
+                                "overtone-native: Timbre deploy_runtime 暂不可用"
+                                f"（{'held' if self._is_held_text(text) else 'occupant_changed'}），"
+                                f"等待后重试 ({attempt + 1}/{attempts})",
+                                "WARNING",
+                            )
+                        time.sleep(0.2 if cleared else delay)
+                        continue
+                raise
+            blocked = self._blocking_runtime_paths(steps=steps)
+            if blocked and attempt + 1 < int(attempts):
+                cleared = False
+                for path in blocked:
+                    cleared = (
+                        self._clear_blocking_runtime_file(
+                            path, "blocked by Timbre"
+                        )
+                        or cleared
+                    )
+                if cleared:
+                    time.sleep(0.2)
+                    continue
+            return steps
+        if last_error is not None:
+            raise last_error
+        return []
 
     def _deploy_runtime_with_launcher(
         self, on_status: Callable[[str], None] | None = None
@@ -2133,6 +2434,27 @@ class OvertoneLauncher:
             f"refused={len(refused)} missing={missing} detail={detail or '-'}",
             "WARNING",
         )
+        lowered_detail = detail.lower()
+        has_permission_refusal = any(
+            marker in lowered_detail
+            for marker in ("拒绝访问", "os error 5", "access is denied", "permission")
+        )
+        if self._is_held_text(detail) and not has_permission_refusal:
+            raise AppError(
+                ErrorCode.MODE_ASSET_MISSING,
+                "Timbre 仍在等待游戏进程关闭",
+                hint="游戏刚退出，等 2 秒后再点开始游戏即可",
+                detail=detail,
+            )
+        if self._is_occupant_text(detail) and not has_permission_refusal:
+            raise AppError(
+                ErrorCode.MODE_ASSET_MISSING,
+                "Overtone 运行时文件被旧文件占用",
+                hint=(
+                    "关闭占用游戏目录的程序后重试；旧版 Overtone 文件已自动备份清理"
+                ),
+                detail=detail,
+            )
         if on_status:
             on_status("Timbre 无法写入游戏目录，正在改由启动器管理员权限部署 ...")
         copied = self._deploy_runtime_with_launcher(on_status)
@@ -2183,11 +2505,18 @@ class OvertoneLauncher:
         service = self.native_service()
         self._upgrade_legacy_library_descriptions(service)
         try:
-            steps = service.deploy()
+            steps = self._call_native_deploy(service, on_status)
         except TimbreError as exc:
             detail_text = str(exc)
             hint = "检查游戏目录权限，或重启启动器后重试"
-            if "no Wuthering Waves install is set" in detail_text:
+            if self._is_held_text(detail_text):
+                hint = "游戏进程刚退出，Timbre 仍在确认关闭；请等 2 秒后再点开始游戏"
+            elif self._is_occupant_text(detail_text):
+                hint = (
+                    "游戏目录里的旧版/其他程序 Overtone 运行时文件阻挡了部署；"
+                    "已尝试备份并清理，如仍失败请关闭占用程序后重启启动器"
+                )
+            elif "no Wuthering Waves install is set" in detail_text:
                 hint = (
                     "Timbre 未识别到游戏安装目录：确认设置里的游戏根目录正确，"
                     "重启启动器后重试"
@@ -2218,11 +2547,25 @@ class OvertoneLauncher:
     def native_remove_runtime(self) -> object:
         if not self.native_enabled():
             return None
-        try:
-            return self.native_service().remove_runtime()
-        except TimbreError as exc:
-            startup_log.log(f"overtone-native: remove_runtime 失败: {exc}", "WARNING")
-            return None
+        service = self.native_service()
+        last_error: Exception | None = None
+        for attempt in range(6):
+            try:
+                return service.remove_runtime()
+            except TimbreCommandError as exc:
+                last_error = exc
+                if self._is_held_text(str(exc)) and attempt < 5:
+                    time.sleep(0.5)
+                    continue
+                break
+            except TimbreError as exc:
+                last_error = exc
+                break
+        if last_error is not None:
+            startup_log.log(
+                f"overtone-native: remove_runtime 失败: {last_error}", "WARNING"
+            )
+        return None
 
     def native_check_updates(self) -> dict[str, object]:
         if not self.native_enabled():
@@ -2449,13 +2792,20 @@ class OvertoneLauncher:
         steps: object = None
         play_error: Exception | None = None
         try:
-            steps = service.deploy()
+            steps = self._call_native_deploy(service, on_status)
         except TimbreError as exc:
             play_error = exc
         if play_error is not None:
             detail_text = str(play_error)
             hint = "确认设置里的游戏根目录正确，或重启启动器后重试"
-            if "no Wuthering Waves install is set" in detail_text:
+            if self._is_held_text(detail_text):
+                hint = "游戏进程刚退出，Timbre 仍在确认关闭；请等 2 秒后再点开始游戏"
+            elif self._is_occupant_text(detail_text):
+                hint = (
+                    "游戏目录里的旧版/其他程序 Overtone 运行时文件阻挡了部署；"
+                    "已尝试备份并清理，如仍失败请关闭占用程序后重启启动器"
+                )
+            elif "no Wuthering Waves install is set" in detail_text:
                 hint = (
                     "Timbre 未识别到游戏安装目录：确认设置里的游戏根目录正确，"
                     "重启启动器后重试"
@@ -2473,25 +2823,70 @@ class OvertoneLauncher:
             + json.dumps(steps, ensure_ascii=False, default=str)[:2000]
         )
         try:
-            if elevated_direct:
-                _ensure_game_process_watch()
-                play_result = self._start_client_elevated(
-                    selected, follow_game
-                )
-                startup_log.log(
-                    "overtone-native: 提权直启(已保存配置) 返回="
-                    + json.dumps(
-                        play_result, ensure_ascii=False, default=str
-                    )[:2000]
-                )
-            else:
-                play_result = service.play()
-                startup_log.log(
-                    "overtone-native: play_game 返回="
-                    + json.dumps(
-                        play_result, ensure_ascii=False, default=str
-                    )[:2000]
-                )
+            play_result = None
+            for play_attempt in range(3):
+                try:
+                    if elevated_direct:
+                        _ensure_game_process_watch()
+                        play_result = self._start_client_elevated(
+                            selected, follow_game
+                        )
+                        startup_log.log(
+                            "overtone-native: 提权直启(已保存配置) 返回="
+                            + json.dumps(
+                                play_result,
+                                ensure_ascii=False,
+                                default=str,
+                            )[:2000]
+                        )
+                    else:
+                        play_result = service.play()
+                        startup_log.log(
+                            "overtone-native: play_game 返回="
+                            + json.dumps(
+                                play_result,
+                                ensure_ascii=False,
+                                default=str,
+                            )[:2000]
+                        )
+                    break
+                except TimbreCommandError as play_exc:
+                    text = str(play_exc)
+                    if play_attempt < 2 and self._is_held_text(text):
+                        startup_log.log(
+                            "overtone-native: play_game 遇到 target is held，"
+                            f"等待后重试 ({play_attempt + 1}/3)",
+                            "WARNING",
+                        )
+                        time.sleep(0.6)
+                        continue
+                    if play_attempt < 2 and self._is_occupant_text(text):
+                        cleared = False
+                        for path in self._blocking_runtime_paths(
+                            error_text=text
+                        ):
+                            cleared = (
+                                self._clear_blocking_runtime_file(
+                                    path, "play_game occupant_changed"
+                                )
+                                or cleared
+                            )
+                        if cleared:
+                            startup_log.log(
+                                "overtone-native: play_game 遇到 "
+                                "occupant_changed，重新部署运行时后重试",
+                                "WARNING",
+                            )
+                            steps = self._call_native_deploy(
+                                service, on_status
+                            )
+                            steps = self._ensure_runtime_deployed(
+                                steps, on_status
+                            )
+                            self._ensure_dlss5_extras(on_status)
+                            time.sleep(0.2)
+                            continue
+                    raise
             _ensure_game_process_watch()
         except TimbreUnavailable as exc:
             raise AppError(

@@ -418,11 +418,30 @@ def _runtime_releases(index_text: str) -> list[dict[str, Any]]:
     return out
 
 
-def identify_runtime_version(index_text: str, dxgi_sha256: str) -> str:
-    """Match a local ``overtone-dxgi.dll`` hash to its release version."""
+RUNTIME_VERSION_FILES = (
+    "overtone-dxgi.dll",
+    "overtone-d3d12-runtime.dll",
+)
+
+
+def identify_runtime_version(
+    index_text: str,
+    dxgi_sha256: str,
+    *,
+    filename: str = "overtone-dxgi.dll",
+) -> str:
+    """Match a local runtime file hash to its release version.
+
+    ``filename`` selects which runtime asset's hash is being matched.  Overtone
+    26.1231+ also ships ``overtone-d3d12-runtime.dll`` and deploys it as
+    ``d3d12.dll``; older releases used ``overtone-dxgi.dll`` as the host.
+    Release files can be duplicated across two releases (e.g. an unchanged
+    compiler or wrapper), so the newest matching release wins.
+    """
     target = str(dxgi_sha256 or "").lower().strip()
     if not target:
         return ""
+    best = ""
     for rel in _runtime_releases(index_text):
         files = rel.get("file")
         if not isinstance(files, list):
@@ -430,11 +449,52 @@ def identify_runtime_version(index_text: str, dxgi_sha256: str) -> str:
         for entry in files:
             if not isinstance(entry, dict):
                 continue
-            if str(entry.get("name") or "") != "overtone-dxgi.dll":
+            if str(entry.get("name") or "") != filename:
                 continue
-            if str(entry.get("sha256") or "").lower() == target:
-                return str(rel.get("version") or "")
-    return ""
+            if str(entry.get("sha256") or "").lower() != target:
+                continue
+            version = str(rel.get("version") or "")
+            if version and (not best or is_newer_version(version, best)):
+                best = version
+    return best
+
+
+def identify_runtime_version_from_files(
+    index_text: str, fingerprints: dict[str, str]
+) -> str:
+    """Match local ``{release file name: sha256}`` pairs to a release version."""
+    best = ""
+    for filename, digest in (fingerprints or {}).items():
+        version = identify_runtime_version(
+            index_text, digest, filename=str(filename)
+        )
+        if version and (not best or is_newer_version(version, best)):
+            best = version
+    return best
+
+
+def read_runtime_changes_version(path: str | os.PathLike[str]) -> str:
+    """Read ``version`` from a runtime ``changes.toml``, or return ``""``.
+
+    Overtone 26.1231+ moves the downloaded runtime DLLs out of
+    ``%APPDATA%/Overtone/payload`` after deploying them.  ``changes.toml``
+    stays behind with the installed runtime's version, which gives the update
+    check a reliable local version after the binaries have moved.
+    """
+    import re
+
+    target = Path(path)
+    try:
+        text = target.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    if 'product = "runtime"' not in text and "product = 'runtime'" not in text:
+        return ""
+    match = re.search(
+        r'(?m)^\s*version\s*=\s*["\']([0-9]+(?:\.[0-9]+)+)["\']',
+        text,
+    )
+    return match.group(1) if match else ""
 
 
 def find_runtime_release(
