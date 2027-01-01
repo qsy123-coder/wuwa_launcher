@@ -897,6 +897,46 @@ class LegacyDescriptionUpgradeTests(unittest.TestCase):
         (mod / "overtone.mod.toml").write_bytes(content)
         return mod
 
+    def test_missing_ids_are_unique_stable_and_backed_up(self):
+        import tomllib
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paths = {}
+            for fmt, slug in [(92, "hiyuki"), (98, "anna")]:
+                raw = (f'format = {fmt}\r\nobject = "{slug}"\r\n'
+                       '[part.0]\r\nid = "part"\r\n').encode()
+                folder = self._mod(root, "character/" + slug, fmt, raw)
+                paths[folder / "overtone.mod.toml"] = raw
+            self.assertEqual(len(upgrade_legacy_descriptions(root)), 1)
+            ids = set()
+            for path, raw in paths.items():
+                data = tomllib.loads(path.read_text(encoding="utf-8"))
+                self.assertRegex(data["id"], r"^[0-9a-f]{20}$")
+                self.assertEqual(data["format"], 98)
+                self.assertEqual(data["part"]["0"]["id"], "part")
+                self.assertEqual(next(path.parent.glob("*.bak")).read_bytes(), raw)
+                ids.add(data["id"])
+            self.assertEqual(len(ids), 2)
+            before = [p.read_bytes() for p in paths]
+            self.assertEqual(upgrade_legacy_descriptions(root), [])
+            self.assertEqual([p.read_bytes() for p in paths], before)
+
+    def test_missing_id_reuses_base_and_skips_invalid_or_newer_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            raw = b'format = 98\nobject = "anna"\n'
+            mod = self._mod(root, "Anna", 98, raw)
+            base = mod / ".overtone/base/overtone.mod.toml"
+            base.parent.mkdir(parents=True)
+            base.write_bytes(raw + b'id = "existing"\n')
+            bad = self._mod(root, "Bad", 98, raw + b"[bad")
+            newer = self._mod(root, "Next", 99, raw.replace(b"98", b"99"))
+            upgrade_legacy_descriptions(root)
+            self.assertIn(b'id     = "existing"', (mod / base.name).read_bytes())
+            self.assertEqual((bad / base.name).read_bytes(), raw + b"[bad")
+            self.assertEqual((newer / base.name).read_bytes(), raw.replace(b"98", b"99"))
+
     def test_legacy_descriptions_are_bumped_with_backup(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

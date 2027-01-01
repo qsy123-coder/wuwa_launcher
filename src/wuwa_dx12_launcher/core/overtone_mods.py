@@ -30,9 +30,11 @@ import copy
 import json
 import os
 import re
+import secrets
 import tempfile
 import threading
 import time
+import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -583,7 +585,42 @@ def description_is_current(path: Path) -> bool:
 _LEGACY_FORMAT_RE = re.compile(rb"(?m)^([ \t]*format[ \t]*=[ \t]*)(\d+)")
 
 
+_DESCRIPTION_LOCK = threading.Lock()
+
+
+def _ensure_description_id(path: Path, raw: bytes) -> bytes:
+    """Give installed mods a persistent profile key before Timbre hot-sync."""
+    if STATE_DIR in path.parts or re.search(rb"(?m)^[ \t]*id[ \t]*=", raw.partition(b"\n[")[0]):
+        return raw
+    try:
+        data = tomllib.loads(raw.decode("utf-8"))
+        if "id" in data or not data.get("object") or data.get("format") != MIN_DESCRIPTION_FORMAT:
+            return raw
+        base = path.parent / STATE_DIR / "base" / MOD_TOML
+        key = None
+        if base.is_file():
+            key = tomllib.loads(base.read_text(encoding="utf-8-sig")).get("id")
+    except (ValueError, OSError):
+        return raw
+    if key is None:
+        key = secrets.token_hex(10)
+    if not isinstance(key, str) or not key.strip():
+        return raw
+    newline = b"\r\n" if b"\r\n" in raw else b"\n"
+    line = b"id     = " + json.dumps(key, ensure_ascii=False).encode("utf-8")
+    end = raw.find(b"\n") + 1 if raw.startswith(b"format") else 0
+    return raw[:end] + line + newline + raw[end:]
+
+
 def upgrade_legacy_descriptions(
+    root: Path | str, *, backup: bool = True
+) -> list[tuple[Path, int]]:
+    """Repair missing IDs too, reporting only actual format upgrades."""
+    with _DESCRIPTION_LOCK:
+        return _upgrade_descriptions(root, backup=backup)
+
+
+def _upgrade_descriptions(
     root: Path | str, *, backup: bool = True
 ) -> list[tuple[Path, int]]:
     """Carry old-format descriptions to ``MIN_DESCRIPTION_FORMAT`` in place.
@@ -594,7 +631,7 @@ def upgrade_legacy_descriptions(
     that migration (e.g. the 12-28 Anna/Fleurdelys archives kept format
     91/79 while ``describe_library`` reported them as already described).
     Overtone then refuses them with "older than this build reads".  Mirror
-    Timbre's migration: bump only the format number, keep every other byte,
+    Timbre's migration: bump the format and supply a missing profile ID,
     and leave a ``*.legacy-<old>-<stamp>.bak`` copy beside the file for
     rollback.  Returns ``(path, old_format)`` pairs.
     """
@@ -619,7 +656,7 @@ def upgrade_legacy_descriptions(
             old_format = int(match.group(2))
         except ValueError:
             continue
-        if old_format <= 0 or old_format >= MIN_DESCRIPTION_FORMAT:
+        if old_format <= 0 or old_format > MIN_DESCRIPTION_FORMAT:
             continue
         updated = (
             raw[: match.start()]
@@ -627,6 +664,9 @@ def upgrade_legacy_descriptions(
             + str(MIN_DESCRIPTION_FORMAT).encode("ascii")
             + raw[match.end() :]
         )
+        updated = _ensure_description_id(path, updated)
+        if updated == raw:
+            continue
         if backup:
             target = path.with_name(
                 f"{path.name}.legacy-{old_format}-{stamp}.bak"
@@ -642,10 +682,15 @@ def upgrade_legacy_descriptions(
             except OSError:
                 continue
         try:
+            if path.read_bytes() != raw:
+                continue
             _atomic_write_bytes(path, updated)
         except OSError:
             continue
-        changed.append((path, old_format))
+        if old_format < MIN_DESCRIPTION_FORMAT:
+            changed.append((path, old_format))
+        else:
+            startup_log.log(f"overtone: 已补全 Mod 描述 ID: {path}")
     if changed:
         startup_log.log(
             f"overtone: 已把 {len(changed)} 个旧格式描述升级为 "
