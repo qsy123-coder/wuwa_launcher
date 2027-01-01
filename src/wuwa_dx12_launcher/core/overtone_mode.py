@@ -801,6 +801,24 @@ RESHADE_CHAIN_FILES = [
 ]
 
 TIERS = ("uhd", "hd", "sd")
+
+
+def _tier_states(probe) -> dict[str, str]:
+    rows = probe.get("tiers") if isinstance(probe, dict) else None
+    return {
+        str(row["tier"]).lower(): str(row.get("has") or "").lower()
+        for row in (rows if isinstance(rows, list) else [])
+        if isinstance(row, dict) and str(row.get("tier")).lower() in TIERS
+    }
+
+
+def _ready_alternative(probe, rejected: str) -> str:
+    states = _tier_states(probe)
+    chosen = str(probe.get("chosen") or "").lower() if isinstance(probe, dict) else ""
+    for candidate in (chosen, "hd", "sd", "uhd"):
+        if candidate != rejected and states.get(candidate) == "ready":
+            return candidate
+    return ""
 RUN_LINE = re.compile(
     r"^=== run started (?P<started>[^=]+?) by overtone (?P<version>\S+) "
     r"in (?P<game>[^,]+), process (?P<pid>\d+) ===$",
@@ -3321,6 +3339,55 @@ class OvertoneLauncher:
         else:
             selected = requested or "sd"
         explicit = user_set and bool(requested)
+        fallback_enabled = bool(getattr(self.config, "overtone_tier_fallback", True))
+        states = _tier_states(tiers)
+        startup_log.log(f"overtone-native: 资源档位状态 {states}")
+
+        def fallback(probe) -> bool:
+            nonlocal selected, explicit, _fallback_attempt
+            if not fallback_enabled or _fallback_attempt or _client_pids():
+                return False
+            alternative = _ready_alternative(probe, selected)
+            if not alternative:
+                return False
+            message = (f"{selected.upper()} 资源未就绪，本次改用 {alternative.upper()}。"
+                       "请在鸣潮官方启动器中更新原档位资源。")
+            startup_log.log("overtone-native: " + message, "WARNING")
+            if on_status:
+                on_status(message)
+            selected = alternative
+            explicit = True
+            _fallback_attempt += 1
+            return True
+
+        if (explicit and not getattr(self.config, "overtone_elevated_direct", False)
+                and states.get(selected) in {"absent", "outdated", "stale", "missing"}):
+            fallback(tiers)
+
+        def play_with_tier_recovery():
+            while True:
+                try:
+                    return service.play()
+                except TimbreCommandError as exc:
+                    if (exc.kind.lower() != "refused"
+                            or "update this texture tier" not in exc.message.lower()):
+                        raise
+                    probe = tiers
+                    if fallback_enabled and not _fallback_attempt:
+                        try:
+                            probe = service.play_tiers() or tiers
+                        except TimbreError:
+                            pass
+                        if fallback(probe):
+                            service.set_tier(selected)
+                            continue
+                    raise AppError(
+                        ErrorCode.TIER_NOT_INSTALLED,
+                        f"{selected.upper()} 画质资源需要更新",
+                        hint="请打开鸣潮官方启动器更新对应画质资源，或选择已就绪的画质档位后重试。",
+                        detail=exc.raw or str(exc),
+                        context={"tier": selected, "states": _tier_states(probe)},
+                    ) from exc
         startup_log.log(
             "overtone-native: 档位选择 "
             f"requested={requested or '-'} chosen={chosen or '-'} "
@@ -3436,7 +3503,7 @@ class OvertoneLauncher:
                             )[:2000]
                         )
                     else:
-                        play_result = service.play()
+                        play_result = play_with_tier_recovery()
                         startup_log.log(
                             "overtone-native: play_game 返回="
                             + json.dumps(
@@ -3619,7 +3686,7 @@ class OvertoneLauncher:
             try:
                 for attempt in range(20):
                     try:
-                        play_result = service.play()
+                        play_result = play_with_tier_recovery()
                         break
                     except TimbreCommandError as exc:
                         if attempt == 19 or not self._is_held_text(exc) or _client_pids():

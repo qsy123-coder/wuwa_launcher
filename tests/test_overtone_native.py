@@ -93,6 +93,61 @@ class FakeService:
         return self.runtime_launcher()
 
 
+class NativeTierRecoveryTests(unittest.TestCase):
+    def setUp(self):
+        base = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.config = AppConfig(overtone_native_backend=True, resource_tier="hd",
+                                resource_tier_user_set=True, overtone_tier_fallback=True)
+        self.launcher = OvertoneLauncher(self.config, build_game_paths(make_game(base)))
+        self.service = FakeService()
+        self.tiers = {"chosen": "uhd", "tiers": [
+            {"tier": "hd", "has": "Ready"}, {"tier": "uhd", "has": "Ready"}]}
+        self.service.play_tiers = mock.Mock(return_value=self.tiers)
+        self.refused = overtone_mode.TimbreCommandError(
+            "play_game", "Refused", "setup required: update this texture tier in the game's launcher")
+        self.service.play = mock.Mock(side_effect=[self.refused, []])
+        self.enterContext(mock.patch.object(self.launcher, "native_service", return_value=self.service))
+        self.enterContext(mock.patch.object(self.launcher, "native_provision"))
+        self.enterContext(mock.patch("wuwa_dx12_launcher.core.launcher.LaunchService.is_game_running",
+                                     return_value=(False, "")))
+        for name, result in [
+            ("_client_pids", []), ("_wait_native_game_process", (True, 123)),
+            ("_log_game_process_snapshot", None), ("_ensure_game_process_watch", None),
+            ("_wait_launch_run", {"version": "27.101.0", "pid": "123", "line": RUN_LINE}),
+        ]:
+            self.enterContext(mock.patch.object(overtone_mode, name, return_value=result))
+
+    def test_refused_hd_retries_ready_uhd_once(self):
+        result = self.launcher.launch(tier="hd")
+        self.assertEqual((result["tier"], result["fallback_attempt"]), ("uhd", 1))
+        self.assertEqual(self.service.play.call_count, 2)
+        self.assertEqual([c[1] for c in self.service.calls if c[0]=="set_tier"], ["hd", "uhd"])
+        self.assertEqual(self.config.resource_tier, "hd")
+
+    def test_absent_hd_not_sent(self):
+        self.tiers["tiers"][0]["has"] = "Absent"
+        self.service.play.side_effect = [[]]
+        self.assertEqual(self.launcher.launch(tier="hd")["tier"], "uhd")
+        self.assertNotIn(("set_tier", "hd"), self.service.calls)
+
+    def test_disabled_or_no_ready_alternative_stops_with_resource_error(self):
+        for enabled in (False, True):
+            self.config.overtone_tier_fallback = enabled
+            self.tiers["tiers"][1]["has"] = "Outdated" if enabled else "Ready"
+            self.service.play.side_effect = self.refused
+            with self.assertRaises(overtone_mode.AppError) as ctx:
+                self.launcher.launch(tier="hd")
+            self.assertEqual(ctx.exception.code, overtone_mode.ErrorCode.TIER_NOT_INSTALLED)
+            self.assertNotIn(("set_tier", "uhd"), self.service.calls)
+
+    def test_second_refusal_does_not_loop(self):
+        self.service.play.side_effect = self.refused
+        with self.assertRaises(overtone_mode.AppError) as ctx:
+            self.launcher.launch(tier="hd")
+        self.assertEqual(ctx.exception.code, overtone_mode.ErrorCode.TIER_NOT_INSTALLED)
+        self.assertEqual(self.service.play.call_count, 2)
+
+
 class NativeLaunchTests(unittest.TestCase):
     def test_cannot_start_during_component_update(self):
         from wuwa_dx12_launcher.gui.launch_page import LaunchPage
