@@ -40,3 +40,20 @@ Timbre 自己去访问已 404 的 `dl.overtone.tools` 和超时的 GitHub。
   `bef0586e64a9631bb1beb3da775c611669ee2d4246a006f5f4f7161ee32f308a`，
   exe SHA-256 `9c6018f9b3f1bc711b1d79eb31c8a2c94a472eb4e43894ca3a9df25d0597505e`，
   已发布到隔离更新服务器（manifest `version=0.6.24`）。
+
+## 完整便携包（供无法自动更新的用户手动替换）
+
+- 文件：`WuWaLauncher-portable-0.6.24-20270101.zip`（1,299,499,412 字节），
+  SHA-256 `31274ec33b21c2459302b5dd313ad6291c37fe4d9202b0ed5bf0ce3d43a33ad2`。
+- 解压后运行 `WuWaLauncher-Standard.exe`（0.6.24，SHA-256 与补丁版一致：
+  `9c6018f9b3f1bc711b1d79eb31c8a2c94a472eb4e43894ca3a9df25d0597505e`）；
+  管理员清单版 `WuWaLauncher.exe` 用 0.6.24 源码重新构建，
+  SHA-256 `e6b70cc68a8288b6942763b6c0e087213371987b76af0d4a3c5c9fcb97b2a488`。
+- 随包 `payload` 重新生成 `manifest.json`（版本 `2027.01.01.1341`，1613 个文件），
+  将随包已更新的 Timbre 27.101.0 与 DLSS5 NR 组件全部纳入校验；
+  不包含 `data/`、旧 exe 备份与补丁说明。
+- 真实启动验收：解压新包后在隔离 `%APPDATA%`/`%LOCALAPPDATA%` 环境执行
+  `--bootstrap` 通过（payload 校验 1613/1613 无问题，检测到游戏目录与已安装
+  XXMI、32 个 Mod）；`--diagnose` 报告 `launcher_version=0.6.24`、
+  `payload_verify.problem_count=0`；GUI 启动标题显示 `v0.6.24`，正常关闭后
+  `last-run.json` 为 `phase=exit, code=0`，无残留 WuWaLauncher / timbre 进程。
