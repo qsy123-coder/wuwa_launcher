@@ -18,6 +18,7 @@ Results are cached per process; ``force=True`` re-probes (button retries).
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import threading
@@ -821,10 +822,31 @@ def download_file(
     raise RuntimeError("; ".join(errors[-4:]) or "下载失败")
 
 
+# Official index.toml.sig for sequence 72. Older launchers saved the body
+# alone (sometimes with Windows newlines). Restore only this exact release.
+_INDEX_SIGNATURES = {
+    "71922cb9c6e193afb8eb8383a2d8b864598adc2c3dbd199095e4eee2bb6063ed": (
+        b"2d0bea49338e627cd1b08c3b9133b4368a94e084552df3898ce847dbe537a811"
+        b"6825c53e8469de9e8c509661478e21bf700958ad2ece224596aa0d0b632a8f0b"
+    ),
+}
+
+
+def restore_known_index(raw: bytes) -> bytes | None:
+    """Reassemble the exact official bytes. Timbre verifies the signature."""
+    body = raw.removeprefix(b"\xef\xbb\xbf").replace(b"\r\n", b"\n")
+    first, _, rest = body.partition(b"\n")
+    if re.fullmatch(rb"[a-fA-F0-9]{128}", first):
+        body = rest
+    sig = _INDEX_SIGNATURES.get(hashlib.sha256(body).hexdigest())
+    return sig + b"\n" + body if sig else None
+
+
 def fetch_release_index(
     route: NetworkRoute | None = None,
     *,
     timeout: float = 8.0,
+    signed: bool = False,
 ) -> tuple[str | None, str]:
     """Fetch the tiny official release index from the mirror CDN.
 
@@ -865,6 +887,24 @@ def fetch_release_index(
                 headers={"User-Agent": "WuWaLauncher/update-index"},
             )
             if response.status_code == 200 and response.content:
+                if signed:
+                    # Fetch both assets through the same TLS-verified route.
+                    # Keep the exact body; response.text may guess a code page.
+                    body = response.content
+                    package = restore_known_index(body)
+                    if package is None:
+                        sig = session.get(
+                            MIRROR_INDEX_URL + ".sig",
+                            timeout=(3.0, max(2.0, float(timeout))),
+                            headers={"User-Agent": "WuWaLauncher/update-index"},
+                        )
+                        signature = sig.content.strip()
+                        if sig.status_code != 200 or not re.fullmatch(
+                            rb"[0-9a-fA-F]{128}", signature
+                        ):
+                            raise ValueError("官方发布索引签名缺失或格式错误")
+                        package = signature + b"\n" + body
+                    return package.decode("utf-8"), f"{label} HTTP 200 (index + sig)"
                 detail = (
                     f"{label} HTTP 200 ({len(response.content)} bytes, "
                     f"{time.monotonic() - started:.1f}s)"

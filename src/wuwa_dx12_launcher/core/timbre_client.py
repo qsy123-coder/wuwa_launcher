@@ -389,6 +389,29 @@ class TimbreClient:
                 report["kept"] = "copied"
             except OSError:
                 report["kept"] = "failed"
+        # A newer local index may be the unsigned copy written by 0.6.25.
+        # Repair even if the bundled baseline is older, before WebView starts.
+        try:
+            if self.kept_path.is_file():
+                raw = self.kept_path.read_bytes()
+                fixed = update_network.restore_known_index(raw)
+                if fixed and fixed != raw:
+                    import tempfile
+
+                    with tempfile.NamedTemporaryFile(
+                        dir=self.kept_path.parent, delete=False
+                    ) as handle:
+                        handle.write(fixed)
+                    temp = Path(handle.name)
+                    try:
+                        if self.kept_path.read_bytes() == raw:
+                            os.replace(temp, self.kept_path)
+                            report["kept"] = "repaired"
+                            startup_log.log("timbre-client: 已恢复官方发布索引签名")
+                    finally:
+                        temp.unlink(missing_ok=True)
+        except OSError as exc:
+            startup_log.log(f"timbre-client: 恢复发布索引失败: {exc}", "WARNING")
         self._seeded = report
         return report
 

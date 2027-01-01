@@ -3299,6 +3299,9 @@ class LaunchPage(tk.Canvas):
             target = "overtone"
         elif target not in {"dx11", "dx12", "overtone"}:
             target = self.mode_var.get()
+        if getattr(self, "_updating", False):
+            self._set_status("Timbre / Overtone 正在更新，请等待更新完成后再启动游戏。")
+            return
         if self._busy:
             return
         if not self._ready:

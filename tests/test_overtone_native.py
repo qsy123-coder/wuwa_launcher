@@ -94,6 +94,15 @@ class FakeService:
 
 
 class NativeLaunchTests(unittest.TestCase):
+    def test_cannot_start_during_component_update(self):
+        from wuwa_dx12_launcher.gui.launch_page import LaunchPage
+
+        page = mock.Mock(_overtone_only=False, _updating=True, _busy=False, _ready=True)
+        LaunchPage.start(page, "overtone")
+        page._set_status.assert_called_once()
+        page._needs_admin_for_start.assert_not_called()
+        page._thread.assert_not_called()
+
     def test_play_access_denied_only_retries_without_a_live_client(self):
         for pids in ([], [4321]):
             with self.subTest(pids=pids), tempfile.TemporaryDirectory() as tmp:

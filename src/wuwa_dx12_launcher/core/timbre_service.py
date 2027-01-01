@@ -40,7 +40,7 @@ class TimbreService:
             changed = bool(
                 self.client.ensure_game_provision(library, install)
             )
-        if changed:
+        if changed or (isinstance(report, dict) and report.get("kept") == "repaired"):
             self.client.stand_down()
         report = dict(report) if isinstance(report, dict) else {}
         report["game_config_changed"] = changed

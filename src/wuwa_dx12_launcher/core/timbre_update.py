@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import ctypes
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -596,6 +597,8 @@ def install_update_from_index(
     def _mb(value: int) -> str:
         return f"{value / (1024 * 1024):.1f} MB"
 
+    if not re.match(r"^[0-9a-fA-F]{128}\n", index_text):
+        raise ValueError("更新需要带官方签名的 Timbre 发布索引")
     latest_map = update_network.parse_latest_products(index_text)
     latest_timbre = latest_map.get("timbre") or ""
     latest_runtime = latest_map.get("runtime") or ""
@@ -862,7 +865,9 @@ def install_update_from_index(
             temp_kept = kept_target.with_name(
                 f".{kept_target.name}.{os.getpid()}.tmp"
             )
-            temp_kept.write_text(str(index_text), encoding="utf-8")
+            # Text mode on Windows rewrites LF as CRLF, invalidating the
+            # detached signature Timbre needs when the network is unavailable.
+            temp_kept.write_bytes(index_text.encode("utf-8"))
             os.replace(temp_kept, kept_target)
             startup_log.log("timbre-update: 已同步本地发布索引 kept.toml")
         except OSError as exc:

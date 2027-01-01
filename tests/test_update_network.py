@@ -286,6 +286,30 @@ sha256 = "886f6fa133c10ce3"
 
 
 class FetchIndexTests(unittest.TestCase):
+    def test_signed_install_fetch_preserves_utf8_body(self):
+        route = NetworkRoute(route="direct", ok=True, direct_ok=True)
+        body = 'format = 1\n# 中文\n'.encode()
+        with mock.patch("requests.Session") as session:
+            get = session.return_value.get
+            get.side_effect = [
+                mock.Mock(status_code=200, content=body),
+                mock.Mock(status_code=200, content=b"ad" * 64),
+            ]
+            text, _ = update_network.fetch_release_index(route, signed=True)
+            self.assertEqual(text.encode(), b"ad" * 64 + b"\n" + body)
+            self.assertEqual(get.call_args.args[0], update_network.MIRROR_INDEX_URL + ".sig")
+
+    def test_missing_signature_prevents_install(self):
+        route = NetworkRoute(route="direct", ok=True, direct_ok=True)
+        with mock.patch("requests.Session") as session:
+            session.return_value.get.side_effect = [
+                mock.Mock(status_code=200, content=b"format = 1\n"),
+                mock.Mock(status_code=200, content=b"bad signature"),
+            ]
+            text, detail = update_network.fetch_release_index(route, signed=True)
+            self.assertIsNone(text)
+            self.assertIn("签名", detail)
+
     def test_fetch_release_index_uses_direct_for_direct_route(self) -> None:
         calls = []
 

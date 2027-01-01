@@ -3173,7 +3173,7 @@ class OvertoneLauncher:
             index_text = None
             detail = "网络不可用"
             if route.ok:
-                index_text, detail = update_network.fetch_release_index(route)
+                index_text, detail = update_network.fetch_release_index(route, signed=True)
             if index_text:
                 if on_progress is not None:
                     result = install_update_from_index(

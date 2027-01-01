@@ -275,6 +275,28 @@ class MediumHostTests(unittest.TestCase):
 
 
 class SeedBaselineTests(unittest.TestCase):
+    def test_repair_unsigned_newer_index_before_timbre_starts(self):
+        import hashlib
+        from wuwa_dx12_launcher.core import update_network
+
+        body = b"format = 1\nsequence = 72\n"
+        sig = b"ab" * 64
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(
+            update_network._INDEX_SIGNATURES, {hashlib.sha256(body).hexdigest(): sig}
+        ):
+            client = make_client(Path(tmp))
+            client.kept_path.parent.mkdir(parents=True)
+            client.kept_path.write_bytes(body.replace(b"\n", b"\r\n"))
+            with mock.patch.object(client, "stand_down") as stop:
+                service = TimbreService(client)
+                self.assertEqual(service.provision()["kept"], "repaired")
+                self.assertEqual(client.kept_path.read_bytes(), sig + b"\n" + body)
+                service.provision()
+                stop.assert_called_once()
+                client.kept_path.write_bytes(body + b"# unknown\n")
+                service.provision()
+                self.assertEqual(client.kept_path.read_bytes(), body + b"# unknown\n")
+
     def test_newer_native_kept_is_not_downgraded(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
