@@ -172,22 +172,23 @@ class AppWindowModalWiringTests(unittest.TestCase):
         window = _window(_FakeModal(result=False))
         self.assertFalse(AppWindow.confirm_dialog(window, "取消？"))
 
-    def test_choose_add_source_maps_modal_choices(self):
-        modal = _FakeModal(result="folder")
-        window = _window(modal)
-        self.assertEqual(AppWindow.choose_add_source(window), "folder")
-        call = modal.calls[0]
-        self.assertEqual(
-            [b.value for b in call["buttons"]], ["files", "folder", ""]
-        )
-        self.assertEqual(call["card_width"], 560)
-        self.assertEqual(call["cancel_value"], "")
-        self.assertEqual(window._modal_depth, 0)
-
-        cancelled = _window(_FakeModal(result=""))
-        self.assertIsNone(AppWindow.choose_add_source(cancelled))
-        none_result = _window(_FakeModal(result=None))
-        self.assertIsNone(AppWindow.choose_add_source(none_result))
+    def test_choose_add_source_posts_local_menu_without_full_window_modal(self):
+        window = _window()
+        window.after_idle = lambda fn: fn()
+        anchor = mock.Mock()
+        anchor.winfo_rootx.return_value = 12
+        anchor.winfo_rooty.return_value = 30
+        anchor.winfo_height.return_value = 42
+        selected = []
+        with mock.patch("wuwa_dx12_launcher.gui.app_window.tk.Menu") as factory:
+            window.choose_add_source(anchor, selected.append)
+            menu = factory.return_value
+            menu.tk_popup.assert_called_once_with(12, 72)
+            self.assertEqual(selected, [])
+            for item in menu.add_command.call_args_list:
+                item.kwargs["command"]()
+            self.assertEqual(selected, ["files", "folder"])
+            self.assertFalse(window._modal_canvas.calls)
 
     def test_close_aborts_active_modal(self):
         modal = mock.Mock()

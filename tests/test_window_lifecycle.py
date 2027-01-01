@@ -34,7 +34,7 @@ def _window() -> AppWindow:
     window._resize_snapshot_job = None
     window._remap_pages_job = None
     window._repaint_job = None
-    window._paint_client = mock.Mock()
+    window._buffer_window = mock.Mock()
     window.after_cancel = mock.Mock()
     window._last_window_size = (100, 100)
     window._resize_preview_active = False
@@ -102,13 +102,13 @@ class AtomicGuardTests(unittest.TestCase):
 
 
 class MinimizeRestoreTests(unittest.TestCase):
-    def test_unmap_minimized_hides_overlay_and_detaches_pages(self) -> None:
+    def test_unmap_keeps_widget_layout(self) -> None:
         window = _window()
         window.state = lambda: "iconic"
         AppWindow._on_window_unmap(window, SimpleNamespace(widget=window))
         self.assertTrue(window._minimized)
         self.assertEqual(window._click_overlay.hidden, 1)
-        window.stack.detach_inactive.assert_called_once_with("mods")
+        window.stack.detach_inactive.assert_not_called()
 
     def test_unmap_ignored_before_reveal_or_non_iconic(self) -> None:
         window = _window()
@@ -122,34 +122,24 @@ class MinimizeRestoreTests(unittest.TestCase):
         self.assertFalse(window._minimized)
         window.stack.detach_inactive.assert_not_called()
 
-    def test_map_restores_active_page_and_schedules_deferred_remap(self) -> None:
+    def test_map_preserves_active_page_without_remapping_hidden_tabs(self) -> None:
         window = _window()
         window._minimized = True
         window.stack._detached = True
         AppWindow._on_window_map(window, SimpleNamespace(widget=window))
         self.assertFalse(window._minimized)
-        self.assertEqual(window._click_overlay.hidden, 1)
-        window.stack.detach_inactive.assert_called_once_with("mods")
-        window._schedule_remap_pages.assert_called_once_with(220)
-        window._schedule_resize_snapshot_refresh.assert_called_once_with(300)
+        self.assertEqual(window._click_overlay.hidden, 0)
+        window.stack.detach_inactive.assert_not_called()
+        window._schedule_remap_pages.assert_not_called()
+        window._buffer_window.assert_called_once()
+        window._schedule_resize_snapshot_refresh.assert_not_called()
 
-    @mock.patch("wuwa_dx12_launcher.gui.app_window.sys.platform", "win32")
-    def test_restore_and_dialog_repaint_before_snapshot(self):
+    def test_dialog_return_does_not_invalidate_the_whole_window(self):
         window = _window()
-        window.after = mock.Mock(return_value="repaint")
-        window._minimized = True
-        window._on_window_map(SimpleNamespace(widget=window))
-        window._paint_client.assert_called_once()
-        window.suspend_click_overlay()
+        window.after = mock.Mock()
         window.suspend_click_overlay()
         window.resume_click_overlay()
-        window._paint_client.assert_called_once()
-        window.resume_click_overlay()
-        window.after_cancel.assert_called_once_with("repaint")
-        self.assertEqual(window._paint_client.call_count, 2)
-        window.after.call_args.args[1]()
-        self.assertEqual(window._paint_client.call_count, 3)
-        self.assertIsNone(window._repaint_job)
+        window.after.assert_not_called()
 
     def test_map_ignored_when_not_minimized(self) -> None:
         window = _window()

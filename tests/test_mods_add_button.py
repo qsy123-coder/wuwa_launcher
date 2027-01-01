@@ -31,7 +31,7 @@ class _FakePage:
             summary=lambda: "已安装 1 个 Mod", errors=[]
         )
         self.window = mock.Mock()
-        self.window.choose_add_source.return_value = choice
+        self.window.choose_add_source.side_effect = lambda anchor, select: select(choice) if choice else None
         self._log = mock.Mock()
         self.refreshed = 0
         self.failed: list[BaseException] = []

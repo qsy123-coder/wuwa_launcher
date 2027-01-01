@@ -342,19 +342,10 @@ class ModsPage(FlatFrame):
         if self._busy:
             self.banner.configure(text="当前有任务进行中，稍后再添加 Mod。")
             return
-        chooser = getattr(self.window, "choose_add_source", None)
-        choice = None
-        if callable(chooser):
-            try:
-                choice = chooser()
-            except Exception as exc:
-                self._log.warning("打开添加模组选择框失败: %s", exc)
-                return
-        if choice not in ("files", "folder"):
-            return
-        # Let Tk deliver Expose and paint the widgets uncovered by ModalCanvas
-        # before Windows starts the blocking native file picker.
-        self.after(45, lambda: self._pick_mod_source(choice))
+        try:
+            self.window.choose_add_source(self.add_button, self._pick_mod_source)
+        except Exception as exc:
+            self._log.warning("打开添加模组菜单失败: %s", exc)
 
     def _pick_mod_source(self, choice: str) -> None:
         if self._busy or not self._alive():

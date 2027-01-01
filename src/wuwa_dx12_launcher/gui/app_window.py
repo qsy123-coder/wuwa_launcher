@@ -149,13 +149,10 @@ class PageStack(ctk.CTkFrame):
         return self._pages.get(key)
 
     def warm(self, key: str, under: bool = False):
-        """Create a page and keep it mapped underneath the stack."""
+        """Build widgets without mapping inactive tabs."""
         if key in self._pages:
             return self._pages[key]
         page = self._create(key)
-        page.grid(row=0, column=0, sticky="nsew")
-        if under:
-            page.lower()
         self._pages[key] = page
         return page
 
@@ -163,13 +160,12 @@ class PageStack(ctk.CTkFrame):
         if key not in self._pages:
             self.warm(key)
         page = self._pages[key]
-        try:
-            if not page.winfo_manager():
-                page.grid(row=0, column=0, sticky="nsew")
-        except Exception:
-            pass
-        page.tkraise()
-        self._shown_key = key
+        if self._shown_key != key:
+            previous = self._pages.get(self._shown_key)
+            if previous is not None:
+                previous.grid_remove()
+            page.grid(row=0, column=0, sticky="nsew")
+            self._shown_key = key
         return page
 
     def detach_inactive(self, active_key: str) -> None:
@@ -187,22 +183,8 @@ class PageStack(ctk.CTkFrame):
         self._detached = True
 
     def remap_all(self, active_key: str | None = None) -> None:
-        key = active_key or self._shown_key
-        for name in ("launch", "mods", "settings", "backup"):
-            page = self._pages.get(name)
-            if page is None:
-                continue
-            try:
-                page.grid(row=0, column=0, sticky="nsew")
-            except Exception:
-                pass
-        page = self._pages.get(key)
-        if page is not None:
-            try:
-                page.tkraise()
-            except Exception:
-                pass
-        self._shown_key = key
+        # A resize must not bring hidden page HWNDs back into the paint cycle.
+        self.show(active_key or self._shown_key)
         self._detached = False
 
     def _create(self, key: str):
@@ -253,7 +235,6 @@ class AppWindow(ctk.CTk):
         self._resize_end_job = None
         self._resize_snapshot_job = None
         self._remap_pages_job = None
-        self._repaint_job = None
         self._last_window_size = (0, 0)
         self._modal_depth = 0
         self._minimized = False
@@ -343,8 +324,7 @@ class AppWindow(ctk.CTk):
         self.bind("<Unmap>", self._on_window_unmap, add="+")
         self.bind("<Map>", self._on_window_map, add="+")
         self._current = "launch"
-        # 在窗口首次映射前同步构建全部页面与设置子标签并保持常驻映射；
-        # 显示后不再有构建/预热卡顿，切换仅 tkraise 不透明顶层。
+        # 预建页面，但只让当前页面参与 Windows 的绘制。
         self.stack.warm("launch")
         for key in ("mods", "settings", "backup"):
             self.stack.warm(key)
@@ -372,7 +352,7 @@ class AppWindow(ctk.CTk):
         except Exception:
             pass
         self.deiconify()
-        self._restore_paint()
+        self._buffer_window()
         if getattr(self.app, "startup_error", None):
             self.after(80, lambda: show_error(self, self.app.startup_error))
         self._last_window_size = (self.winfo_width(), self.winfo_height())
@@ -430,40 +410,23 @@ class AppWindow(ctk.CTk):
     def resume_click_overlay(self) -> None:
         self._modal_depth = max(0, int(getattr(self, "_modal_depth", 0)) - 1)
         if self._modal_depth == 0:
-            # The next call may enter a native file dialog's nested event loop.
-            self._restore_paint()
             self._schedule_resize_snapshot_refresh(220)
 
-    def _paint_client(self) -> None:
-        """Invalidate Tk child HWNDs too, without dispatching new user input."""
-        if sys.platform != "win32" or self._minimized or self._modal_depth:
-            return
-        try:
-            if not self.winfo_viewable() or self.state() == "iconic":
-                return
-            self.update_idletasks()
-            # RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW
-            ctypes.windll.user32.RedrawWindow(
-                ctypes.c_void_p(self.winfo_id()), None, None, 0x0001 | 0x0080 | 0x0100
-            )
-            # Canvas redisplay is scheduled on the idle queue by WM_PAINT.
-            self.update_idletasks()
-        except (AttributeError, OSError, tk.TclError):
-            return
-
-    def _restore_paint(self) -> None:
+    def _buffer_window(self) -> None:
+        """Buffer the outer window only. Compositing the Tk client loops on Expose."""
         if sys.platform != "win32":
             return
-        job = getattr(self, "_repaint_job", None)
-        if job:
-            self.after_cancel(job)
-        self._paint_client()
-
-        def settled():
-            self._repaint_job = None
-            self._paint_client()
-
-        self._repaint_job = self.after(90, settled)
+        try:
+            user = ctypes.WinDLL("user32", use_last_error=True)
+            user.GetAncestor.restype = ctypes.c_void_p
+            hwnd = ctypes.c_void_p(user.GetAncestor(ctypes.c_void_p(self.winfo_id()), 2))
+            if not hwnd.value or hwnd.value == self.winfo_id():
+                return
+            style = user.GetWindowLongW(hwnd, -20)
+            if not style & 0x02000000:
+                user.SetWindowLongW(hwnd, -20, style | 0x02000000)  # WS_EX_COMPOSITED
+        except (OSError, tk.TclError) as exc:
+            self._log.warning("窗口合成失败: %s", exc)
 
     def _atomic_press(self, event) -> None:
         try:
@@ -569,7 +532,7 @@ class AppWindow(ctk.CTk):
             return
         self._minimized = True
         self._hide_click_overlay()
-        for attr in ("_resize_snapshot_job", "_remap_pages_job", "_repaint_job"):
+        for attr in ("_resize_snapshot_job", "_remap_pages_job"):
             job = getattr(self, attr, None)
             if job:
                 try:
@@ -577,37 +540,13 @@ class AppWindow(ctk.CTk):
                 except Exception:
                     pass
                 setattr(self, attr, None)
-        try:
-            self.stack.detach_inactive(getattr(self, "_current", "launch"))
-        except Exception:
-            pass
 
     def _on_window_map(self, event) -> None:
         if event.widget is not self or not getattr(self, "_revealed", False):
             return
-        if not self._minimized:
-            # Windows can send Unmap before Tk reports the iconic state.
-            self._restore_paint()
-            return
         self._minimized = False
-        self._hide_click_overlay()
-        try:
-            if self.stack._detached:
-                self.stack.detach_inactive(
-                    getattr(self, "_current", "launch")
-                )
-            self.update_idletasks()
-        except Exception:
-            pass
-        try:
-            self._last_window_size = (
-                self.winfo_width(), self.winfo_height()
-            )
-        except Exception:
-            pass
-        self._restore_paint()
-        self._schedule_remap_pages(220)
-        self._schedule_resize_snapshot_refresh(300)
+        self._last_window_size = (self.winfo_width(), self.winfo_height())
+        self._buffer_window()
 
     def _on_window_configure(self, event) -> None:
         if event.widget is not self:
@@ -831,7 +770,6 @@ class AppWindow(ctk.CTk):
                 return
             self.stack.remap_all(getattr(self, "_current", "launch"))
             self.update_idletasks()
-            self._paint_client()
             self._schedule_resize_snapshot_refresh(200)
         except Exception:
             pass
@@ -987,47 +925,18 @@ class AppWindow(ctk.CTk):
         finally:
             self.resume_click_overlay()
 
-    def choose_add_source(self) -> str | None:
-        """In-window chooser for Mod intake: files (+archives/exe) or folder."""
-        self.suspend_click_overlay()
-        try:
-            modal = self._ensure_modal()
-            result = modal.show(
-                "添加模组",
-                (
-                    "选择 Mod 压缩包 / 自解压 exe（zip、rar、7z、exe），"
-                    "或者选择 Mod 文件夹。安装流程与拖入窗口相同。"
-                ),
-                [
-                    ModalButton(
-                        "选择压缩包 / exe",
-                        "files",
-                        variant="primary",
-                        width=172,
-                        height=40,
-                    ),
-                    ModalButton(
-                        "选择文件夹",
-                        "folder",
-                        variant="secondary",
-                        width=120,
-                        height=40,
-                    ),
-                    ModalButton(
-                        "取消",
-                        "",
-                        variant="secondary",
-                        width=84,
-                        height=40,
-                    ),
-                ],
-                card_width=560,
-                wrap=500,
-                cancel_value="",
+    def choose_add_source(self, anchor, callback) -> None:
+        """Use a small native popup without obscuring the whole client area."""
+        previous = self.__dict__.get("_source_menu")
+        if previous is not None:
+            previous.destroy()
+        menu = self._source_menu = tk.Menu(self, tearoff=False)
+        for label, kind in (("选择压缩包 / EXE", "files"), ("选择文件夹", "folder")):
+            menu.add_command(
+                label=label,
+                command=lambda kind=kind: self.after_idle(lambda: callback(kind)),
             )
-            return str(result) if result else None
-        finally:
-            self.resume_click_overlay()
+        menu.tk_popup(anchor.winfo_rootx(), anchor.winfo_rooty() + anchor.winfo_height())
 
     # ------------------------------------------------------------------ drop
     def _setup_drop(self) -> None:
@@ -1074,7 +983,7 @@ class AppWindow(ctk.CTk):
         try:
             for job_attr in (
                 "_atomic_job", "_resize_end_job", "_live_resize_job",
-                "_resize_snapshot_job", "_remap_pages_job", "_repaint_job",
+                "_resize_snapshot_job", "_remap_pages_job",
             ):
                 job = getattr(self, job_attr, None)
                 if job:
