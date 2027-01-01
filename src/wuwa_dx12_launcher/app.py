@@ -12,6 +12,7 @@ from .core.bootstrap import BootstrapService
 from .core.conflict_cleaner import clean_conflicts
 from .core.dlss5_runtime import select_runtime
 from .core.config import AppConfig, AppPaths
+from .core.path_memory import remember_paths, restore_paths
 from .core.deployer import Deployer
 from .core.diagnostics import install_tk_hooks, log_error, setup_logging
 from .core.errors import AppError
@@ -57,6 +58,8 @@ class Application:
 
         try:
             self.config = AppConfig.load(self.paths.config)
+            restore_paths(self.config)
+            remember_paths(self.config)
         except AppError as exc:
             self.config = AppConfig()
             self.startup_error = exc
@@ -117,6 +120,7 @@ class Application:
 
     def save_config(self) -> None:
         self.config.save(self.paths.config)
+        remember_paths(self.config)
 
     def _avoid_non_ascii_xxmi(self) -> None:
         """Warn about a CJK XXMI path without overriding the user's choice.
@@ -357,6 +361,7 @@ class Application:
             )
             startup_log.mark_phase("bootstrap-start")
             result = self.bootstrap.run(progress).to_dict()
+            remember_paths(self.config)
             startup_log.mark_phase("bootstrap-done")
             return result
         self._clean_conflicts_once()

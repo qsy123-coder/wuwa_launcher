@@ -101,9 +101,10 @@ class ModsPage(FlatFrame):
         self.refresh()
 
     def on_show(self) -> None:
-        if self._busy or not self._needs_refresh:
+        # A hidden prefetch can finish before bootstrap has selected the library.
+        if self._busy:
+            self._needs_refresh = True
             return
-        self._needs_refresh = False
         self.refresh()
 
     def _is_active_page(self) -> bool:
@@ -550,6 +551,9 @@ class ModsPage(FlatFrame):
         if not self._alive():
             return
         self._busy = busy
+        if not busy and getattr(self, "_needs_refresh", False) and self._is_active_page():
+            self._needs_refresh = False
+            self.after_idle(self.refresh)
         state = "disabled" if busy else "normal"
         controls = list(self.buttons)
         add_button = getattr(self, "add_button", None)
@@ -584,8 +588,12 @@ class ModsPage(FlatFrame):
         return library, library.status()
 
     def refresh(self) -> None:
-        if not self._alive() or self._busy:
+        if not self._alive():
             return
+        if self._busy:
+            self._needs_refresh = True
+            return
+        self._needs_refresh = False
         if self._native_mode:
             self._refresh_native()
             return

@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 import customtkinter as ctk
 
 from ..core.diagnostics import get_logger, setup_logging
+from ..core.path_memory import suggest_paths
 from ..core.paths import (
     check_environment,
     clean_path_input,
@@ -41,6 +42,7 @@ from .widgets import (
     FlatSwitch,
     ask_confirm,
     choose_from_list,
+    make_threadsafe_post,
     notify,
     show_error,
     show_info,
@@ -66,6 +68,8 @@ class SettingsPage(ctk.CTkFrame):
         self.game_var = ctk.StringVar(value=config.game_root)
         self.wwmi_var = ctk.StringVar(value=config.wwmi_dir)
         self.xxmi_var = ctk.StringVar(value=config.xxmi_exe)
+        self._path_post = make_threadsafe_post(self)
+        self._detecting_paths = False
         self.extra_args_var = ctk.StringVar(value=config.extra_args)
         self.backup_keep_var = ctk.StringVar(value=str(config.backup_keep))
         self.debug_var = ctk.BooleanVar(value=config.debug_log)
@@ -174,6 +178,30 @@ class SettingsPage(ctk.CTkFrame):
         ).grid(row=0, column=2, padx=(8, 0))
 
         self._update_proxy_state()
+
+    def on_show(self) -> None:
+        if self._detecting_paths:
+            return
+        fields = (self.game_var, self.wwmi_var, self.xxmi_var)
+        original = tuple(field.get() for field in fields)
+        self._detecting_paths = True
+
+        def apply(result):
+            self._detecting_paths = False
+            if tuple(field.get() for field in fields) == original:
+                for field, text in zip(fields, result):
+                    if text != field.get():
+                        field.set(text)
+
+        def worker():
+            try:
+                result = suggest_paths(*original)
+            except (OSError, ValueError) as exc:
+                get_logger().warning("路径自动检测失败: %s", exc)
+                result = original
+            self._path_post(lambda: apply(result))
+
+        threading.Thread(target=worker, daemon=True).start()
 
     def warm_tab(self, name: str) -> None:
         """Build one tab's widgets and keep it mapped underneath the others."""
@@ -317,7 +345,7 @@ class SettingsPage(ctk.CTkFrame):
         hint.grid(row=4, column=0, sticky="ew", padx=14, pady=(16, 8))
         self._help_label(
             hint,
-            "提示：留空表示自动检测。自动检测会读取 Kuro 启动器、XXMI 配置、Steam/Epic 库。",
+            "打开设置时自动检测路径。保存后，同一 Windows 用户更新启动器或解压新包时会复用有效路径。",
             row=0, column=0, sticky="ew", padx=12, pady=10,
         )
 
@@ -1042,7 +1070,7 @@ class SettingsPage(ctk.CTkFrame):
             labeler=lambda item: f"{item.path}  (版本 {item.version or '未知'})",
         )
         if selected is not None and selected.path is not None:
-            self.wwmi_var.set(str(selected.path))
+            self._apply_wwmi(selected.path)
 
     def _detect_xxmi(self) -> None:
         path = detect_xxmi_exe()
