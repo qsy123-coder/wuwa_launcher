@@ -257,10 +257,9 @@ class AppWindow(ctk.CTk):
         self._last_window_size = (0, 0)
         self._modal_depth = 0
         self._minimized = False
-        try:
-            self.attributes("-alpha", 0.0)
-        except Exception:
-            pass
+        # Setting -alpha even once leaves WS_EX_LAYERED on the Tk wrapper
+        # after opacity returns to 1. Keep an ordinary opaque window instead.
+        self.withdraw()
         self.app = app
         self._log = get_logger()
         ctk.set_appearance_mode("light")
@@ -360,7 +359,6 @@ class AppWindow(ctk.CTk):
         if mods_page is not None and hasattr(mods_page, "prefetch"):
             mods_page.prefetch()
         self._modal_canvas = ModalCanvas(self)
-        self._install_click_overlay()
         self.navigate("launch")
         self._ui_ready = True
         self.after(4000, self.reveal)
@@ -373,36 +371,16 @@ class AppWindow(ctk.CTk):
             self.update_idletasks()
         except Exception:
             pass
-        try:
-            self.attributes("-alpha", 1.0)
-        except Exception:
-            pass
+        self.deiconify()
+        self._restore_paint()
         if getattr(self.app, "startup_error", None):
             self.after(80, lambda: show_error(self, self.app.startup_error))
         self._last_window_size = (self.winfo_width(), self.winfo_height())
         self._schedule_resize_snapshot_refresh(260)
 
-    def _install_click_overlay(self) -> None:
-        if sys.platform != "win32":
-            return
-        try:
-            from .click_overlay import ClickAtomicOverlay
-
-            self._click_overlay = ClickAtomicOverlay()
-            try:
-                self._click_overlay.set_owner(
-                    ClickAtomicOverlay.top_hwnd(self)
-                )
-            except Exception:
-                pass
-            self.bind_class(
-                "WuWaAtomic", "<ButtonPress-1>", self._atomic_press, add="+"
-            )
-            self._apply_atomic_tags()
-        except Exception:
-            self._click_overlay = None
-
     def _apply_atomic_tags(self, root=None) -> None:
+        if self._click_overlay is None:
+            return
         try:
             roots = [root] if root is not None else [self]
             tk = self.tk
@@ -696,7 +674,7 @@ class AppWindow(ctk.CTk):
             if last[0] > 0 and size != last:
                 self._last_window_size = size
                 page = self.stack.get(getattr(self, "_current", ""))
-                if getattr(page, "fast_live_resize", False):
+                if self._click_overlay is None or getattr(page, "fast_live_resize", False):
                     self._begin_live_resize()
                 else:
                     self._begin_resize_preview()
@@ -859,6 +837,8 @@ class AppWindow(ctk.CTk):
             pass
 
     def _schedule_resize_snapshot_refresh(self, delay_ms: int = 220) -> None:
+        if self._click_overlay is None:
+            return
         try:
             if self._resize_snapshot_job:
                 self.after_cancel(self._resize_snapshot_job)
