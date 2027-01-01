@@ -2398,7 +2398,7 @@ class OvertoneLauncher:
         from . import update_network
 
         digest = str(expected or "").lower()
-        if not digest:
+        if len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
             return None
         game_names = {
             "overtone-d3d12-runtime.dll": "d3d12.dll",
@@ -2446,6 +2446,25 @@ class OvertoneLauncher:
             except OSError:
                 pass
 
+    def _cache_runtime_objects(self, payload: Path, pins: dict[str, str]) -> None:
+        """Timbre can consume payload files and then request them by digest."""
+        local = os.environ.get("LOCALAPPDATA")
+        if not local:
+            return
+        objects = Path(local) / "backline" / "objects"
+        for name, digest in pins.items():
+            if len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+                continue
+            dest = objects / digest
+            source = payload / name
+            try:
+                if dest.is_file() and update_network.sha256_file(dest) == digest:
+                    continue
+                if source.is_file() and update_network.sha256_file(source) == digest:
+                    self._copy_runtime_file_atomic(source, dest)
+            except OSError as exc:
+                startup_log.log(f"Overtone 缓存写入失败 {name}: {exc}", "WARNING")
+
     def _repair_runtime_payload_file(
         self,
         payload_dir: Path,
@@ -2481,7 +2500,8 @@ class OvertoneLauncher:
             sha256=expected,
             size=size,
             route=route,
-            timeout=300.0,
+            timeout=900.0,
+            chunk_size=4 * 1024 * 1024,
         )
         startup_log.log(f"overtone-native: 已补齐运行时文件 {name}")
 
@@ -2572,6 +2592,7 @@ class OvertoneLauncher:
                 ErrorCode.MODE_ASSET_MISSING,
                 "Overtone 运行时尚未更新"
                 f"（当前 {local_runtime} → 最新 {latest_runtime}）",
+                context={"runtime_update_required": True},
                 hint=(
                     "请先点击界面顶栏带红点的「更新」按钮完成 Overtone "
                     "运行时更新，再开始游戏；Timbre 已更新时旧运行时"
@@ -2584,7 +2605,10 @@ class OvertoneLauncher:
         if not release:
             return
         needed: list[dict[str, object]] = []
+        pins: dict[str, str] = {}
         repair_names = {
+            "NOTICES.txt",
+            "TERMS.txt",
             "overtone.settings.json",
             "overtone-d3d12-runtime.dll",
             "overtone-d3d12.dll",
@@ -2603,6 +2627,7 @@ class OvertoneLauncher:
             if name not in repair_names:
                 continue
             expected = str(entry.get("sha256") or "").lower()
+            pins[name] = expected
             dest = payload_dir / name
             ok = False
             if dest.is_file() and expected:
@@ -2619,7 +2644,8 @@ class OvertoneLauncher:
         # Timbre needs it; repair from the local pin when a copy exists.
         dxc_pin = str(OVERTONE_PINS.get("dxcompiler.dll") or "").lower()
         dxc_dest = payload_dir / "dxcompiler.dll"
-        if dxc_pin:
+        if dxc_pin and "dxcompiler.dll" not in pins:
+            pins["dxcompiler.dll"] = dxc_pin
             dxc_ok = False
             try:
                 dxc_ok = (
@@ -2640,21 +2666,17 @@ class OvertoneLauncher:
                         f"dxcompiler.dll <- {local_dxc}"
                     )
         if not needed:
+            self._cache_runtime_objects(payload_dir, pins)
             return
         if on_status:
             on_status(
                 "正在补齐 Overtone 运行时文件："
                 + ", ".join(str(e.get("name")) for e in needed)
             )
-        route = None
-        try:
-            route = update_network.choose_network_route(force=True)
-        except Exception:
-            route = None
         for entry in needed:
             try:
                 self._repair_runtime_payload_file(
-                    payload_dir, entry, route=route
+                    payload_dir, entry
                 )
             except Exception as exc:  # noqa: BLE001
                 raise AppError(
@@ -2666,13 +2688,14 @@ class OvertoneLauncher:
                     ),
                     detail=str(exc),
                 ) from exc
+        self._cache_runtime_objects(payload_dir, pins)
 
     def _call_native_deploy(
         self,
         service,
         on_status: Callable[[str], None] | None = None,
         *,
-        attempts: int = 24,
+        attempts: int = 48,
         delay: float = 0.5,
     ):
         """Call Timbre ``deploy_runtime`` with held/occupant recovery.
@@ -2767,13 +2790,34 @@ class OvertoneLauncher:
             bundled = Path(self.payload_root) / "overtone"
             if bundled not in candidates:
                 candidates.append(bundled)
+        files = {name: dst for name, (dst, _) in OVERTONE_FILES.items()}
+        modern = "overtone-d3d12-runtime.dll"
+        if payload_dir:
+            version = update_network.read_runtime_changes_version(
+                payload_dir / "changes.toml"
+            )
+            if version and update_network.is_newer_version(version, "26.1224.0"):
+                if not is_overtone_d3d12_runtime(payload_dir / modern):
+                    self.ensure_native_runtime_ready(on_status)
+                if not is_overtone_d3d12_runtime(payload_dir / modern):
+                    raise AppError(
+                        ErrorCode.OVERTONE_PAYLOAD_MISSING,
+                        "缺少当前版本的 Overtone D3D12 运行时",
+                        hint="请在顶栏更新 Overtone 后重试",
+                    )
+                files = {
+                    modern: "d3d12.dll",
+                    "dxcompiler.dll": "dxcompiler.dll",
+                    "overtone.settings.json": "overtone.settings.json",
+                }
+                candidates = [payload_dir]
         complete = [
             candidate
             for candidate in candidates
             if candidate is not None
             and all(
                 (candidate / source_name).is_file()
-                for source_name in OVERTONE_FILES
+                for source_name in files
             )
         ]
         if complete:
@@ -2812,7 +2856,7 @@ class OvertoneLauncher:
             else None
         )
         copied: list[str] = []
-        for source_name, (target_name, _pin) in OVERTONE_FILES.items():
+        for source_name, target_name in files.items():
             source = payload_dir / source_name
             if not source.is_file():
                 raise AppError(
@@ -2890,6 +2934,13 @@ class OvertoneLauncher:
             "WARNING",
         )
         lowered_detail = detail.lower()
+        if "choose distinct game, library and state directories" in lowered_detail:
+            raise AppError(
+                ErrorCode.OVERTONE_MOD_PROFILE,
+                "游戏目录、Mod 库与 Timbre 数据目录存在重叠",
+                hint="请将 Mod 库复制到游戏和 AppData 目录之外，再在 Mod 管理中选择新目录",
+                detail=detail,
+            )
         has_permission_refusal = any(
             marker in lowered_detail
             for marker in ("拒绝访问", "os error 5", "access is denied", "permission")
@@ -2909,6 +2960,12 @@ class OvertoneLauncher:
                     "关闭占用游戏目录的程序后重试；旧版 Overtone 文件已自动备份清理"
                 ),
                 detail=detail,
+            )
+        if refused and not has_permission_refusal:
+            raise AppError(
+                ErrorCode.MODE_ASSET_MISSING,
+                "Timbre 已阻止运行时部署",
+                hint=detail,
             )
         if on_status:
             on_status("Timbre 无法写入游戏目录，正在改由启动器管理员权限部署 ...")
@@ -3332,6 +3389,21 @@ class OvertoneLauncher:
                     break
                 except TimbreCommandError as play_exc:
                     text = str(play_exc)
+                    if (
+                        not elevated_direct
+                        and "os error 5" in text.lower()
+                        and any(
+                            isinstance(step, dict)
+                            and step.get("id") == "launcher-elevated-deploy"
+                            for step in (steps or [])
+                        )
+                        and not _client_pids()
+                        and not self._runtime_files_missing()
+                    ):
+                        elevated_direct = True
+                        _ensure_game_process_watch()
+                        play_result = self._start_client_elevated(selected, follow_game)
+                        break
                     if play_attempt < 2 and self._is_held_text(text):
                         startup_log.log(
                             "overtone-native: play_game 遇到 target is held，"
@@ -3486,7 +3558,14 @@ class OvertoneLauncher:
                 else 0
             )
             try:
-                play_result = service.play()
+                for attempt in range(20):
+                    try:
+                        play_result = service.play()
+                        break
+                    except TimbreCommandError as exc:
+                        if attempt == 19 or not self._is_held_text(exc) or _client_pids():
+                            raise
+                        time.sleep(0.6)
                 startup_log.log(
                     "overtone-native: 直启 play_game 返回="
                     + json.dumps(

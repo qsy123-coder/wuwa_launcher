@@ -13,6 +13,36 @@ from wuwa_dx12_launcher.core.update_network import (
 )
 
 
+class DownloadRetryTests(unittest.TestCase):
+    def test_final_range_retry_clears_previous_error(self):
+        import hashlib
+        import tempfile
+        from pathlib import Path
+
+        def response(data):
+            result = mock.MagicMock()
+            result.__enter__.return_value = result
+            result.status_code = 206
+            result.iter_content.return_value = [data]
+            return result
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch("requests.Session") as session,
+            mock.patch.object(update_network.time, "sleep"),
+        ):
+            get = session.return_value.get
+            get.side_effect = [response(b"ab"), TimeoutError(), response(b"cd")]
+            dest = Path(tmp) / "runtime.dll"
+            update_network.download_file(
+                "https://example.org/runtime.dll", dest, size=4, chunk_size=2,
+                route=NetworkRoute(route="direct", ok=True, direct_ok=True),
+                sha256=hashlib.sha256(b"abcd").hexdigest(),
+            )
+            self.assertEqual(dest.read_bytes(), b"abcd")
+            self.assertEqual(get.call_count, 3)
+
+
 class TimbreEnvTests(unittest.TestCase):
     def test_direct_route_forces_no_proxy(self) -> None:
         route = NetworkRoute(route="direct", ok=True, direct_ok=True)

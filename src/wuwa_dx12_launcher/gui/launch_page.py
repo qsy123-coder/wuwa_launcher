@@ -3457,6 +3457,14 @@ class LaunchPage(tk.Canvas):
             text=self._start_text("dx11"), state="normal", command=self._on_start
         )
 
+        if (getattr(exc, "context", None) or {}).get("runtime_update_required"):
+            if ask_confirm(
+                self, "更新 Overtone 运行时",
+                f"{exc.message}。已回到 DX11。现在更新 Timbre 和 Overtone 吗？",
+                confirm_text="立即更新", cancel_text="稍后",
+            ):
+                self._start_update()
+
     def _dx_fallback_failed(self, exc: Exception, restore_exc: Exception, label: str) -> None:
         self._start_ready = False
         self._set_busy(False)

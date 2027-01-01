@@ -333,7 +333,7 @@ class ServiceTests(unittest.TestCase):
     def test_play_and_describe_forward(self) -> None:
         self.client.invoke.return_value = []
         self.assertEqual(self.service.deploy(), [])
-        self.client.invoke.assert_called_with("deploy_runtime", timeout=120.0)
+        self.client.invoke.assert_called_with("deploy_runtime", timeout=240.0)
         self.service.play()
         self.client.invoke.assert_called_with("play_game", timeout=180.0)
         self.client.invoke.return_value = {"written": 1}

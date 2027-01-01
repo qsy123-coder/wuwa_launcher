@@ -41,8 +41,15 @@ class ProcessGuard:
                     process.wait(timeout=5)
                 except psutil.TimeoutExpired:
                     process.kill()
-                    process.wait(timeout=5)
+                    process.wait(timeout=max(5.0, self.timeout - 5.0))
                 stopped.append(pid)
+            except psutil.TimeoutExpired as exc:
+                raise AppError(
+                    ErrorCode.PROCESS_STOP_FAILED,
+                    f"{name}（PID {pid}）仍在退出，已暂停切换",
+                    hint="请等待进程完全退出后重试",
+                    detail=str(exc),
+                ) from exc
             except (psutil.NoSuchProcess, psutil.ZombieProcess):
                 continue
             except psutil.AccessDenied as exc:

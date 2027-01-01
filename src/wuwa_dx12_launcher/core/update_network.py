@@ -761,8 +761,6 @@ def download_file(
                                         received += len(data)
                                         offset += len(data)
                                         report_throttled(received)
-                                        if offset >= total_size:
-                                            break
                                     else:
                                         for piece in response.iter_content(
                                             64 * 1024

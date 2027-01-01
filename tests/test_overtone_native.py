@@ -94,6 +94,40 @@ class FakeService:
 
 
 class NativeLaunchTests(unittest.TestCase):
+    def test_play_access_denied_only_retries_without_a_live_client(self):
+        for pids in ([], [4321]):
+            with self.subTest(pids=pids), tempfile.TemporaryDirectory() as tmp:
+                launcher = OvertoneLauncher(
+                    AppConfig(overtone_native_backend=True),
+                    build_game_paths(make_game(Path(tmp))),
+                )
+                service = FakeService()
+                service.play = mock.Mock(side_effect=overtone_mode.TimbreCommandError(
+                    "play_game", "Io", "拒绝访问。 (os error 5)"
+                ))
+                with (
+                    mock.patch.object(launcher, "native_service", return_value=service),
+                    mock.patch.object(launcher, "native_provision"),
+                    mock.patch.object(launcher, "ensure_native_runtime_ready"),
+                    mock.patch.object(launcher, "_ensure_runtime_deployed", return_value=[
+                        {"id": "launcher-elevated-deploy", "did": "Wrote"}
+                    ]),
+                    mock.patch.object(launcher, "_runtime_files_missing", return_value=[]),
+                    mock.patch.object(overtone_mode, "_client_pids", return_value=pids),
+                    mock.patch.object(overtone_mode, "_ensure_game_process_watch"),
+                    mock.patch.object(launcher, "_start_client_elevated", return_value={}) as start,
+                    mock.patch.object(overtone_mode, "_wait_native_game_process", return_value=(False, 0)),
+                    mock.patch.object(launcher, "_forget_elevated_direct"),
+                    mock.patch(
+                        "wuwa_dx12_launcher.core.launcher.LaunchService.is_game_running",
+                        return_value=(False, ""),
+                    ),
+                ):
+                    with self.assertRaises(overtone_mode.AppError):
+                        launcher.launch(tier="uhd")
+                    service.play.assert_called_once()
+                    self.assertEqual(start.call_count, 0 if pids else 1)
+
     def test_launch_routes_to_native_and_uses_selected_tier(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
@@ -372,6 +406,39 @@ class RefusedDeployService(FakeService):
 
 
 class ElevatedDeployFallbackTests(unittest.TestCase):
+    def test_overlapping_setup_does_not_write_game_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            launcher, _ = self._launcher(base, make_game(base))
+            steps = [{
+                "did": "Blocked",
+                "label": "setup required: choose distinct game, library and state directories",
+            }]
+            with mock.patch.object(launcher, "_deploy_runtime_with_launcher") as deploy:
+                with self.assertRaises(overtone_mode.AppError) as ctx:
+                    launcher._ensure_runtime_deployed(steps)
+            self.assertEqual(ctx.exception.code, overtone_mode.ErrorCode.OVERTONE_MOD_PROFILE)
+            deploy.assert_not_called()
+
+    def test_permission_fallback_uses_modern_layout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            launcher, payload = self._launcher(base, make_game(base))
+            (payload / "changes.toml").write_text(
+                'product = "runtime"\nversion = "27.101.0"\n'
+            )
+            (payload / "overtone-d3d12-runtime.dll").write_bytes(b"modern")
+            with (
+                mock.patch.object(launcher, "_overtone_payload_dir", return_value=payload),
+                mock.patch.object(overtone_mode, "is_overtone_d3d12_runtime", return_value=True),
+                mock.patch("wuwa_dx12_launcher.core.win32.is_admin", return_value=True),
+            ):
+                launcher._ensure_runtime_deployed([{"did": "Refused", "label": "os error 5"}])
+            win64 = Path(launcher.game.win64)
+            self.assertEqual((win64 / "d3d12.dll").read_bytes(), b"modern")
+            self.assertFalse((win64 / "dxgi.dll").exists())
+            self.assertFalse((win64 / "version.dll").exists())
+
     def _launcher(self, base: Path, root: Path):
         payload = base / "payload"
         payload_dir = payload / "overtone"
@@ -723,6 +790,39 @@ class NativeDeployRecoveryTests(unittest.TestCase):
 
 
 class NativeRuntimePreflightTests(unittest.TestCase):
+    def setUp(self):
+        local = tempfile.TemporaryDirectory()
+        self.addCleanup(local.cleanup)
+        self.enterContext(mock.patch.dict(os.environ, LOCALAPPDATA=local.name))
+
+    def test_consumed_runtime_restored_without_network(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            launcher, payload, appdata, runtime = self._runtime_repair_fixture(
+                Path(tmp), with_game_copy=False
+            )
+            dll = payload / "overtone-d3d12-runtime.dll"
+            dll.write_bytes(runtime)
+            with (
+                mock.patch.dict(os.environ, APPDATA=str(appdata)),
+                mock.patch.object(overtone_mode.update_network, "download_file") as download,
+            ):
+                launcher.ensure_native_runtime_ready()
+                dll.unlink()
+                launcher.ensure_native_runtime_ready()
+                self.assertEqual(dll.read_bytes(), runtime)
+                download.assert_not_called()
+
+    def test_process_still_running_after_kill(self):
+        from wuwa_dx12_launcher.core import process_guard
+
+        process = mock.Mock(info={"name": process_guard.GAME_PROCESS, "pid": 17})
+        process.wait.side_effect = process_guard.psutil.TimeoutExpired(5, pid=17)
+        with mock.patch.object(process_guard.psutil, "process_iter", return_value=[process]):
+            with self.assertRaises(overtone_mode.AppError) as ctx:
+                process_guard.ProcessGuard().stop()
+        self.assertEqual(ctx.exception.code, overtone_mode.ErrorCode.PROCESS_STOP_FAILED)
+        self.assertEqual(process.wait.call_count, 2)
+
     INDEX = """format = 1
 sequence = 70
 [[release]]
@@ -790,6 +890,20 @@ sha256 = "{dxc_hash}"
                 with self.assertRaises(overtone_mode.AppError) as ctx:
                     launcher.ensure_native_runtime_ready()
             self.assertIn("尚未更新", str(ctx.exception))
+            self.assertTrue(ctx.exception.context["runtime_update_required"])
+
+    def test_update_is_offered_after_rollback_and_requires_confirmation(self):
+        from wuwa_dx12_launcher.gui import launch_page
+
+        exc = overtone_mode.AppError(
+            overtone_mode.ErrorCode.MODE_ASSET_MISSING, "版本过旧",
+            context={"runtime_update_required": True},
+        )
+        for accept in (True, False):
+            page = mock.Mock(mode_cards={})
+            with mock.patch.object(launch_page, "ask_confirm", return_value=accept):
+                launch_page.LaunchPage._dx_fallback_done(page, exc, "DX12 Overtone")
+            self.assertEqual(page._start_update.called, accept)
 
     def test_missing_settings_is_restored_from_mirror(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

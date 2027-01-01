@@ -117,7 +117,7 @@ class TimbreService:
 
     def deploy(self) -> list[dict[str, Any]]:
         """Deploy Overtone's runtime files into the game's Win64 folder."""
-        return self.client.invoke("deploy_runtime", timeout=120.0) or []
+        return self.client.invoke("deploy_runtime", timeout=240.0) or []
 
     def remove_runtime(self) -> Any:
         return self.client.invoke("remove_runtime")
