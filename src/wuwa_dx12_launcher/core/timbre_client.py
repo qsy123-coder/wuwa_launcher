@@ -37,9 +37,8 @@ from . import timbre_cdp
 GAME_ID = "wuwa"
 GAME_HEADER = timbre_cdp.GAME_HEADER
 
-# Files the launcher bundles as the first-run/offline baseline.  Only the
-# first five + dxcompiler are needed by deploy_runtime; the optional two are
-# included when present so the staged appdata mirrors the official payload.
+# Keep the version marker last. Modern Timbre moves DLLs on deploy and
+# changes.toml is then the remaining record of the installed version.
 BASELINE_PAYLOAD_FILES = (
     "overtone-dxgi.dll",
     "overtone-d3d12.dll",
@@ -48,6 +47,11 @@ BASELINE_PAYLOAD_FILES = (
     "overtone.settings.json",
     "overtone-d3d12-runtime.dll",
     "overtone-elevated.exe",
+    "dxilconv.dll",
+    "d3d10warp.dll",
+    "NOTICES.txt",
+    "TERMS.txt",
+    "changes.toml",
 )
 
 
@@ -321,12 +325,22 @@ class TimbreClient:
         src_seq = _release_sequence(self.kept_toml) if self.kept_toml else None
         report["sequence"] = dest_seq if dest_seq is not None else src_seq
 
+        from . import update_network
+
+        installed = update_network.read_runtime_changes_version(
+            target_payload / "changes.toml"
+        )
+        bundled = (
+            update_network.read_runtime_changes_version(self.payload_dir / "changes.toml")
+            if self.payload_dir else ""
+        )
         seed_payload = True
         if (
             not force
-            and dest_seq is not None
-            and src_seq is not None
-            and dest_seq > src_seq
+            and (
+                (dest_seq is not None and src_seq is not None and dest_seq > src_seq)
+                or (installed and bundled and update_network.is_newer_version(installed, bundled))
+            )
         ):
             # Native update moved ahead of the bundled baseline.
             seed_payload = False

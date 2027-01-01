@@ -28,7 +28,10 @@ if str(SRC) not in sys.path:
 
 from wuwa_dx12_launcher.core.dlss5_config import seed_dlss5_config  # noqa: E402
 from wuwa_dx12_launcher.core.errors import AppError  # noqa: E402
+from wuwa_dx12_launcher.core import timbre_update, update_network  # noqa: E402
+from wuwa_dx12_launcher.core.timbre_client import BASELINE_PAYLOAD_FILES  # noqa: E402
 from wuwa_dx12_launcher.core.overtone_mode import (  # noqa: E402
+    OVERTONE_PINS,
     OVERTONE_VERSION,
     verify_payload,
 )
@@ -238,6 +241,46 @@ def pin_timbre_updater(path: Path) -> int:
     return count
 
 
+def stage_indexed_runtime(source: Path, dest: Path, timbre: Path | None) -> str:
+    """Stage a complete release, preserving the signed index byte for byte."""
+    index = source / "kept.toml"
+    if not index.exists():
+        index = Path(os.environ.get("APPDATA", "")) / "com.timbre.app/releases/kept.toml"
+    if not index.is_file():
+        raise SystemExit("Overtone: 缺少与运行时匹配的 kept.toml")
+    text = index.read_text(encoding="utf-8")
+    version = update_network.read_runtime_changes_version(source / "changes.toml")
+    release = update_network.find_runtime_release(text)
+    if not version or not release or version != release["version"]:
+        raise SystemExit("Overtone: changes.toml 与发布索引最新版本不一致")
+    expected = update_network.parse_latest_products(text).get("timbre")
+    if not timbre or not expected or timbre_update.display_version(timbre / "timbre.exe") != expected:
+        raise SystemExit(f"Timbre: 请指定索引对应的 {expected} 版本目录")
+    pins = {
+        "dxcompiler.dll": OVERTONE_PINS["dxcompiler.dll"],
+        "dxilconv.dll": "ade050346c400531230cc1b206ae866c759e50c53474ceead0ff8604db5a9d96",
+        "d3d10warp.dll": "bb8ee56fd0f7ee665abb61178301e612181e5e2f57af0e5ab64e456b8f1a8c4f",
+    }
+    for entry in release["files"]:
+        name = entry["name"]
+        if name not in BASELINE_PAYLOAD_FILES:
+            raise SystemExit(f"Overtone: 未识别的发布文件 {name}")
+        pins[name] = entry["sha256"]
+    required = {"changes.toml", "overtone-d3d12-runtime.dll", "overtone.settings.json"}
+    if not required.issubset(pins):
+        raise SystemExit("Overtone: 发布索引缺少必需文件")
+    for name, digest in pins.items():
+        path = source / name
+        if not path.is_file() or sha256_file(path) != digest:
+            raise SystemExit(f"Overtone {version}: {name} 缺失或 SHA-256 不匹配")
+    dest.mkdir(parents=True, exist_ok=True)
+    for name in pins:
+        shutil.copy2(source / name, dest / name)
+    shutil.copy2(index, dest / "kept.toml")
+    shutil.copy2(ROOT / "assets/overtone/payload.ini", dest / "payload.ini")
+    return version
+
+
 def build_payload(
     xxmi_root: Path,
     win64: Path | None,
@@ -392,7 +435,13 @@ def build_payload(
         "overtone.settings.json",
     )
     overtone_out = output / "overtone"
-    if overtone_src.is_dir():
+    indexed = (overtone_src / "changes.toml").is_file()
+    if indexed:
+        if overtone_zh:
+            raise SystemExit("新版 Overtone 使用官方语言资源，不能混用旧版汉化包")
+        version = stage_indexed_runtime(overtone_src, overtone_out, timbre_dir)
+        print(f"overtone: verified runtime {version}", file=sys.stderr)
+    elif overtone_src.is_dir():
         present = [name for name in overtone_names if (overtone_src / name).is_file()]
         if present:
             overtone_out.mkdir(parents=True, exist_ok=True)
@@ -413,7 +462,7 @@ def build_payload(
     # Native-shell baseline extras: payload.ini decides where Timbre fetches
     # missing payload pieces; kept.toml is the pinned release index so a
     # pinned/offline machine can still run native deploy_runtime.
-    if overtone_out.is_dir():
+    if not indexed and overtone_out.is_dir():
         baseline_assets = ROOT / "assets" / "overtone"
         appdata_overtone = Path(os.environ.get("APPDATA", "")) / "Overtone"
         for name, candidates in (
@@ -431,14 +480,14 @@ def build_payload(
     # translation table (Language=zh-CN).  A patch zip is applied only when one
     # matching OVERTONE_VERSION exists in overtone_汉化\.
     zh_zip = Path(overtone_zh) if overtone_zh else find_overtone_zh_zip(OVERTONE_VERSION)
-    if overtone_out.is_dir() and zh_zip is not None:
+    if not indexed and overtone_out.is_dir() and zh_zip is not None:
         info = stage_overtone_zh(overtone_out, zh_zip, OVERTONE_VERSION)
         print(
             f"overtone: zh-CN {info['version']} applied from {zh_zip.name} "
             f"({info['zh_keys']} strings, dxgi {info['dxgi_sha256'][:12]}…)",
             file=sys.stderr,
         )
-    if overtone_out.is_dir():
+    if not indexed and overtone_out.is_dir():
         try:
             verify_payload(overtone_out)
         except AppError as exc:

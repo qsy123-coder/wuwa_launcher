@@ -291,6 +291,24 @@ class SeedBaselineTests(unittest.TestCase):
             self.assertEqual(native_file.read_bytes(), b"native-newer")
             self.assertIn("sequence = 70", dest_kept.read_text(encoding="utf-8"))
 
+    def test_current_offline_files_seed_without_downgrading(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            client = make_client(base)
+            src = base / "payload"
+            dst = client.overtone_payload
+            for name in ("dxilconv.dll", "d3d10warp.dll", "NOTICES.txt", "TERMS.txt"):
+                (src / name).write_bytes(name.encode())
+            marker = 'product = "runtime"\nversion = "27.101.0"\n'
+            (src / "changes.toml").write_text(marker, encoding="utf-8")
+            client.seed_baseline()
+            for item in src.iterdir():
+                self.assertEqual(item.read_bytes(), (dst / item.name).read_bytes())
+            (dst / "changes.toml").write_text(marker.replace("101", "102"), encoding="utf-8")
+            (dst / "dxilconv.dll").unlink()
+            self.assertEqual(client.seed_baseline()["kept"], "newer-native")
+            self.assertFalse((dst / "dxilconv.dll").exists())
+
     def test_missing_payload_is_seeded(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
