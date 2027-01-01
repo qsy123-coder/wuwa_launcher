@@ -238,6 +238,8 @@ class AppWindow(ctk.CTk):
         self._last_window_size = (0, 0)
         self._modal_depth = 0
         self._minimized = False
+        self._curtain = None
+        self._fade_job = None
         # Setting -alpha even once leaves WS_EX_LAYERED on the Tk wrapper
         # after opacity returns to 1. Keep an ordinary opaque window instead.
         self.withdraw()
@@ -352,7 +354,13 @@ class AppWindow(ctk.CTk):
         except Exception:
             pass
         self.deiconify()
-        self._buffer_window()
+        if sys.platform == "win32":
+            try:
+                from .loading_curtain import LoadingCurtain
+
+                self._curtain = LoadingCurtain(self)
+            except (AttributeError, OSError, tk.TclError) as exc:
+                self._log.warning("加载动画初始化失败: %s", exc)
         if getattr(self.app, "startup_error", None):
             self.after(80, lambda: show_error(self, self.app.startup_error))
         self._last_window_size = (self.winfo_width(), self.winfo_height())
@@ -412,21 +420,37 @@ class AppWindow(ctk.CTk):
         if self._modal_depth == 0:
             self._schedule_resize_snapshot_refresh(220)
 
-    def _buffer_window(self) -> None:
-        """Buffer the outer window only. Compositing the Tk client loops on Expose."""
-        if sys.platform != "win32":
+    def _show_loading(self, *, animate=True) -> None:
+        if self._curtain is None:
             return
-        try:
-            user = ctypes.WinDLL("user32", use_last_error=True)
-            user.GetAncestor.restype = ctypes.c_void_p
-            hwnd = ctypes.c_void_p(user.GetAncestor(ctypes.c_void_p(self.winfo_id()), 2))
-            if not hwnd.value or hwnd.value == self.winfo_id():
+        if self._fade_job is not None:
+            self.after_cancel(self._fade_job)
+            self._fade_job = None
+        if not animate:
+            self._curtain.size = self._last_window_size
+        self._curtain.show(animate)
+
+    def _finish_loading(self) -> None:
+        if self._curtain is None or not self._curtain.visible or self._minimized:
+            return
+        if self._fade_job is not None:
+            self.after_cancel(self._fade_job)
+
+        def fade(alpha=255):
+            self._fade_job = None
+            if self._minimized:
                 return
-            style = user.GetWindowLongW(hwnd, -20)
-            if not style & 0x02000000:
-                user.SetWindowLongW(hwnd, -20, style | 0x02000000)  # WS_EX_COMPOSITED
-        except (OSError, tk.TclError) as exc:
-            self._log.warning("窗口合成失败: %s", exc)
+            if alpha <= 0:
+                self._curtain.hide()
+                return
+            self._curtain.opacity(alpha)
+            self._fade_job = self.after(16, lambda: fade(alpha - 32))
+
+        def settled():
+            self._fade_job = self.after(260, fade)
+
+        # Tk handles Expose and pending layout before the visible transition.
+        self._fade_job = self.after_idle(settled)
 
     def _atomic_press(self, event) -> None:
         try:
@@ -532,6 +556,7 @@ class AppWindow(ctk.CTk):
             return
         self._minimized = True
         self._hide_click_overlay()
+        self._show_loading(animate=False)
         for attr in ("_resize_snapshot_job", "_remap_pages_job"):
             job = getattr(self, attr, None)
             if job:
@@ -544,9 +569,12 @@ class AppWindow(ctk.CTk):
     def _on_window_map(self, event) -> None:
         if event.widget is not self or not getattr(self, "_revealed", False):
             return
+        restoring = self._minimized
         self._minimized = False
         self._last_window_size = (self.winfo_width(), self.winfo_height())
-        self._buffer_window()
+        if restoring:
+            self._show_loading()
+            self._finish_loading()
 
     def _on_window_configure(self, event) -> None:
         if event.widget is not self:
@@ -927,6 +955,17 @@ class AppWindow(ctk.CTk):
 
     def choose_add_source(self, anchor, callback) -> None:
         """Use a small native popup without obscuring the whole client area."""
+        def selected(kind):
+            self._show_loading()
+
+            def pick():
+                try:
+                    callback(kind)
+                finally:
+                    self._finish_loading()
+
+            self.after_idle(pick)
+
         previous = self.__dict__.get("_source_menu")
         if previous is not None:
             previous.destroy()
@@ -934,7 +973,7 @@ class AppWindow(ctk.CTk):
         for label, kind in (("选择压缩包 / EXE", "files"), ("选择文件夹", "folder")):
             menu.add_command(
                 label=label,
-                command=lambda kind=kind: self.after_idle(lambda: callback(kind)),
+                command=lambda kind=kind: selected(kind),
             )
         menu.tk_popup(anchor.winfo_rootx(), anchor.winfo_rooty() + anchor.winfo_height())
 
@@ -983,7 +1022,7 @@ class AppWindow(ctk.CTk):
         try:
             for job_attr in (
                 "_atomic_job", "_resize_end_job", "_live_resize_job",
-                "_resize_snapshot_job", "_remap_pages_job",
+                "_resize_snapshot_job", "_remap_pages_job", "_fade_job",
             ):
                 job = getattr(self, job_attr, None)
                 if job:
@@ -994,6 +1033,8 @@ class AppWindow(ctk.CTk):
                     setattr(self, job_attr, None)
             if self._click_overlay is not None:
                 self._click_overlay.hide()
+            if self._curtain is not None:
+                self._curtain.close()
             modal = getattr(self, "_modal_canvas", None)
             if modal is not None:
                 modal.hide_now()

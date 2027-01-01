@@ -40,8 +40,10 @@ def _window(modal=None) -> AppWindow:
     window = object.__new__(AppWindow)
     window._click_overlay = _Overlay()
     window._atomic_job = None
-    window._repaint_job = None
-    window._restore_paint = mock.Mock()
+    window._fade_job = None
+    window._curtain = None
+    window._show_loading = mock.Mock()
+    window._finish_loading = mock.Mock()
     window._modal_depth = 0
     window._modal_canvas = modal or _FakeModal()
     window._schedule_resize_snapshot_refresh = mock.Mock()
@@ -188,6 +190,8 @@ class AppWindowModalWiringTests(unittest.TestCase):
             for item in menu.add_command.call_args_list:
                 item.kwargs["command"]()
             self.assertEqual(selected, ["files", "folder"])
+            self.assertEqual(window._show_loading.call_count, 2)
+            self.assertEqual(window._finish_loading.call_count, 2)
             self.assertFalse(window._modal_canvas.calls)
 
     def test_close_aborts_active_modal(self):

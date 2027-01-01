@@ -33,8 +33,9 @@ def _window() -> AppWindow:
     window._current = "mods"
     window._resize_snapshot_job = None
     window._remap_pages_job = None
-    window._repaint_job = None
-    window._buffer_window = mock.Mock()
+    window._fade_job = None
+    window._curtain = mock.Mock(visible=True)
+    window.after_idle = mock.Mock(return_value="idle")
     window.after_cancel = mock.Mock()
     window._last_window_size = (100, 100)
     window._resize_preview_active = False
@@ -107,6 +108,7 @@ class MinimizeRestoreTests(unittest.TestCase):
         window.state = lambda: "iconic"
         AppWindow._on_window_unmap(window, SimpleNamespace(widget=window))
         self.assertTrue(window._minimized)
+        window._curtain.show.assert_called_once_with(False)
         self.assertEqual(window._click_overlay.hidden, 1)
         window.stack.detach_inactive.assert_not_called()
 
@@ -131,8 +133,20 @@ class MinimizeRestoreTests(unittest.TestCase):
         self.assertEqual(window._click_overlay.hidden, 0)
         window.stack.detach_inactive.assert_not_called()
         window._schedule_remap_pages.assert_not_called()
-        window._buffer_window.assert_called_once()
+        window._curtain.show.assert_called_once_with(True)
+        window.after_idle.assert_called_once()
         window._schedule_resize_snapshot_refresh.assert_not_called()
+
+    def test_minimize_cancels_in_progress_fade(self):
+        window = _window()
+        window._minimized = True
+        window._on_window_map(SimpleNamespace(widget=window))
+        window.after_idle.call_args.args[0]()
+        window.state = lambda: "iconic"
+        window._on_window_unmap(SimpleNamespace(widget=window))
+        window.after_cancel.assert_called_once_with(1)
+        window._curtain.hide.assert_not_called()
+        window._curtain.show.assert_called_with(False)
 
     def test_dialog_return_does_not_invalidate_the_whole_window(self):
         window = _window()
