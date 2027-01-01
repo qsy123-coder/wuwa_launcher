@@ -253,6 +253,7 @@ class AppWindow(ctk.CTk):
         self._resize_end_job = None
         self._resize_snapshot_job = None
         self._remap_pages_job = None
+        self._repaint_job = None
         self._last_window_size = (0, 0)
         self._modal_depth = 0
         self._minimized = False
@@ -451,7 +452,40 @@ class AppWindow(ctk.CTk):
     def resume_click_overlay(self) -> None:
         self._modal_depth = max(0, int(getattr(self, "_modal_depth", 0)) - 1)
         if self._modal_depth == 0:
+            # The next call may enter a native file dialog's nested event loop.
+            self._restore_paint()
             self._schedule_resize_snapshot_refresh(220)
+
+    def _paint_client(self) -> None:
+        """Invalidate Tk child HWNDs too, without dispatching new user input."""
+        if sys.platform != "win32" or self._minimized or self._modal_depth:
+            return
+        try:
+            if not self.winfo_viewable() or self.state() == "iconic":
+                return
+            self.update_idletasks()
+            # RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW
+            ctypes.windll.user32.RedrawWindow(
+                ctypes.c_void_p(self.winfo_id()), None, None, 0x0001 | 0x0080 | 0x0100
+            )
+            # Canvas redisplay is scheduled on the idle queue by WM_PAINT.
+            self.update_idletasks()
+        except (AttributeError, OSError, tk.TclError):
+            return
+
+    def _restore_paint(self) -> None:
+        if sys.platform != "win32":
+            return
+        job = getattr(self, "_repaint_job", None)
+        if job:
+            self.after_cancel(job)
+        self._paint_client()
+
+        def settled():
+            self._repaint_job = None
+            self._paint_client()
+
+        self._repaint_job = self.after(90, settled)
 
     def _atomic_press(self, event) -> None:
         try:
@@ -557,7 +591,7 @@ class AppWindow(ctk.CTk):
             return
         self._minimized = True
         self._hide_click_overlay()
-        for attr in ("_resize_snapshot_job", "_remap_pages_job"):
+        for attr in ("_resize_snapshot_job", "_remap_pages_job", "_repaint_job"):
             job = getattr(self, attr, None)
             if job:
                 try:
@@ -571,11 +605,11 @@ class AppWindow(ctk.CTk):
             pass
 
     def _on_window_map(self, event) -> None:
-        if (
-            event.widget is not self
-            or not getattr(self, "_revealed", False)
-            or not getattr(self, "_minimized", False)
-        ):
+        if event.widget is not self or not getattr(self, "_revealed", False):
+            return
+        if not self._minimized:
+            # Windows can send Unmap before Tk reports the iconic state.
+            self._restore_paint()
             return
         self._minimized = False
         self._hide_click_overlay()
@@ -593,6 +627,7 @@ class AppWindow(ctk.CTk):
             )
         except Exception:
             pass
+        self._restore_paint()
         self._schedule_remap_pages(220)
         self._schedule_resize_snapshot_refresh(300)
 
@@ -818,6 +853,7 @@ class AppWindow(ctk.CTk):
                 return
             self.stack.remap_all(getattr(self, "_current", "launch"))
             self.update_idletasks()
+            self._paint_client()
             self._schedule_resize_snapshot_refresh(200)
         except Exception:
             pass
@@ -1058,7 +1094,7 @@ class AppWindow(ctk.CTk):
         try:
             for job_attr in (
                 "_atomic_job", "_resize_end_job", "_live_resize_job",
-                "_resize_snapshot_job", "_remap_pages_job",
+                "_resize_snapshot_job", "_remap_pages_job", "_repaint_job",
             ):
                 job = getattr(self, job_attr, None)
                 if job:

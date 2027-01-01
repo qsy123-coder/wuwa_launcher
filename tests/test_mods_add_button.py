@@ -17,6 +17,7 @@ class _FakePage:
     _install_paths = ModsPage._install_paths
     on_drop_paths = ModsPage.on_drop_paths
     on_add_mods = ModsPage.on_add_mods
+    _pick_mod_source = ModsPage._pick_mod_source
     _post_banner = ModsPage._post_banner
     _drop_done = ModsPage._drop_done
 

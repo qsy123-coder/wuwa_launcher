@@ -33,6 +33,9 @@ def _window() -> AppWindow:
     window._current = "mods"
     window._resize_snapshot_job = None
     window._remap_pages_job = None
+    window._repaint_job = None
+    window._paint_client = mock.Mock()
+    window.after_cancel = mock.Mock()
     window._last_window_size = (100, 100)
     window._resize_preview_active = False
     window._live_resize_active = False
@@ -129,6 +132,24 @@ class MinimizeRestoreTests(unittest.TestCase):
         window.stack.detach_inactive.assert_called_once_with("mods")
         window._schedule_remap_pages.assert_called_once_with(220)
         window._schedule_resize_snapshot_refresh.assert_called_once_with(300)
+
+    @mock.patch("wuwa_dx12_launcher.gui.app_window.sys.platform", "win32")
+    def test_restore_and_dialog_repaint_before_snapshot(self):
+        window = _window()
+        window.after = mock.Mock(return_value="repaint")
+        window._minimized = True
+        window._on_window_map(SimpleNamespace(widget=window))
+        window._paint_client.assert_called_once()
+        window.suspend_click_overlay()
+        window.suspend_click_overlay()
+        window.resume_click_overlay()
+        window._paint_client.assert_called_once()
+        window.resume_click_overlay()
+        window.after_cancel.assert_called_once_with("repaint")
+        self.assertEqual(window._paint_client.call_count, 2)
+        window.after.call_args.args[1]()
+        self.assertEqual(window._paint_client.call_count, 3)
+        self.assertIsNone(window._repaint_job)
 
     def test_map_ignored_when_not_minimized(self) -> None:
         window = _window()

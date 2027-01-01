@@ -352,6 +352,13 @@ class ModsPage(FlatFrame):
                 return
         if choice not in ("files", "folder"):
             return
+        # Let Tk deliver Expose and paint the widgets uncovered by ModalCanvas
+        # before Windows starts the blocking native file picker.
+        self.after(45, lambda: self._pick_mod_source(choice))
+
+    def _pick_mod_source(self, choice: str) -> None:
+        if self._busy or not self._alive():
+            return
         from tkinter import filedialog
 
         suspender = getattr(self.window, "suspend_click_overlay", None)
