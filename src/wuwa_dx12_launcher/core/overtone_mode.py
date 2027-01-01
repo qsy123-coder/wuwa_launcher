@@ -2690,6 +2690,51 @@ class OvertoneLauncher:
                 ) from exc
         self._cache_runtime_objects(payload_dir, pins)
 
+    def _retire_old_hosts(self) -> bool:
+        """Keep old DXGI/start hooks out of the D3D12-only deployment."""
+        win64 = Path(self.game.win64)
+        targets = []
+        for name, source in (
+            ("dxgi.dll", "overtone-dxgi.dll"),
+            ("version.dll", "overtone-start.dll"),
+        ):
+            path = win64 / name
+            if path.is_file() and is_overtone_file(source, path):
+                targets.append(path)
+        if not targets:
+            return False
+        if _client_pids():
+            raise AppError(ErrorCode.MODE_ASSET_MISSING, "请先退出游戏再清理旧版 Overtone")
+        removed = []
+        try:
+            if self.cache_root is None:
+                raise OSError("缺少运行时备份目录")
+            root = Path(self.cache_root) / "overtone-deploy-backup"
+            root.mkdir(parents=True, exist_ok=True)
+            backup = Path(tempfile.mkdtemp(prefix="legacy-", dir=root))
+            for path in targets:
+                if path.is_symlink() or path.resolve().parent != win64.resolve():
+                    raise OSError(f"非普通运行时文件: {path.name}")
+                shutil.copy2(path, backup / path.name)
+            for path in targets:
+                if sha256_file(path) != sha256_file(backup / path.name):
+                    raise OSError(f"备份校验失败: {path.name}")
+                path.unlink()
+                removed.append(path)
+        except OSError as exc:
+            for path in removed:
+                if not path.exists():
+                    shutil.copy2(backup / path.name, path)
+            raise AppError(
+                ErrorCode.ELEVATION_REQUIRED if isinstance(exc, PermissionError)
+                else ErrorCode.MODE_ASSET_MISSING,
+                "旧版 Overtone 文件清理失败，已暂停部署",
+                hint="退出游戏后以管理员身份重试",
+                detail=str(exc),
+            ) from exc
+        startup_log.log(f"overtone-native: 已备份并移除旧版入口 {targets} -> {backup}")
+        return True
+
     def _call_native_deploy(
         self,
         service,
@@ -2714,6 +2759,10 @@ class OvertoneLauncher:
             except TimbreCommandError as exc:
                 last_error = exc
                 text = str(exc)
+                if "is an older overtone's" in text.lower():
+                    if attempt + 1 < attempts and self._retire_old_hosts():
+                        continue
+                    raise
                 if self._is_held_text(text) or self._is_occupant_text(text):
                     if attempt + 1 < int(attempts):
                         cleared = False
@@ -2741,6 +2790,14 @@ class OvertoneLauncher:
                         time.sleep(0.2 if cleared else delay)
                         continue
                 raise
+            if isinstance(steps, list) and any(
+                isinstance(step, dict)
+                and "is an older overtone's" in str(step.get("label")).lower()
+                for step in steps
+            ):
+                if attempt + 1 < attempts and self._retire_old_hosts():
+                    continue
+                return steps
             blocked = self._blocking_runtime_paths(steps=steps)
             if blocked and attempt + 1 < int(attempts):
                 cleared = False
@@ -2849,6 +2906,8 @@ class OvertoneLauncher:
                     "当前启动器也不是管理员"
                 ),
             )
+        if modern in files:
+            self._retire_old_hosts()
         stamp = time.strftime("%Y%m%d-%H%M%S")
         backup_root = (
             Path(self.cache_root) / "overtone-deploy-backup" / stamp

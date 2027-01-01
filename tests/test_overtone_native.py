@@ -429,6 +429,39 @@ class ElevatedDeployFallbackTests(unittest.TestCase):
             self.assertEqual(ctx.exception.code, overtone_mode.ErrorCode.OVERTONE_MOD_PROFILE)
             deploy.assert_not_called()
 
+    def test_old_host_refusal_retries_after_backup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            launcher, _ = self._launcher(base, make_game(base))
+            win64 = Path(launcher.game.win64)
+            old = b"by overtone 26.1224.0 overtone.log"
+            (win64 / "dxgi.dll").write_bytes(old)
+            (win64 / "version.dll").write_bytes(b"third party")
+            service = mock.Mock()
+            refused = [{"did": "Refused", "label": "dxgi.dll is an older Overtone's, which would load beside this one."}]
+            service.deploy.side_effect = [refused, [{"did": "Wrote"}]]
+            with mock.patch.object(overtone_mode, "_client_pids", return_value=[]):
+                self.assertEqual(launcher._call_native_deploy(service), [{"did": "Wrote"}])
+            self.assertFalse((win64 / "dxgi.dll").exists())
+            self.assertEqual((win64 / "version.dll").read_bytes(), b"third party")
+            self.assertEqual(next((base / "cache").rglob("dxgi.dll")).read_bytes(), old)
+
+    def test_live_game_or_backup_error_keeps_host(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            launcher, _ = self._launcher(base, make_game(base))
+            host = Path(launcher.game.win64) / "version.dll"
+            host.write_bytes(b"OvertoneStartStub")
+            with (
+                mock.patch.object(overtone_mode, "_client_pids", side_effect=[[42], []]),
+                mock.patch.object(overtone_mode.shutil, "copy2", side_effect=OSError("disk full")) as copy,
+            ):
+                for _ in range(2):
+                    with self.assertRaises(overtone_mode.AppError):
+                        launcher._retire_old_hosts()
+                    self.assertEqual(host.read_bytes(), b"OvertoneStartStub")
+                copy.assert_called_once()
+
     def test_permission_fallback_uses_modern_layout(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
@@ -437,7 +470,11 @@ class ElevatedDeployFallbackTests(unittest.TestCase):
                 'product = "runtime"\nversion = "27.101.0"\n'
             )
             (payload / "overtone-d3d12-runtime.dll").write_bytes(b"modern")
+            win64 = Path(launcher.game.win64)
+            (win64 / "dxgi.dll").write_bytes(b"by overtone overtone.log")
+            (win64 / "version.dll").write_bytes(b"OvertoneStartStub")
             with (
+                mock.patch.object(overtone_mode, "_client_pids", return_value=[]),
                 mock.patch.object(launcher, "_overtone_payload_dir", return_value=payload),
                 mock.patch.object(overtone_mode, "is_overtone_d3d12_runtime", return_value=True),
                 mock.patch("wuwa_dx12_launcher.core.win32.is_admin", return_value=True),

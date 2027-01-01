@@ -3002,9 +3002,10 @@ class LaunchPage(tk.Canvas):
         dx12_prepared = (self.app.paths.modes / "dx12" / "dxgi.dll").is_file()
         overtone_prepared = (self.app.paths.modes / "overtone" / "dxgi.dll").is_file()
         if overtone_mode:
-            ready = overtone_prepared or self._overtone_only
-            if self._overtone_only:
-                detail = "DX12 Overtone：点开始游戏时部署 Overtone 运行时"
+            native = getattr(self.app.config, "overtone_native_backend", True)
+            ready = overtone_prepared or self._overtone_only or native
+            if native or self._overtone_only:
+                detail = "DX12 Overtone：启动时由 Timbre 检查并部署运行时"
             elif overtone_prepared:
                 detail = "DX12 Overtone：dxgi.dll + d3d12.dll 已准备"
             else:
@@ -3016,9 +3017,7 @@ class LaunchPage(tk.Canvas):
                 fix_command=None if ready else self.open_settings,
                 warn=not ready,
             )
-            self.card_addon.set(
-                True, "Overtone 模式不使用 ReShade / wwmi_dx12；启动时部署 5 个文件"
-            )
+            self.card_addon.set(True, "Overtone 模式不使用 WWMI-DX12 add-on")
         elif dx11_mode:
             reshade_dll = (
                 Path(self.app.config.wwmi_dir) / "reshade" / "d3d12.dll"
