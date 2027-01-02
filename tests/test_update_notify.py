@@ -263,7 +263,7 @@ class UpdateNotifyTests(unittest.TestCase):
         self.assertTrue(page._updating)
         self.assertEqual(page.installer_calls, 0)  # installer runs via _thread
         self.assertEqual(len(page.thread_calls), 2)
-        self.assertIn("正在通过 Timbre 更新包更新", page.status_text)
+        self.assertIn("正在更新模组组件", page.status_text)
         self.assertTrue(page.progress.visible)
         self.assertEqual(page.progress.mode, "indeterminate")
 
@@ -413,7 +413,7 @@ class UpdateNotifyTests(unittest.TestCase):
         page._updates_check_failed(RuntimeError("network down"))
         self.assertFalse(page._update_checking)
         self.assertFalse(page.progress.visible)
-        self.assertIn("检查 Overtone / Timbre 更新失败", page.status_text)
+        self.assertIn("检查 Overtone 更新失败", page.status_text)
         self.assertIn("network down", page.status_text)
 
     def test_retry_still_failing_keeps_retry_button_available(self) -> None:
@@ -488,7 +488,7 @@ class UpdateNotifyTests(unittest.TestCase):
         done(fn())
         self.assertFalse(page._update_checking)
         self.assertFalse(page._update_spinner_visible())
-        self.assertIn("Overtone / Timbre 已是最新版本 26.1224.0", page.status_text)
+        self.assertIn("Overtone 已是最新版本 26.1224.0", page.status_text)
         self.assertEqual(page._update_latest_note, "已是最新版本")
         page._clear_update_latest_note()
         self.assertEqual(page._update_latest_note, "")
@@ -579,9 +579,9 @@ class UpdateNotifyTests(unittest.TestCase):
             },
         }
         prompt = page._update_prompt(result, "26.1224.0", "更新 26.1224.0")
-        self.assertIn("Timbre：26.1223.0 → 26.1224.0", prompt)
+        self.assertIn("模组组件：26.1223.0 → 26.1224.0", prompt)
         self.assertIn("Overtone 运行时：26.1223.0 → 26.1224.0", prompt)
-        self.assertIn("同时更新 Timbre 与 Overtone 运行时", prompt)
+        self.assertIn("同时更新模组组件与 Overtone 运行时", prompt)
 
         runtime_only = {
             "timbre": "26.1224.0",
@@ -595,7 +595,7 @@ class UpdateNotifyTests(unittest.TestCase):
             },
         }
         prompt2 = page._update_prompt(runtime_only, "26.1224.0", "更新 26.1224.0")
-        self.assertIn("Timbre：26.1224.0（已是最新）", prompt2)
+        self.assertIn("模组组件：26.1224.0（已是最新）", prompt2)
         self.assertIn("将更新 Overtone 运行时", prompt2)
 
     def test_version_helpers_accept_strings_and_dicts(self) -> None:

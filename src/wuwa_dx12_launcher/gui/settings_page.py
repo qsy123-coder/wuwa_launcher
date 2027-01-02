@@ -353,13 +353,13 @@ class SettingsPage(ctk.CTkFrame):
         auto.grid(row=5, column=0, sticky="ew", padx=14, pady=(4, 12))
         self._checkbox(
             auto,
-            "启动 Overtone 时自动导入新 Mod（便携包自带 Timbre，推荐）",
+            "启动 Overtone 时自动导入新 Mod（推荐）",
             self.overtone_auto_intake_var,
         ).pack(anchor="w")
         FlatLabel(
             auto,
             text=(
-                "JASM/XXMI 新装的 Mod 需要 Timbre 生成 overtone.mod.toml；"
+                "JASM/XXMI 新装的 Mod 由模组组件生成 overtone.mod.toml；"
                 "勾选后启动前自动完成，Home 里直接可见。"
             ),
             justify="left",
@@ -370,17 +370,14 @@ class SettingsPage(ctk.CTkFrame):
         ).pack(anchor="w", pady=(4, 0))
         self._checkbox(
             auto,
-            "跟随官方 Overtone/Timbre（不锁版本，使用官方 payload）",
+            "跟随官方 Overtone（不锁版本，使用官方 payload）",
             self.overtone_official_var,
         ).pack(anchor="w", pady=(12, 0))
         FlatLabel(
             auto,
             text=(
-                "开启后不再部署内置 26.1224.0 运行时，也不校验固定哈希；"
-                "五个文件取自 %APPDATA%\\Overtone\\payload，由官方 Timbre 随版本更新。"
-                "自动导入交给官方 Timbre（上面的自动导入选项在此模式下不生效），"
-                "游戏运行中的热导入也会停用。官方新版已带 zh-CN 翻译表，"
-                "界面语言仍按 [Overtone] Language 自动选择。"
+                "使用官方 Overtone 目录中的运行时文件。"
+                "模组格式迁移、启用与热更新由原生后端处理。"
             ),
             justify="left",
             anchor="w",

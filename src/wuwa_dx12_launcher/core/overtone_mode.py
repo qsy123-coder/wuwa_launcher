@@ -1846,9 +1846,17 @@ class OvertoneLauncher:
                 candidates.append(exe.parent)
         if self.payload_root is not None:
             candidates.append(self.payload_root / "timbre")
-        for candidate in candidates:
-            if (candidate / "timbre.exe").is_file():
-                return candidate
+        from .timbre_update import display_version, version_tuple
+
+        # Do not redirect a portable self-update to an external installation.
+        portable = [p for p in candidates if p == self.timbre_dir or (
+            self.payload_root and p == self.payload_root / "timbre"
+        )]
+        available = [p for p in portable if (p / "timbre.exe").is_file()]
+        if not available:
+            available = [p for p in candidates if (p / "timbre.exe").is_file()]
+        if available:
+            return max(available, key=lambda p: version_tuple(display_version(p / "timbre.exe")))
         try:
             from .overtone_import import find_timbre
 
@@ -1862,7 +1870,7 @@ class OvertoneLauncher:
                 return candidate
         raise AppError(
             ErrorCode.OVERTONE_PAYLOAD_MISSING,
-            "找不到内置 Timbre（timbre.exe）",
+            "找不到内置 模组组件",
             hint="便携包应包含 payload\\timbre\\timbre.exe；完整包损坏时重新解压",
         )
 
@@ -1939,6 +1947,7 @@ class OvertoneLauncher:
                 )
             service = self.native_service()
             library = self._preferred_library()
+            self._check_native_build()
             report = service.provision(
                 library=library, install=Path(self.game.root)
             )
@@ -1964,7 +1973,7 @@ class OvertoneLauncher:
         except TimbreError as exc:
             raise AppError(
                 ErrorCode.OVERTONE_PAYLOAD_MISSING,
-                "原生 Timbre 初始化失败",
+                "模组组件初始化失败",
                 detail=str(exc),
             ) from exc
 
@@ -2123,57 +2132,32 @@ class OvertoneLauncher:
         except Exception:
             return ""
 
-    def _upgrade_legacy_library_descriptions(
-        self, service: TimbreService | None = None
-    ) -> list[Path]:
-        """Bump old ``format < 98`` descriptions before the runtime reads them."""
-        from .overtone_mods import upgrade_legacy_descriptions
+    def _check_native_build(self) -> None:
+        """An older reader can silently leave a newer library untouched."""
+        current = self.timbre_version()
+        if not current:
+            return
+        index = self._local_release_index_text()
+        latest = update_network.parse_latest_products(index).get("timbre") if index else ""
+        if latest and update_network.is_newer_version(latest, current):
+            raise AppError(
+                ErrorCode.MODE_ASSET_MISSING,
+                f"模组组件需要更新（{current} → {latest}）",
+                context={"runtime_update_required": True},
+                hint="请先更新 Overtone 组件，再导入或启动，以免旧版本跳过模组库。",
+            )
 
-        roots: list[Path] = []
-        if service is not None:
-            try:
-                cfg = service.game_config() or {}
-                root = str(cfg.get("mods_root") or "")
-                if root:
-                    roots.append(Path(root))
-            except Exception:  # noqa: BLE001
-                pass
+    def _prepare_native_library(self, service: TimbreService) -> None:
         try:
-            preferred = self._preferred_library()
-            if preferred is not None:
-                roots.append(Path(preferred))
-        except Exception:  # noqa: BLE001
-            pass
-        configured = str(getattr(self.config, "overtone_library", "") or "")
-        if configured:
-            roots.append(Path(configured))
-        seen: set[str] = set()
-        upgraded_paths: list[Path] = []
-        for root in roots:
-            try:
-                if not root.is_dir():
-                    continue
-                key = str(root.resolve()).lower()
-            except OSError:
-                continue
-            if key in seen:
-                continue
-            seen.add(key)
-            try:
-                upgraded = upgrade_legacy_descriptions(root)
-            except Exception as exc:  # noqa: BLE001
-                startup_log.log(
-                    f"overtone-native: 升级旧格式描述失败 {root}: {exc}",
-                    "WARNING",
-                )
-                continue
-            if upgraded:
-                startup_log.log(
-                    f"overtone-native: 启动前升级旧格式描述 {len(upgraded)} 个 "
-                    f"library={root}"
-                )
-                upgraded_paths.extend(path for path, _ in upgraded)
-        return upgraded_paths
+            _, _, migrated = service.prepare_library(
+                describe=bool(getattr(self.config, "overtone_auto_intake", True))
+            )
+        except TimbreError as exc:
+            raise AppError(
+                ErrorCode.SWITCH_FAILED, "原生模组库同步失败", detail=str(exc)
+            ) from exc
+        if migrated:
+            startup_log.log(f"overtone-native: 原生迁移 {len(migrated)} 个 Mod")
 
     _RUNTIME_RUNTIME_TARGETS = frozenset(
         {
@@ -2613,7 +2597,7 @@ class OvertoneLauncher:
                 context={"runtime_update_required": True},
                 hint=(
                     "请先点击界面顶栏带红点的「更新」按钮完成 Overtone "
-                    "运行时更新，再开始游戏；Timbre 已更新时旧运行时"
+                    "运行时更新，再开始游戏；模组组件 已更新时旧运行时"
                     "会尝试联网补包并导致部署超时"
                 ),
             )
@@ -2920,7 +2904,7 @@ class OvertoneLauncher:
                 "Overtone 运行时部署需要管理员权限",
                 hint="在启动器里选择「以管理员重启」后再启动 Overtone",
                 detail=(
-                    "Timbre 中权限无法写入游戏目录（拒绝访问），"
+                    "模组组件 中权限无法写入游戏目录（拒绝访问），"
                     "当前启动器也不是管理员"
                 ),
             )
@@ -3014,7 +2998,7 @@ class OvertoneLauncher:
         if "choose distinct game, library and state directories" in lowered_detail:
             raise AppError(
                 ErrorCode.OVERTONE_MOD_PROFILE,
-                "游戏目录、Mod 库与 Timbre 数据目录存在重叠",
+                "游戏目录、Mod 库与 模组组件 数据目录存在重叠",
                 hint="请将 Mod 库复制到游戏和 AppData 目录之外，再在 Mod 管理中选择新目录",
                 detail=detail,
             )
@@ -3025,7 +3009,7 @@ class OvertoneLauncher:
         if self._is_held_text(detail) and not has_permission_refusal:
             raise AppError(
                 ErrorCode.MODE_ASSET_MISSING,
-                "Timbre 仍在等待游戏进程关闭",
+                "模组组件 仍在等待游戏进程关闭",
                 hint="游戏刚退出，等 2 秒后再点开始游戏即可",
                 detail=detail,
             )
@@ -3041,11 +3025,11 @@ class OvertoneLauncher:
         if refused and not has_permission_refusal:
             raise AppError(
                 ErrorCode.MODE_ASSET_MISSING,
-                "Timbre 已阻止运行时部署",
+                "模组组件 已阻止运行时部署",
                 hint=detail,
             )
         if on_status:
-            on_status("Timbre 无法写入游戏目录，正在改由启动器管理员权限部署 ...")
+            on_status("模组组件 无法写入游戏目录，正在改由启动器管理员权限部署 ...")
         copied = self._deploy_runtime_with_launcher(on_status)
         next_missing = self._runtime_files_missing()
         if next_missing:
@@ -3098,7 +3082,7 @@ class OvertoneLauncher:
     ) -> list[dict[str, object]]:
         self.native_provision(on_status)
         service = self.native_service()
-        self._upgrade_legacy_library_descriptions(service)
+        self._prepare_native_library(service)
         self.ensure_native_runtime_ready(on_status)
         try:
             steps = self._call_native_deploy(service, on_status)
@@ -3106,7 +3090,7 @@ class OvertoneLauncher:
             detail_text = str(exc)
             hint = "检查游戏目录权限，或重启启动器后重试"
             if self._is_held_text(detail_text):
-                hint = "游戏进程刚退出，Timbre 仍在确认关闭；请等 2 秒后再点开始游戏"
+                hint = "游戏进程刚退出，模组组件 仍在确认关闭；请等 2 秒后再点开始游戏"
             elif self._is_occupant_text(detail_text):
                 hint = (
                     "游戏目录里的旧版/其他程序 Overtone 运行时文件阻挡了部署；"
@@ -3114,12 +3098,12 @@ class OvertoneLauncher:
                 )
             elif "TimbreUnavailable" in detail_text or "超时或连接断开" in detail_text or "timed out" in detail_text.lower():
                 hint = (
-                    "Timbre 部署超时或连接断开（可能在联网补下缺失的运行时文件）；"
+                    "模组组件 部署超时或连接断开（可能在联网补下缺失的运行时文件）；"
                     "请先点击顶栏「更新」补齐 Overtone 运行时，再重启启动器重试"
                 )
             elif "no Wuthering Waves install is set" in detail_text:
                 hint = (
-                    "Timbre 未识别到游戏安装目录：确认设置里的游戏根目录正确，"
+                    "模组组件未识别到游戏安装目录：确认设置里的游戏根目录正确，"
                     "重启启动器后重试"
                 )
             elif any(
@@ -3127,12 +3111,12 @@ class OvertoneLauncher:
                 for marker in ("Timbre", "Timbre 启动", "中权限", "explorer", "TimbreUnavailable")
             ):
                 hint = (
-                    "内置 Timbre 后端启动失败：查看 startup.log 的 "
+                    "模组组件启动失败：查看 startup.log 的 "
                     "medium-process / timbre.log；如仍失败请重启启动器后重试"
                 )
             raise AppError(
                 ErrorCode.MODE_ASSET_MISSING,
-                "Overtone 运行时部署失败（Timbre 原生）",
+                "Overtone 运行时部署失败",
                 detail=detail_text,
                 hint=hint,
             ) from exc
@@ -3142,7 +3126,7 @@ class OvertoneLauncher:
         for line in lines:
             startup_log.log(f"overtone-native: {line}")
         if on_status and lines:
-            on_status("Timbre 原生部署：" + lines[-1])
+            on_status("模组组件 原生部署：" + lines[-1])
         return steps
 
     def native_remove_runtime(self) -> object:
@@ -3308,9 +3292,9 @@ class OvertoneLauncher:
 
         service = self.native_service()
         self.native_provision(on_status)
-        self._upgrade_legacy_library_descriptions(service)
+        self._prepare_native_library(service)
         if on_status:
-            on_status("正在通过 Timbre 原生后端检查运行时与档位 ...")
+            on_status("正在通过 原生后端检查运行时与档位 ...")
 
         tiers: dict | None = None
         try:
@@ -3327,7 +3311,7 @@ class OvertoneLauncher:
                     if isinstance(item, dict):
                         parts.append(f"{item.get('tier')}:{item.get('has')}")
                 if parts:
-                    on_status("Timbre 档位：" + " ".join(parts))
+                    on_status("模组组件 档位：" + " ".join(parts))
         requested = (tier or "").lower().strip()
         if requested not in TIERS:
             requested = ""
@@ -3403,7 +3387,7 @@ class OvertoneLauncher:
             except TimbreError as exc:
                 raise AppError(
                     ErrorCode.SWITCH_FAILED,
-                    "Timbre 原生设置画质档位失败",
+                    "模组组件 原生设置画质档位失败",
                     detail=str(exc),
                 ) from exc
         stop_direct = bool(
@@ -3445,7 +3429,7 @@ class OvertoneLauncher:
             else 0
         )
         if on_status:
-            on_status("正在通过 Timbre 原生后端部署并启动 Wuthering Waves ...")
+            on_status("正在通过 原生后端部署并启动 Wuthering Waves ...")
         steps: object = None
         play_error: Exception | None = None
         self.ensure_native_runtime_ready(on_status)
@@ -3457,7 +3441,7 @@ class OvertoneLauncher:
             detail_text = str(play_error)
             hint = "确认设置里的游戏根目录正确，或重启启动器后重试"
             if self._is_held_text(detail_text):
-                hint = "游戏进程刚退出，Timbre 仍在确认关闭；请等 2 秒后再点开始游戏"
+                hint = "游戏进程刚退出，模组组件 仍在确认关闭；请等 2 秒后再点开始游戏"
             elif self._is_occupant_text(detail_text):
                 hint = (
                     "游戏目录里的旧版/其他程序 Overtone 运行时文件阻挡了部署；"
@@ -3465,17 +3449,17 @@ class OvertoneLauncher:
                 )
             elif "TimbreUnavailable" in detail_text or "超时或连接断开" in detail_text or "timed out" in detail_text.lower():
                 hint = (
-                    "Timbre 部署超时或连接断开（可能在联网补下缺失的运行时文件）；"
+                    "模组组件 部署超时或连接断开（可能在联网补下缺失的运行时文件）；"
                     "请先点击顶栏「更新」补齐 Overtone 运行时，再重启启动器重试"
                 )
             elif "no Wuthering Waves install is set" in detail_text:
                 hint = (
-                    "Timbre 未识别到游戏安装目录：确认设置里的游戏根目录正确，"
+                    "模组组件未识别到游戏安装目录：确认设置里的游戏根目录正确，"
                     "重启启动器后重试"
                 )
             raise AppError(
                 ErrorCode.MODE_ASSET_MISSING,
-                "Overtone 运行时部署失败（Timbre 原生）",
+                "Overtone 运行时部署失败",
                 detail=detail_text,
                 hint=hint,
             ) from play_error
@@ -3569,13 +3553,13 @@ class OvertoneLauncher:
         except TimbreUnavailable as exc:
             raise AppError(
                 ErrorCode.GAME_START_TIMEOUT,
-                "启动游戏失败（Timbre 原生连接中断）",
+                "启动游戏失败（模组组件 原生连接中断）",
                 detail=str(exc),
             ) from exc
         except TimbreCommandError as exc:
             raise AppError(
                 ErrorCode.GAME_START_TIMEOUT,
-                f"Timbre 原生启动失败：{exc.message}",
+                f"模组组件 原生启动失败：{exc.message}",
                 detail=exc.raw or str(exc),
                 context=exc.to_dict(),
             ) from exc
@@ -3701,7 +3685,7 @@ class OvertoneLauncher:
             except TimbreUnavailable as exc:
                 raise AppError(
                     ErrorCode.GAME_START_TIMEOUT,
-                    "直启客户端失败（Timbre 原生连接中断）",
+                    "直启客户端失败（模组组件 原生连接中断）",
                     detail=str(exc),
                 ) from exc
             except TimbreCommandError as exc:

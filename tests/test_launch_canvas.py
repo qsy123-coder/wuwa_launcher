@@ -116,7 +116,7 @@ class ModeVersionTests(unittest.TestCase):
         ):
             self.assertEqual(
                 page._mode_version_text("overtone"),
-                "Overtone 26.1224.0 · Timbre 26.1224.0",
+                "Overtone 26.1224.0 · 模组组件 26.1224.0",
             )
             self.assertEqual(
                 page._mode_version_text("dx11"), "WWMI 1.22 · XXMI 2.5.0"
@@ -137,7 +137,7 @@ class ModeVersionTests(unittest.TestCase):
         page._overtone_runtime_hint = ""
         self.assertEqual(
             page._mode_version_text("overtone"),
-            "Overtone 版本未知 · Timbre 版本未知",
+            "Overtone 版本未知 · 模组组件 版本未知",
         )
         self.assertEqual(
             page._mode_version_text("dx11"), "WWMI 未知 · XXMI 未知"
@@ -152,7 +152,7 @@ class ModeVersionTests(unittest.TestCase):
         page._overtone_runtime_hint = "26.1223.0"
         self.assertEqual(
             page._mode_version_text("overtone"),
-            "Overtone 26.1223.0 · Timbre 26.1223.0",
+            "Overtone 26.1223.0 · 模组组件 26.1223.0",
         )
 
     def test_refresh_version_chip_uses_current_mode(self) -> None:
@@ -175,7 +175,7 @@ class ModeVersionTests(unittest.TestCase):
         page._refresh_version_chip()
         self.assertEqual(
             page.hero_version_chip.text,
-            "Overtone 26.1224.0 · Timbre 26.1224.0",
+            "Overtone 26.1224.0 · 模组组件 26.1224.0",
         )
 
     def test_xxmi_version_missing_file_is_empty(self) -> None:

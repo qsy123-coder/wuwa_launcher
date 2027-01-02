@@ -8,6 +8,9 @@ profile writes.
 
 from __future__ import annotations
 
+import re
+import threading
+import tomllib
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -22,6 +25,8 @@ class TimbreService:
 
     def __init__(self, client: TimbreClient) -> None:
         self.client = client
+        self._prepare_lock = threading.Lock()
+        self._pending_migrations: dict[Path, tuple[bytes, bytes, int, int]] = {}
 
     # ------------------------------------------------------------------ setup
     def provision(
@@ -152,6 +157,70 @@ class TimbreService:
 
     def rescan(self) -> dict[str, Any]:
         return self.client.invoke("rescan", timeout=120.0) or {}
+
+    @staticmethod
+    def _header(path: Path) -> bytes:
+        try:
+            with path.open("rb") as stream:
+                return stream.read(4096).removeprefix(b"\xef\xbb\xbf")
+        except OSError:
+            return b""
+
+    def _migration_candidates(self) -> dict[Path, tuple[bytes, bytes, int, int]]:
+        """Use the native index and its schema marker, never rewrite Mod files."""
+        root = (self.game_config() or {}).get("mods_root")
+        if not root:
+            return {}
+        root = Path(root).resolve()
+        try:
+            schema = tomllib.loads(
+                (root / ".overtone/library.toml").read_text("utf-8-sig")
+            )
+        except (OSError, ValueError):
+            schema = {}
+        pending = {}
+        for row in self.mod_index():
+            if not row.get("path"):
+                continue
+            folder = Path(row["path"]).resolve()
+            if not folder.is_relative_to(root):
+                continue
+            desc = self._header(folder / "overtone.mod.toml")
+            fmt = re.search(rb"(?m)^\s*format\s*=\s*(\d+)", desc)
+            if not fmt:
+                continue
+            export = self._header(folder / ".overtone/export.toml")
+            rev = re.search(rb"(?m)^\s*export\s*=\s*(\d+)", export)
+            version = int(fmt[1])
+            target = schema.get("description", 98)
+            expected = schema.get("export", 0)
+            if not isinstance(target, int) or not isinstance(expected, int):
+                continue
+            if (target and version > target) or (rev and expected and int(rev[1]) > expected):
+                continue
+            if (version < target or (rev and int(rev[1]) < expected)
+                    or not re.search(rb"""(?m)^\s*id\s*=\s*["'][^"']+["']""", desc)):
+                pending[folder] = (desc, export, target, expected)
+        return pending
+
+    def prepare_library(self, *, describe: bool = False) -> tuple[dict, dict, list[Path]]:
+        """Only cold intake migrates old exports. Re-read native IDs afterwards."""
+        with self._prepare_lock:
+            scan = self.rescan()
+            pending = self._migration_candidates()
+            migrated = []
+            if any(self._pending_migrations.get(p) != v for p, v in pending.items()):
+                self.client.stand_down()
+                scan = self.rescan()
+                remaining = self._migration_candidates()
+                migrated = [p for p in pending if p not in remaining
+                            and (p / "overtone.mod.toml").is_file()]
+                pending = remaining
+            self._pending_migrations = pending
+            report = self.describe_library() if describe else {}
+            if describe:
+                scan = self.rescan()
+            return scan, report, migrated
 
     def library(self) -> list[dict[str, Any]]:
         return self.client.invoke("library") or []

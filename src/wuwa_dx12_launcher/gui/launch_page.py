@@ -381,7 +381,7 @@ class LaunchPage(tk.Canvas):
     _MODE_BADGES = {"dx11": "推荐", "overtone": "衣柜", "dx12": "原生"}
     _MODE_SUBS = {
         "dx11": "XXMI · 3DMigoto · ReShade",
-        "overtone": "Timbre 原生 · 衣柜 · 热重载",
+        "overtone": "原生 · 衣柜 · 热重载",
         "dx12": "原生 DX12 · ReShade · add-on",
     }
 
@@ -1640,9 +1640,9 @@ class LaunchPage(tk.Canvas):
                     getattr(self, "_overtone_runtime_hint", "") or ""
                 )
             timbre_text = (
-                f"Timbre {timbre_version}"
+                f"模组组件 {timbre_version}"
                 if timbre_version
-                else "Timbre 版本未知"
+                else "模组组件 版本未知"
             )
             runtime_text = (
                 f"Overtone {runtime_version}"
@@ -1856,7 +1856,7 @@ class LaunchPage(tk.Canvas):
         shown = "、".join(names[:3]) + (" …" if len(names) > 3 else "")
         self.status.configure(
             text=(
-                f"检测到 {len(names)} 个新 Mod（{shown}）：Timbre 在游戏运行时"
+                f"检测到 {len(names)} 个新 Mod（{shown}）：模组组件 在游戏运行时"
                 "拒绝导入，点『尝试 DX12 Overtone』会关闭游戏、自动导入后再启动"
             )
         )
@@ -1896,7 +1896,7 @@ class LaunchPage(tk.Canvas):
 
     def _update_activity_text(self) -> str:
         if self._updating:
-            return "正在通过 Timbre 更新包更新（可能需要几十秒）..."
+            return "正在更新模组组件（可能需要几十秒）..."
         return ""
 
     def _show_update_activity(self) -> None:
@@ -2006,7 +2006,7 @@ class LaunchPage(tk.Canvas):
         self._update_failure_reason = str(error_text or "")
         if self._update_check_manual:
             self._set_status(
-                f"检查 Overtone / Timbre 更新失败：{error_text}"
+                f"检查 Overtone 更新失败：{error_text}"
             )
         else:
             self._announce_update_retry()
@@ -2136,7 +2136,7 @@ class LaunchPage(tk.Canvas):
             if self._update_check_manual:
                 suffix = f" {current}" if current else ""
                 self._set_status(
-                    f"Overtone / Timbre 已是最新版本{suffix}"
+                    f"Overtone 已是最新版本{suffix}"
                 )
                 try:
                     mode = str(self.mode_var.get() or "")
@@ -2179,9 +2179,9 @@ class LaunchPage(tk.Canvas):
             update.get("timbre_latest") or update.get("runtime_latest")
         ):
             lines.append(
-                f"检测到 Overtone / Timbre 新版本：{version}"
+                f"检测到 Overtone 新版本：{version}"
                 if version
-                else "检测到 Overtone / Timbre 新版本。"
+                else "检测到 Overtone 新版本。"
             )
             latest_timbre = str(update.get("timbre_latest") or "")
             latest_runtime = str(update.get("runtime_latest") or "")
@@ -2190,10 +2190,10 @@ class LaunchPage(tk.Canvas):
             if latest_timbre:
                 if timbre_newer:
                     lines.append(
-                        f"Timbre：{current or '?'} → {latest_timbre}"
+                        f"模组组件：{current or '?'} → {latest_timbre}"
                     )
                 else:
-                    lines.append(f"Timbre：{current or '?'}（已是最新）")
+                    lines.append(f"模组组件：{current or '?'}（已是最新）")
             if latest_runtime:
                 if runtime_newer:
                     lines.append(
@@ -2204,16 +2204,16 @@ class LaunchPage(tk.Canvas):
                         f"Overtone 运行时：{current_runtime or '?'}（已是最新）"
                     )
             if timbre_newer and runtime_newer:
-                lines.append("将同时更新 Timbre 与 Overtone 运行时。")
+                lines.append("将同时更新模组组件与 Overtone 运行时。")
             elif timbre_newer:
-                lines.append("将更新 Timbre（Overtone 运行时已是最新）。")
+                lines.append("将更新 模组组件（Overtone 运行时已是最新）。")
             elif runtime_newer:
-                lines.append("将更新 Overtone 运行时（Timbre 已是最新）。")
+                lines.append("将更新 Overtone 运行时（模组组件 已是最新）。")
         else:
             if version:
-                lines.append(f"检测到 Overtone / Timbre 新版本：{version}")
+                lines.append(f"检测到 Overtone 新版本：{version}")
             else:
-                lines.append("检测到 Overtone / Timbre 新版本。")
+                lines.append("检测到 Overtone 新版本。")
             if current and current != version:
                 lines.append(f"当前版本：{current}")
         lines.append("")
@@ -2237,7 +2237,7 @@ class LaunchPage(tk.Canvas):
         prompt = self._update_prompt(result, version, label)
         if ask_confirm(
             self,
-            "发现 Overtone / Timbre 新版本",
+            "发现 Overtone 新版本",
             prompt,
             confirm_text="立即更新",
             cancel_text="稍后",
@@ -2248,7 +2248,7 @@ class LaunchPage(tk.Canvas):
             self.window.show_update_button(label[:18], self._on_update_click)
             suffix = f" {version}" if version else ""
             self._set_status(
-                f"发现 Overtone / Timbre 新版本{suffix}，可点击右上角带红点的「{label}」更新。"
+                f"发现 Overtone 新版本{suffix}，可点击右上角带红点的「{label}」更新。"
             )
 
     def _resume_pending_update(self) -> None:
@@ -2267,13 +2267,13 @@ class LaunchPage(tk.Canvas):
             return False
         if self._busy:
             self._pending_update = True
-            self._set_status("当前有任务进行中，完成后将自动开始更新 Timbre。")
+            self._set_status("当前有任务进行中，完成后将自动开始更新 模组组件。")
             return False
         dual = getattr(self.app, "dual_mode", None)
         installer = getattr(dual, "install_overtone_update", None)
         if installer is None:
             self._pending_update = False
-            self._set_status("当前配置不支持原生 Timbre 更新。")
+            self._set_status("当前配置不支持原生 模组组件 更新。")
             return False
         self._pending_update = False
         self._updating = True
@@ -2322,16 +2322,16 @@ class LaunchPage(tk.Canvas):
         detail = _update_version_text(self._update_info)
         if detail:
             prompt = (
-                f"检测到 Timbre 新版本 {detail}。\n\n"
-                "将使用 Timbre 自己的更新包安装，安装完成后后台会重启。现在更新吗？"
+                f"检测到 模组组件 新版本 {detail}。\n\n"
+                "将使用 官方更新包安装，安装完成后后台会重启。现在更新吗？"
             )
         else:
             prompt = (
-                "检测到 Timbre 新版本。\n\n"
-                "将使用 Timbre 自己的更新包安装，安装完成后后台会重启。现在更新吗？"
+                "检测到 模组组件 新版本。\n\n"
+                "将使用 官方更新包安装，安装完成后后台会重启。现在更新吗？"
             )
         if not ask_confirm(
-            self, "更新 Timbre", prompt, confirm_text="立即更新", cancel_text="稍后"
+            self, "更新 模组组件", prompt, confirm_text="立即更新", cancel_text="稍后"
         ):
             return
         self._start_update()
@@ -2354,7 +2354,7 @@ class LaunchPage(tk.Canvas):
         except Exception:
             pass
         self._set_status(
-            "Timbre / Overtone 更新完成，后台已重启。如版本仍未变化请重启启动器。"
+            "Overtone 更新完成，后台已重启。如版本仍未变化请重启启动器。"
         )
 
     def _update_failed(self, exc: Exception) -> None:
@@ -3005,7 +3005,7 @@ class LaunchPage(tk.Canvas):
             native = getattr(self.app.config, "overtone_native_backend", True)
             ready = overtone_prepared or self._overtone_only or native
             if native or self._overtone_only:
-                detail = "DX12 Overtone：启动时由 Timbre 检查并部署运行时"
+                detail = "DX12 Overtone：启动时由 模组组件 检查并部署运行时"
             elif overtone_prepared:
                 detail = "DX12 Overtone：dxgi.dll + d3d12.dll 已准备"
             else:
@@ -3299,7 +3299,7 @@ class LaunchPage(tk.Canvas):
         elif target not in {"dx11", "dx12", "overtone"}:
             target = self.mode_var.get()
         if getattr(self, "_updating", False):
-            self._set_status("Timbre / Overtone 正在更新，请等待更新完成后再启动游戏。")
+            self._set_status("Overtone 正在更新，请等待更新完成后再启动游戏。")
             return
         if self._busy:
             return
@@ -3462,7 +3462,7 @@ class LaunchPage(tk.Canvas):
         if (getattr(exc, "context", None) or {}).get("runtime_update_required"):
             if ask_confirm(
                 self, "更新 Overtone 运行时",
-                f"{exc.message}。已回到 DX11。现在更新 Timbre 和 Overtone 吗？",
+                f"{exc.message}。已回到 DX11。现在更新 Overtone 组件 吗？",
                 confirm_text="立即更新", cancel_text="稍后",
             ):
                 self._start_update()

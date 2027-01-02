@@ -155,6 +155,9 @@ class OvertoneHotTests(unittest.TestCase):
             target = library / "HotDrop"
 
             class Service:
+                def prepare_library(self, *, describe):
+                    return self.rescan(), self.describe_library(), self.rescan()
+
                 def game_config(self):
                     return {"mods_root": str(library), "enable_on_import": True}
 

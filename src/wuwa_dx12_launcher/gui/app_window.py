@@ -244,6 +244,8 @@ class AppWindow(ctk.CTk):
         # after opacity returns to 1. Keep an ordinary opaque window instead.
         self.withdraw()
         self.app = app
+        # Older portable configs may still select the legacy profile writer.
+        app.config.overtone_native_backend = True
         self._log = get_logger()
         ctk.set_appearance_mode("light")
         ctk.set_default_color_theme("blue")

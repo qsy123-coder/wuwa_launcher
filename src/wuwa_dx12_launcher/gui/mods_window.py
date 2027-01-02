@@ -128,7 +128,7 @@ class ModsPage(FlatFrame):
         FlatLabel(
             head,
             text=(
-                "Mod 列表、启用/停用、导入全部由内置 Timbre 原生后端处理。"
+                "Mod 列表、启用/停用、导入全部由原生后端处理。"
                 if self._native_mode
                 else "开关会同时改文件夹的 DISABLED_ 前缀和 Overtone 的 overtone.profile.toml。"
             ),
@@ -242,7 +242,7 @@ class ModsPage(FlatFrame):
         self.buttons: list[FlatButton] = []
         specs = [
             ("刷新", self.refresh),
-            ("Timbre 导入", self.on_import),
+            ("原生导入", self.on_import),
             ("文件夹同步", self.on_sync),
             ("全部启用", lambda: self.on_apply_all(True)),
             ("全部停用", lambda: self.on_apply_all(False)),
@@ -286,7 +286,7 @@ class ModsPage(FlatFrame):
         self.help_label = FlatLabel(
             self,
             text=(
-                "点「添加模组」选择文件夹 / zip / rar / 7z / exe，或直接拖进窗口安装；启用、停用与热更新走 Timbre 原生后端。"
+                "点「添加模组」选择文件夹 / zip / rar / 7z / exe，或直接拖进窗口安装；启用、停用与热更新走 原生后端。"
                 if self._native_mode
                 else "点「添加模组」选择文件夹 / zip / rar / 7z / exe，或直接拖进窗口安装；文件夹前缀是唯一状态，必要时点“文件夹同步”。"
             ),
@@ -606,7 +606,7 @@ class ModsPage(FlatFrame):
         return getter()
 
     def _refresh_native(self) -> None:
-        self._set_busy(True, "正在读取 Mod 列表（Timbre 原生）...")
+        self._set_busy(True, "正在读取 Mod 列表...")
         self._thread(self._load_native, self._render_native, self._failed)
 
     def _load_native(self) -> dict[str, object]:
@@ -622,18 +622,7 @@ class ModsPage(FlatFrame):
         except Exception:
             config = {}
         root_hint = str(config.get("mods_root") or "")
-        upgraded: list[str] = []
-        if root_hint:
-            try:
-                upgraded = [
-                    f"{path.name}({old}->98)"
-                    for path, old in upgrade_legacy_descriptions(root_hint)
-                ]
-            except Exception as exc:  # noqa: BLE001
-                startup_log.log(
-                    f"mods: 升级旧格式描述失败: {exc}", "WARNING"
-                )
-        scan = service.rescan()
+        scan, _, upgraded = service.prepare_library()
         mods = service.mod_index()
         if isinstance(mods, list):
             attach_cover_metadata(mods, root_hint or None)
@@ -665,11 +654,11 @@ class ModsPage(FlatFrame):
         self._native_root = str(config.get("mods_root") or "")
         self.library_label.configure(text=self._native_root or "未配置")
         self.profile_label.configure(
-            text=f"Timbre 原生后端 · {len(self._native_mods)} 个 Mod"
+            text=f"原生后端 · {len(self._native_mods)} 个 Mod"
         )
         self._start_mods_watcher()
         self.buttons[0].configure(text="刷新")
-        self.buttons[1].configure(text="Timbre 导入")
+        self.buttons[1].configure(text="原生导入")
         self.buttons[2].configure(text="重扫 Mod 库")
         scan = data.get("scan") or {}
         enabled = sum(1 for mod in self._native_mods if mod.get("enabled"))
@@ -1073,7 +1062,7 @@ class ModsPage(FlatFrame):
                     self._apply_native_row(rowdata, mod)
         try:
             self.banner.configure(
-                text=f"已更新 {len(steps)} 个 Mod（Timbre 原生）",
+                text=f"已更新 {len(steps)} 个 Mod",
                 text_color=T.SUCCESS,
             )
         except Exception:
@@ -1082,9 +1071,9 @@ class ModsPage(FlatFrame):
     def _native_sync(self) -> None:
         if self._busy:
             return
-        self._set_busy(True, "正在重扫 Mod 库（Timbre 原生 rescan）...")
+        self._set_busy(True, "正在重扫 Mod 库...")
         self._thread(
-            lambda: self._get_native_service().rescan(),
+            lambda: self._get_native_service().prepare_library()[0],
             self._native_sync_done,
             self._action_failed,
         )
@@ -1093,18 +1082,18 @@ class ModsPage(FlatFrame):
         self._set_busy(False)
         if isinstance(scan, dict):
             text = (
-                f"Timbre 重扫完成：发现 {scan.get('found', 0)} 个，新增 {scan.get('added', 0)}，"
+                f"重扫完成：发现 {scan.get('found', 0)} 个，新增 {scan.get('added', 0)}，"
                 f"索引 {scan.get('indexed', 0)} 个"
             )
         else:
-            text = "Timbre 重扫完成"
+            text = "重扫完成"
         self.banner.configure(text=text, text_color=T.SUCCESS)
         self.refresh()
 
     def _native_import(self) -> None:
         if self._busy:
             return
-        self._set_busy(True, "正在通过 Timbre 原生导入/重描述 ...")
+        self._set_busy(True, "正在导入并更新模组描述 ...")
 
         def work():
             from ..core.overtone_hot import hot_sync_after_install
@@ -1122,21 +1111,7 @@ class ModsPage(FlatFrame):
                 # Without a trustworthy "before" snapshot we must not treat
                 # every existing Mod as newly added and auto-enable it.
                 before_ids = None
-            legacy_upgraded: list[str] = []
-            try:
-                cfg = service.game_config() or {}
-                legacy_root = str(cfg.get("mods_root") or "") or self._native_root
-                if legacy_root:
-                    legacy_upgraded = [
-                        f"{path.name}({old}->98)"
-                        for path, old in upgrade_legacy_descriptions(legacy_root)
-                    ]
-            except Exception as exc:  # noqa: BLE001
-                startup_log.log(
-                    f"mods: 升级旧格式描述失败: {exc}", "WARNING"
-                )
-            described = service.describe_library()
-            scan = service.rescan()
+            scan, described, legacy_upgraded = service.prepare_library(describe=True)
             hot = None
             try:
                 after = service.mod_index() or []
@@ -1193,7 +1168,7 @@ class ModsPage(FlatFrame):
         written = described.get("written", 0)
         already = described.get("already", 0)
         refused = described.get("refused") or []
-        text = f"Timbre 导入完成：新描述 {written} 个，已是最新 {already} 个"
+        text = f"原生导入完成：新描述 {written} 个，已是最新 {already} 个"
         legacy_upgraded = (data or {}).get("legacy_upgraded") or []
         if legacy_upgraded:
             text += f"，旧格式描述已升级 {len(legacy_upgraded)} 个"
@@ -1231,7 +1206,7 @@ class ModsPage(FlatFrame):
         if not ask_confirm(
             self,
             f"全部{verb}",
-            f"将{verb} {len(pending)} 个 Mod（Timbre 原生 set_mod_states）。\n\n继续吗？",
+            f"将{verb} {len(pending)} 个 Mod。\n\n继续吗？",
             confirm_text=f"全部{verb}",
         ):
             return
@@ -1289,9 +1264,9 @@ class ModsPage(FlatFrame):
         undescribed = [mod for mod in self._mods if not mod.get("converted")]
         self.import_button.configure(
             text=(
-                f"Timbre 导入（{len(undescribed)}）"
+                f"原生导入（{len(undescribed)}）"
                 if undescribed
-                else "Timbre 导入"
+                else "原生导入"
             )
         )
         if not self._mods:
@@ -1491,13 +1466,13 @@ class ModsPage(FlatFrame):
         running = timbre_running()
         if running and not ask_confirm(
             self,
-            "重启 Timbre 导入",
-            "Timbre 正在运行，但它只在启动时做 intake。\n\n"
-            "现在关闭并重启 Timbre，把新装的 Mod 导入 Overtone 库吗？",
+            "重启 原生导入",
+            "模组组件 正在运行，但它只在启动时做 intake。\n\n"
+            "现在关闭并重启 模组组件，把新装的 Mod 导入 Overtone 库吗？",
             confirm_text="重启并导入",
         ):
             return
-        self._set_busy(True, "正在启动 Timbre 导入（可能需要 10–60 秒）...")
+        self._set_busy(True, "正在启动 原生导入（可能需要 10–60 秒）...")
         self._thread(
             lambda: run_intake(
                 self.app.config,
@@ -1620,7 +1595,7 @@ class ModsPage(FlatFrame):
         raw_id = mod.get("id")
         if raw_id is None:
             self.banner.configure(
-                text="这个 Mod 还没有 Timbre 索引 id，无法删除。",
+                text="这个 Mod 还没有索引 ID，无法删除。",
                 text_color=T.DANGER,
             )
             return
@@ -1636,7 +1611,7 @@ class ModsPage(FlatFrame):
             self,
             "删除 Mod",
             (
-                f"将把「{name}」移到回收站，并从 Overtone / Timbre 库中移除。\n\n"
+                f"将把「{name}」移到回收站，并从 Overtone 库中移除。\n\n"
                 "误删可以从 Windows 回收站恢复。继续吗？"
             ),
             confirm_text="移到回收站",
@@ -1708,7 +1683,7 @@ class ModsPage(FlatFrame):
                 self._native_data["mods"] = list(self._native_mods)
             try:
                 self.profile_label.configure(
-                    text=f"Timbre 原生后端 · {len(self._native_mods)} 个 Mod"
+                    text=f"原生后端 · {len(self._native_mods)} 个 Mod"
                 )
             except Exception:
                 pass
@@ -1830,9 +1805,9 @@ def mod_state(mod: dict[str, object]) -> tuple[str, object]:
     if converted and readable is False:
         # an old format (43/63/66/82) or a newer than 97: the deployed host refuses it, so
         # it cannot be drawn even though a description file exists.
-        return ("描述格式不兼容（需 Timbre 重描述）", T.DANGER)
+        return ("描述格式不兼容（需重新导入）", T.DANGER)
     if not converted:
-        return ("未入库（需 Timbre 导入）", T.WARNING)
+        return ("未入库（需 原生导入）", T.WARNING)
     if enabled and in_profile:
         return ("Overtone 已激活", T.SUCCESS)
     if enabled and not in_profile:

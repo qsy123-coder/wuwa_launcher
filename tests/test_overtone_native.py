@@ -52,6 +52,9 @@ class NativeConfigTests(unittest.TestCase):
 
 
 class FakeService:
+    def prepare_library(self, *, describe=False):
+        return {}, {}, []
+
     def __init__(self) -> None:
         self.calls: list[tuple] = []
 
@@ -632,30 +635,51 @@ class ElevatedDeployFallbackTests(unittest.TestCase):
                 ctx.exception.code, overtone_mode.ErrorCode.ELEVATION_REQUIRED
             )
 
-    def test_native_launch_upgrades_legacy_descriptions(self) -> None:
+    def test_older_native_build_requests_update_before_reading_library(self):
+        from unittest.mock import patch
+        from wuwa_dx12_launcher.core import update_network
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
-            root = make_game(base)
-            launcher, _payload_dir = self._launcher(base, root)
-            library = base / "Mods"
-            mod = library / "character" / "anna" / "Old"
-            mod.mkdir(parents=True)
-            (mod / "mod.ini").write_text("[TextureOverride]\n", encoding="utf-8")
-            (mod / "overtone.mod.toml").write_text(
-                'format = 91\nid = "x"\nname = "Old"\n',
-                encoding="utf-8",
-            )
-            service = FakeService()
+            launcher, _ = self._launcher(base, make_game(base))
+            with (
+                patch.object(launcher, "timbre_version", return_value="26.1224.0"),
+                patch.object(launcher, "_local_release_index_text", return_value="index"),
+                patch.object(update_network, "parse_latest_products",
+                             return_value={"timbre": "27.101.1"}),
+            ):
+                with self.assertRaises(overtone_mode.AppError) as exc:
+                    launcher._check_native_build()
+                self.assertTrue(exc.exception.context["runtime_update_required"])
+
+    def test_native_migration_reloads_old_export_without_rewriting_description(self):
+        from wuwa_dx12_launcher.core.timbre_service import TimbreService
+        from unittest.mock import Mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            library = Path(tmp)
+            mod = library / "character/qingxiao/office"
+            (mod / ".overtone").mkdir(parents=True)
+            (library / ".overtone").mkdir()
+            (library / ".overtone/library.toml").write_text("description = 98\nexport = 36")
+            desc = mod / "overtone.mod.toml"
+            desc.write_text('format = 98\nid = "keep"\n')
+            export = mod / ".overtone/export.toml"
+            export.write_text("export = 35")
+            client = Mock()
+            client.stand_down.side_effect = lambda: export.write_text("export = 36")
+            service = TimbreService(client)
+            service.rescan = Mock(return_value={})
             service.game_config = lambda: {"mods_root": str(library)}
-            upgraded = launcher._upgrade_legacy_library_descriptions(service)
-            self.assertEqual(upgraded, [mod / "overtone.mod.toml"])
-            self.assertIn(
-                "format = 98",
-                (mod / "overtone.mod.toml").read_text(encoding="utf-8"),
-            )
-            self.assertTrue(
-                list(mod.glob("overtone.mod.toml.legacy-91-*.bak"))
-            )
+            service.mod_index = lambda: [{"path": str(mod)}]
+            self.assertEqual(service.prepare_library()[2], [mod.resolve()])
+            self.assertEqual(service.prepare_library()[2], [])
+            client.stand_down.assert_called_once()
+            self.assertEqual(desc.read_text(), 'format = 98\nid = "keep"\n')
+            desc.write_text("format = 92")
+            service.prepare_library()
+            service.prepare_library()
+            self.assertEqual(client.stand_down.call_count, 2)
+            self.assertEqual(desc.read_text(), "format = 92")
 
     def test_successful_deploy_does_not_copy_files(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

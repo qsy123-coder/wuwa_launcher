@@ -279,6 +279,9 @@ class WrapperAndJasmPackageTests(unittest.TestCase):
             calls: list[str] = []
             service = SimpleNamespace(
                 game_config=lambda: {"mods_root": str(library)},
+                prepare_library=lambda **kw: (
+                    service.rescan(), service.describe_library(), service.rescan()
+                ),
                 rescan=lambda: calls.append("rescan") or {},
                 describe_library=lambda: calls.append("describe") or {},
             )

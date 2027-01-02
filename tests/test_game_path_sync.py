@@ -285,7 +285,7 @@ class NativeProvisionSyncTests(unittest.TestCase):
                 mock.patch.object(launcher, "native_provision"),
                 mock.patch.object(
                     launcher,
-                    "_upgrade_legacy_library_descriptions",
+                    "_prepare_native_library",
                     return_value=[],
                 ),
                 mock.patch.object(
@@ -296,7 +296,7 @@ class NativeProvisionSyncTests(unittest.TestCase):
                     launcher.native_deploy()
             err = ctx.exception
             self.assertEqual(err.code, "E030")
-            self.assertIn("Timbre 未识别到游戏安装目录", err.hint or "")
+            self.assertIn("模组组件未识别到游戏安装目录", err.hint or "")
             self.assertIn("no Wuthering Waves install is set", err.detail or "")
             self.assertIsInstance(err.__cause__, TimbreCommandError)
 

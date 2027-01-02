@@ -858,23 +858,6 @@ class Application:
             backup_root=Path(self.paths.backups) / "mod-install",
             on_status=on_status,
         )
-        if report.installed or report.replaced:
-            try:
-                from .core.overtone_mods import upgrade_legacy_descriptions
-
-                upgraded = upgrade_legacy_descriptions(library)
-                if upgraded:
-                    startup_log.log(
-                        f"app: 拖入安装升级旧格式描述 {len(upgraded)} 个: "
-                        + ", ".join(
-                            f"{path.name}({old}->98)"
-                            for path, old in upgraded[:6]
-                        )
-                    )
-            except Exception as exc:  # noqa: BLE001
-                startup_log.log(
-                    f"app: 升级旧格式描述失败: {exc}", "WARNING"
-                )
         if service is None and (report.installed or report.replaced):
             try:
                 if self.dual_mode is not None:
@@ -887,15 +870,14 @@ class Application:
         if service is not None and (report.installed or report.replaced):
             try:
                 if on_status:
-                    on_status("正在通过 Timbre 导入新 Mod ...")
-                service.rescan()
-                report.described = service.describe_library()
-                service.rescan()
+                    on_status("正在导入新 Mod ...")
+                _, report.described, _ = service.prepare_library(describe=True)
             except Exception as exc:
                 startup_log.log(
                     f"app: 拖入安装后的 Timbre 导入失败: {exc}", "WARNING"
                 )
-                report.errors.append(f"Timbre 导入失败：{exc}")
+                report.errors.append(f"原生导入失败：{exc}")
+                service = None
         if service is not None and (report.installed or report.replaced):
             from .core.overtone_hot import hot_sync_after_install
 
