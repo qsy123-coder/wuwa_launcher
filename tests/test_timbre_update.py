@@ -70,6 +70,38 @@ class PortableComponentTests(unittest.TestCase):
         with self.assertRaises(AppError):
             launcher._resolve_timbre_dir()
 
+    def test_modern_update_restores_deployed_dll_without_legacy_host_download(self):
+        import hashlib
+        from wuwa_dx12_launcher.core import update_network as net
+
+        appdata = self.root.parent / "roaming"
+        game = self.root.parent / "game"
+        win64 = game / "Client/Binaries/Win64"
+        win64.mkdir(parents=True)
+        (win64 / "d3d12.dll").write_bytes(b"deployed")
+        cfg = appdata / "com.timbre.app/games/wuwa/config.json"
+        cfg.parent.mkdir(parents=True)
+        cfg.write_text(json.dumps({"game_folder": str(game)}))
+        files = [{"name": name, "size": len(content),
+                  "sha256": hashlib.sha256(content).hexdigest()}
+                 for name, content in [("overtone-d3d12-runtime.dll", b"deployed"),
+                                       ("overtone-dxgi.dll", b"legacy")]]
+        client = mock.Mock(timbre_exe=self.exe, _proc=None)
+        with (
+            mock.patch.dict(timbre_update.os.environ, APPDATA=str(appdata), LOCALAPPDATA=str(appdata)),
+            mock.patch.object(net, "parse_latest_products", return_value={"runtime": "27.101.1"}),
+            mock.patch.object(net, "find_timbre_installer", return_value=None),
+            mock.patch.object(net, "find_runtime_release", return_value={"files": files}),
+            mock.patch.object(net, "download_file") as download,
+            mock.patch.object(timbre_update, "kill_timbre_processes"),
+        ):
+            result = timbre_update.install_update_from_index(
+                mock.Mock(client=client), "a" * 128 + "\nformat = 1"
+            )
+        download.assert_not_called()
+        self.assertEqual(result["runtime_updated"], ["overtone-d3d12-runtime.dll"])
+        self.assertEqual((appdata / "Overtone/payload/overtone-d3d12-runtime.dll").read_bytes(), b"deployed")
+
     def test_launch_current_uses_selected_mode(self):
         from wuwa_dx12_launcher.core.mode_service import DualModeService
         service = mock.Mock(overtone_only=False)

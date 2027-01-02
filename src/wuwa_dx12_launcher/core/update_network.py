@@ -22,6 +22,8 @@ import hashlib
 import os
 import re
 import threading
+import shutil
+import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -625,6 +627,108 @@ def find_timbre_installer(
     return max(candidates, key=key)
 
 
+def download_cache(sha256: str) -> Path:
+    if not re.fullmatch("[0-9a-f]{64}", sha256):
+        raise ValueError("更新文件缺少有效的 SHA-256")
+    root = Path(os.environ.get("LOCALAPPDATA") or tempfile.gettempdir())
+    return root / "WuWaLauncher" / "downloads-v1" / sha256
+
+
+def runtime_candidate(name: str, digest: str, win64: Path | None,
+                      bundle: Path | None) -> Path | None:
+    """Find exact official bytes, including files consumed by native deployment."""
+    if not re.fullmatch("[0-9a-f]{64}", digest):
+        return None
+    game_names = {
+        "overtone-d3d12-runtime.dll": "d3d12.dll",
+        "overtone-dxgi.dll": "dxgi.dll",
+        "overtone.settings.json": "overtone.settings.json",
+        "overtone-start.dll": "version.dll",
+        "overtone-d3d12.dll": "d3d12.dll",
+        "dxcompiler.dll": "dxcompiler.dll",
+    }
+    candidates: list[Path] = []
+    deployed = game_names.get(name)
+    if deployed and win64 is not None:
+        candidates.append(win64 / deployed)
+    if bundle is not None:
+        candidates.append(bundle / name)
+    localappdata = os.environ.get("LOCALAPPDATA", "")
+    if localappdata:
+        candidates.append(
+            Path(localappdata) / "backline" / "objects" / digest
+        )
+        candidates.append(
+            Path(localappdata) / "Overtone" / "backline" / "objects" / digest
+        )
+    candidates.append(download_cache(digest))
+    for candidate in candidates:
+        try:
+            if candidate.is_file() and (
+                sha256_file(candidate).lower() == digest
+            ):
+                return candidate
+        except OSError:
+            continue
+    return None
+
+def cached_file(sha256: str, size: int) -> Path | None:
+    """Recheck cached bytes even after an interrupted update or app restart."""
+    path = download_cache(sha256)
+    try:
+        if path.is_file() and (not size or path.stat().st_size == size):
+            if sha256_file(path) == sha256:
+                return path
+    except OSError:
+        pass
+    return None
+
+
+def receive_response(response, partial: Path, offset: int, size: int,
+                     limit: int, report: Callable[[int], None]) -> int:
+    """Append only a matching byte range. A plain 200 always starts at zero."""
+    code = int(response.status_code)
+    if code == 206:
+        value = str(response.headers.get("Content-Range", ""))
+        match = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)", value.strip(), re.I)
+        if not match:
+            raise ValueError("无效的 Content-Range")
+        start, end, total = map(int, match.groups())
+        if start != offset or not start <= end < total or total != size:
+            raise ValueError("下载区间与请求不一致")
+        stop = end + 1
+    elif code == 200:
+        offset = 0
+        stop = size or limit
+    else:
+        raise RuntimeError(f"HTTP {code}")
+    received = offset
+    with partial.open("ab" if offset else "wb") as handle:
+        if handle.tell() != offset:
+            raise RuntimeError("下载缓存已变化")
+        for chunk in response.iter_content(64 * 1024):
+            if not chunk:
+                continue
+            if received + len(chunk) > min(stop, limit):
+                raise ValueError("下载超过清单大小")
+            handle.write(chunk)
+            received += len(chunk)
+            report(received)
+    if size and received != stop:
+        raise RuntimeError(f"下载中断，已接收 {received}/{size} 字节")
+    return received
+
+
+def _copy_download(source: Path, dest: Path) -> None:
+    with tempfile.NamedTemporaryFile(dir=dest.parent, delete=False) as stream:
+        tmp = Path(stream.name)
+    try:
+        shutil.copyfile(source, tmp)
+        tmp.replace(dest)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 def download_file(
     url: str,
     destination: str | os.PathLike[str],
@@ -633,7 +737,7 @@ def download_file(
     size: int = 0,
     route: NetworkRoute | None = None,
     timeout: float = 900.0,
-    chunk_size: int = 1024 * 1024,
+    chunk_size: int = 4 * 1024 * 1024,
     progress: Callable[[int, int], None] | None = None,
 ) -> str:
     """Download *url* to *destination*, preferring the official mirror.
@@ -643,17 +747,30 @@ def download_file(
     (throttled), not just after a whole chunk has finished.  Verifies SHA-256
     when provided.  Returns a description of the URL/route that succeeded.
     """
-    import hashlib
+    import requests
 
-    try:
-        import requests
-    except Exception as exc:  # pragma: no cover
-        raise RuntimeError(f"requests 不可用：{exc}") from exc
     dest = Path(destination)
     dest.parent.mkdir(parents=True, exist_ok=True)
-    route = route or choose_network_route()
     expected = str(sha256 or "").lower()
     total_size = int(size or 0)
+    cache = download_cache(expected)
+    cached = cached_file(expected, total_size)
+    if cached:
+        _copy_download(cached, dest)
+        if progress:
+            progress(dest.stat().st_size, dest.stat().st_size)
+        return "本地校验缓存"
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    # Limit old versions, including abandoned partial transfers.
+    try:
+        for old in cache.parent.iterdir():
+            if (re.fullmatch(r"[0-9a-f]{64}(?:\.part)?", old.name)
+                    and old.stem != expected and time.time() - old.stat().st_mtime > 7 * 86400):
+                old.unlink(missing_ok=True)
+    except OSError:
+        pass
+    temp = cache.with_suffix(".part")
+    route = route or choose_network_route()
     urls: list[str] = []
     mirror = mirror_url_for(url)
     mirror_query = (
@@ -693,9 +810,6 @@ def download_file(
             session.proxies = (
                 {"http": proxy_url, "https": proxy_url} if proxy_url else {}
             )
-            digest = hashlib.sha256()
-            received = 0
-            temp = dest.with_name(dest.name + ".part")
             try:
                 started = time.monotonic()
                 last_report = 0.0
@@ -703,122 +817,63 @@ def download_file(
                 def report_throttled(done: int) -> None:
                     nonlocal last_report
                     now = time.monotonic()
-                    if done >= total_size > 0 or now - last_report >= 0.12:
+                    if done >= total_size > 0 or now - last_report >= 0.2:
                         last_report = now
                         _report(done, total_size)
 
-                with open(temp, "wb") as handle:
-                    offset = 0
-                    ranged = bool(total_size > 0)
-                    while True:
-                        if time.monotonic() - started > float(timeout):
-                            raise RuntimeError("下载超时")
-                        headers = {
-                            "User-Agent": "WuWaLauncher/update-download",
-                        }
-                        if ranged:
-                            end = min(total_size - 1, offset + chunk_size - 1)
+                failures = 0
+                invalid = 0
+                while True:
+                    if time.monotonic() - started > float(timeout):
+                        raise RuntimeError("下载超时")
+                    offset = temp.stat().st_size if temp.exists() else 0
+                    if not total_size or offset > total_size:
+                        offset = 0
+                    if not total_size or offset < total_size:
+                        headers = {"User-Agent": "WuWaLauncher/update-download",
+                                   "Accept-Encoding": "identity"}
+                        if total_size:
+                            end = min(total_size - 1, offset + max(chunk_size, 1) - 1)
                             headers["Range"] = f"bytes={offset}-{end}"
-                        last_chunk_error: Exception | None = None
-                        for attempt in range(4):
-                            try:
-                                with session.get(
-                                    target_url,
-                                    timeout=(5.0, 12.0),
-                                    stream=True,
-                                    headers=headers,
-                                ) as response:
-                                    code = int(response.status_code)
-                                    if offset == 0 and code == 200:
-                                        ranged = False
-                                    elif code not in (200, 206):
-                                        raise RuntimeError(f"HTTP {code}")
-                                    if ranged:
-                                        expected_len = min(
-                                            chunk_size, total_size - offset
-                                        )
-                                        buffer = bytearray()
-                                        for piece in response.iter_content(
-                                            64 * 1024
-                                        ):
-                                            if not piece:
-                                                continue
-                                            buffer.extend(piece)
-                                            report_throttled(
-                                                min(
-                                                    received + len(buffer),
-                                                    total_size,
-                                                )
-                                            )
-                                            if len(buffer) >= expected_len:
-                                                break
-                                        data = bytes(buffer)
-                                        if len(data) != expected_len:
-                                            raise RuntimeError(
-                                                f"区间大小不匹配 {len(data)} != {expected_len}"
-                                            )
-                                        handle.write(data)
-                                        digest.update(data)
-                                        received += len(data)
-                                        offset += len(data)
-                                        report_throttled(received)
-                                    else:
-                                        for piece in response.iter_content(
-                                            64 * 1024
-                                        ):
-                                            if not piece:
-                                                continue
-                                            handle.write(piece)
-                                            digest.update(piece)
-                                            received += len(piece)
-                                            report_throttled(received)
-                                last_chunk_error = None
-                                break
-                            except Exception as exc:  # noqa: BLE001
-                                last_chunk_error = exc
-                                if not ranged:
-                                    # Streamed without ranges: partial bytes
-                                    # cannot be rolled back safely.
-                                    raise
-                                if offset == 0 and received == 0:
-                                    # This route stalled before any byte:
-                                    # fail over to the next route promptly.
-                                    break
-                                # No partial bytes were committed for this
-                                # ranged chunk; retry the same offset.
-                                if attempt < 3:
-                                    time.sleep(0.5)
-                        if last_chunk_error is not None:
-                            raise last_chunk_error
-                        if not ranged:
-                            break
-                        if offset >= total_size:
-                            break
-                got = digest.hexdigest().lower()
-                if total_size and received != total_size:
-                    raise RuntimeError(
-                        f"大小不匹配（{received} != {total_size}）"
-                    )
-                if expected and got != expected:
-                    raise RuntimeError(
-                        f"SHA-256 不匹配（{got[:12]} != {expected[:12]}）"
-                    )
-                temp.replace(dest)
-                _report(total_size or received, total_size or received)
-                return (
-                    f"{target_url} via {label} ({received} bytes, "
-                    f"{time.monotonic() - started:.1f}s)"
-                )
-            except Exception as exc:  # noqa: BLE001
-                errors.append(
-                    f"{target_url} via {label}: "
-                    f"{type(exc).__name__}: {str(exc)[:120]}"
-                )
-                try:
-                    if temp.exists():
-                        temp.unlink()
-                except OSError:
-                    pass
+                        try:
+                            with session.get(target_url, timeout=(5.0, 15.0),
+                                             stream=True, headers=headers) as response:
+                                received = receive_response(
+                                    response, temp, offset, total_size,
+                                    total_size or 512 * 1024 * 1024, report_throttled
+                                )
+                        except Exception:
+                            failures += 1
+                            if progress:
+                                _report(temp.stat().st_size if temp.exists() else 0, total_size)
+                            if failures >= 4 or (
+                                not offset and not (temp.exists() and temp.stat().st_size)
+                                and (len(urls) > 1 or len(routes) > 1)
+                            ):
+                                raise
+                            time.sleep(0.4 * failures)
+                            continue
+                        if total_size and received < total_size:
+                            failures = 0
+                            continue
+                    if sha256_file(temp) != expected:
+                        temp.unlink(missing_ok=True)
+                        invalid += 1
+                        if invalid >= 2:
+                            raise RuntimeError("SHA-256 不匹配")
+                        continue
+                    if total_size and temp.stat().st_size != total_size:
+                        temp.unlink(missing_ok=True)
+                        raise RuntimeError("组件文件大小与清单不一致")
+                    temp.replace(cache)
+                    _copy_download(cache, dest)
+                    received = dest.stat().st_size
+                    _report(received, total_size or received)
+                    return f"{target_url} via {label} ({received} bytes)"
+            except Exception as exc:
+                errors.append(f"{target_url} via {label}: {type(exc).__name__}: {str(exc)[:120]}")
+            finally:
+                session.close()
     raise RuntimeError("; ".join(errors[-4:]) or "下载失败")
 
 

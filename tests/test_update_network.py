@@ -23,11 +23,13 @@ class DownloadRetryTests(unittest.TestCase):
             result = mock.MagicMock()
             result.__enter__.return_value = result
             result.status_code = 206
+            result.headers = {"Content-Range": "bytes 0-1/4" if data == b"ab" else "bytes 2-3/4"}
             result.iter_content.return_value = [data]
             return result
 
         with (
             tempfile.TemporaryDirectory() as tmp,
+            mock.patch.dict(os.environ, LOCALAPPDATA=tmp),
             mock.patch("requests.Session") as session,
             mock.patch.object(update_network.time, "sleep"),
         ):
@@ -41,6 +43,47 @@ class DownloadRetryTests(unittest.TestCase):
             )
             self.assertEqual(dest.read_bytes(), b"abcd")
             self.assertEqual(get.call_count, 3)
+            dest.unlink()
+            update_network.download_file(
+                "https://example.org/runtime.dll", dest, size=4,
+                sha256=hashlib.sha256(b"abcd").hexdigest(),
+            )
+            self.assertEqual(dest.read_bytes(), b"abcd")
+            self.assertEqual(get.call_count, 3)
+
+    def test_new_session_resumes_and_finishes_with_verified_hash(self):
+        import hashlib
+        import tempfile
+        from pathlib import Path
+        digest = hashlib.sha256(b"abcdef").hexdigest()
+        with (tempfile.TemporaryDirectory() as tmp,
+              mock.patch.dict(os.environ, LOCALAPPDATA=tmp),
+              mock.patch("requests.Session") as session):
+            part = update_network.download_cache(digest).with_suffix(".part")
+            part.parent.mkdir(parents=True)
+            part.write_bytes(b"ab")
+            result = session.return_value.get.return_value.__enter__.return_value
+            result.status_code = 206
+            result.headers = {"Content-Range": "bytes 2-5/6"}
+            result.iter_content.return_value = [b"cdef"]
+            target = Path(tmp) / "game.dll"
+            update_network.download_file(
+                "https://example.org/game.dll", target, size=6, sha256=digest,
+                route=NetworkRoute(route="direct", ok=True, direct_ok=True),
+            )
+            self.assertEqual(session.return_value.get.call_args.kwargs["headers"]["Range"], "bytes=2-5")
+            self.assertEqual(target.read_bytes(), b"abcdef")
+
+    def test_wrong_range_is_not_appended(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp:
+            part = Path(tmp) / "file.part"
+            part.write_bytes(b"ab")
+            reply = mock.Mock(status_code=206, headers={"Content-Range": "bytes 0-1/4"})
+            with self.assertRaises(ValueError):
+                update_network.receive_response(reply, part, 2, 4, 4, lambda n: None)
+            self.assertEqual(part.read_bytes(), b"ab")
 
 
 class TimbreEnvTests(unittest.TestCase):

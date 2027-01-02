@@ -162,6 +162,23 @@ class PatchDownloadTests(unittest.TestCase):
             self.assertTrue(chunks)
             self.assertEqual(chunks[-1][0], len(payload))
 
+    def test_retry_after_disconnect_handles_range_and_full_response(self):
+        for ranged in (True, False):
+            with self.subTest(ranged=ranged), tempfile.TemporaryDirectory() as tmp:
+                def broken(_size):
+                    yield b"abc"
+                    raise ConnectionError("interrupted")
+                first = _FakeDownloadResponse(b"abcdef")
+                first.iter_content = broken
+                retry = _FakeDownloadResponse(b"def" if ranged else b"abcdef", 206 if ranged else 200)
+                if ranged:
+                    retry.headers["Content-Range"] = "bytes 3-5/6"
+                with mock.patch.object(remote_http, "request", side_effect=[first, retry]) as get:
+                    result = download_patch(self._info(b"abcdef"), Path(tmp) / "update.zip")
+                self.assertEqual(result.read_bytes(), b"abcdef")
+                self.assertEqual(get.call_args.kwargs["headers"]["Range"], "bytes=3-")
+                self.assertTrue(first.closed and retry.closed)
+
     def test_download_sha_mismatch_raises_and_cleans_part(self):
         with tempfile.TemporaryDirectory() as tmp:
             payload = b"bad payload"

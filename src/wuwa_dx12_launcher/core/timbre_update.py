@@ -685,9 +685,28 @@ def install_update_from_index(
         raise RuntimeError("找不到内置 7-Zip，无法解包更新")
 
     pending_runtime: list[dict] = []
+    local_runtime_files: list[tuple[dict, Path]] = []
+    win64 = None
+    try:
+        config = Path(appdata) / "com.timbre.app/games/wuwa/config.json"
+        folder = json.loads(config.read_text("utf-8-sig")).get("game_folder")
+        if folder:
+            win64 = Path(folder) / "Client/Binaries/Win64"
+    except (OSError, ValueError, AttributeError):
+        pass
+    bundle = target.parent.parent / "overtone"
     if runtime_release and runtime_release.get("files"):
+        modern = is_newer(latest_runtime, "26.1224.0") and any(
+            f.get("name") == "overtone-d3d12-runtime.dll" for f in runtime_release["files"]
+        )
         for entry in runtime_release["files"]:
             name = str(entry.get("name") or "")
+            # Match the launcher's D3D12 repair plan. Keep the legacy host
+            # for existing DXGI installations which may still need it.
+            if modern and name == "overtone-dxgi.dll" and not (
+                win64 and (win64 / "dxgi.dll").is_file()
+            ):
+                continue
             if not name:
                 continue
             dest = runtime_dir / name
@@ -698,9 +717,13 @@ def install_update_from_index(
                         continue
                 except OSError:
                     pass
+            local = update_network.runtime_candidate(name, expected, win64, bundle)
+            if local is not None:
+                local_runtime_files.append((entry, local))
+                continue
             pending_runtime.append(entry)
 
-    if not timbre_needs and not pending_runtime:
+    if not timbre_needs and not pending_runtime and not local_runtime_files:
         startup_log.log(
             f"timbre-update: Timbre {current_timbre or '?'} / "
             f"Overtone {current_runtime or '?'} 均已是官方最新"
@@ -784,6 +807,16 @@ def install_update_from_index(
             )
 
         runtime_updates: list[tuple[dict, Path]] = []
+        for entry, local in local_runtime_files:
+            # Stage a snapshot before the backend can move its deployed files.
+            name = str(entry["name"])
+            copy = work / "reused" / name
+            copy.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(local, copy)
+            if update_network.sha256_file(copy) != str(entry["sha256"]).lower():
+                raise RuntimeError(f"本机组件已改变，请重试：{name}")
+            runtime_updates.append((entry, copy))
+            startup_log.log(f"timbre-update: 复用本地文件 {name} <- {local}")
         if pending_runtime:
             runtime_stage = work / "runtime"
             runtime_stage.mkdir(parents=True, exist_ok=True)

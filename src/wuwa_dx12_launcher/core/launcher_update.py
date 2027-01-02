@@ -17,6 +17,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -106,12 +107,22 @@ def fetch_latest_manifest(
     url = base + "v1/launcher/latest"
     response = None
     try:
-        response = remote_http.request(
-            "GET",
-            url,
-            headers={"User-Agent": "WuWaLauncher/update-check"},
-            timeout=timeout,
-        )
+        for attempt in range(2):
+            try:
+                response = remote_http.request(
+                    "GET", url,
+                    headers={"User-Agent": "WuWaLauncher/update-check"},
+                    timeout=timeout, proxy_first=bool(attempt),
+                )
+            except Exception:
+                if attempt:
+                    raise
+            else:
+                if attempt or int(response.status_code) not in {408, 429, 500, 502, 503, 504}:
+                    break
+                remote_http.close_response(response)
+                response = None
+            time.sleep(0.5)
         if int(response.status_code) != 200:
             raise UpdateCheckError(f"HTTP {response.status_code}")
         try:
@@ -201,7 +212,7 @@ def download_patch(
     dest: Path,
     *,
     progress: Callable[[int, int, str], None] | None = None,
-    timeout: tuple[float, float] = (5.0, 60.0),
+    timeout: tuple[float, float] = (5.0, 20.0),
 ) -> Path:
     dest = Path(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -213,75 +224,54 @@ def download_patch(
             hint="确认更新清单来源是否正确",
             detail=f"size={info.size}",
         )
-    digest = hashlib.sha256()
-    response = None
-    try:
-        response = remote_http.request(
-            "GET",
-            info.url,
-            headers={"User-Agent": "WuWaLauncher/patch-update"},
-            timeout=timeout,
-            stream=True,
-        )
-        if int(response.status_code) != 200:
-            raise AppError(
-                ErrorCode.DOWNLOAD_FAILED,
-                "下载启动器补丁失败",
-                hint="稍后重试，或手动下载完整包",
-                detail=f"HTTP {response.status_code}",
-            )
-        total = info.size
+    from .update_network import receive_response, sha256_file
+
+    if not re.fullmatch("[0-9a-fA-F]{64}", info.sha256 or ""):
+        raise AppError(ErrorCode.DOWNLOAD_FAILED, "补丁清单缺少校验值")
+    expected = info.sha256.lower()
+    for attempt in range(3):
+        response = None
         try:
-            length = int(response.headers.get("Content-Length") or 0)
-            if length > 0:
-                total = length
-        except (TypeError, ValueError):
-            pass
-        written = 0
-        if progress:
-            progress(0, total, "正在下载启动器补丁 ...")
-        with temp.open("wb") as handle:
-            for chunk in response.iter_content(_PROGRESS_CHUNK):
-                if not chunk:
-                    continue
-                handle.write(chunk)
-                digest.update(chunk)
-                written += len(chunk)
-                if written > MAX_PATCH_BYTES:
-                    raise AppError(
-                        ErrorCode.DOWNLOAD_FAILED,
-                        "启动器补丁过大",
-                        hint="确认更新清单来源是否正确",
-                    )
-                if progress:
-                    progress(written, total, "正在下载启动器补丁 ...")
-        actual = digest.hexdigest().lower()
-        if not info.sha256 or actual != info.sha256:
-            raise AppError(
-                ErrorCode.DOWNLOAD_FAILED,
-                "启动器补丁校验失败",
-                hint="稍后重试，或手动下载完整包",
-                detail=f"expected={info.sha256} actual={actual}",
-            )
-        os.replace(temp, dest)
-        return dest
-    except AppError:
-        raise
-    except Exception as exc:  # noqa: BLE001
-        raise AppError(
-            ErrorCode.DOWNLOAD_FAILED,
-            "下载启动器补丁失败",
-            hint="检查网络后重试，或手动下载完整包",
-            detail=f"{type(exc).__name__}: {str(exc)[:200]}",
-        ) from exc
-    finally:
-        if response is not None:
-            remote_http.close_response(response)
-        if temp.exists():
-            try:
-                temp.unlink()
-            except OSError:
-                pass
+            offset = temp.stat().st_size if temp.is_file() else 0
+            if not info.size or offset > info.size:
+                offset = 0
+            headers = {"User-Agent": "WuWaLauncher/patch-update",
+                       "Accept-Encoding": "identity"}
+            if offset:
+                headers["Range"] = f"bytes={offset}-"
+            message = "正在下载启动器补丁 ..."
+            if attempt:
+                message = f"正在重试启动器补丁（{attempt}/2）..."
+            if progress:
+                progress(offset, info.size, message)
+            if not info.size or offset < info.size:
+                response = remote_http.request(
+                    "GET", info.url, headers=headers, timeout=timeout, stream=True,
+                    **({"proxy_first": True} if attempt == 1 else {}),
+                )
+                total = info.size or int(response.headers.get("Content-Length") or 0)
+                receive_response(
+                    response, temp, offset, total, MAX_PATCH_BYTES,
+                    lambda n: progress(n, total, message) if progress else None,
+                )
+            if sha256_file(temp) != expected:
+                temp.unlink(missing_ok=True)
+                raise ValueError("补丁 SHA-256 不匹配")
+            os.replace(temp, dest)
+            return dest
+        except Exception as exc:
+            startup_log.log(f"launcher-update: 第 {attempt + 1} 次补丁下载失败: {exc}", "WARNING")
+            if attempt == 2:
+                raise AppError(
+                    ErrorCode.DOWNLOAD_FAILED,
+                    "启动器补丁下载或校验失败",
+                    hint="请检查网络和磁盘空间后重试。",
+                    detail=f"{type(exc).__name__}: {str(exc)[:200]}",
+                ) from exc
+        finally:
+            if response is not None:
+                remote_http.close_response(response)
+        time.sleep(0.5 * (attempt + 1))
 
 
 def extract_patch_exe(
@@ -494,11 +484,18 @@ def install_patch(
         progress(0, max(1, info.size), "正在准备启动器补丁 ...")
     work = Path(tempfile.mkdtemp(prefix="wuwa-launcher-patch-"))
     try:
-        zip_path = download_patch(info, work / "patch.zip", progress=progress)
+        # Keep partial bytes across restarts; never mix two release hashes.
+        key = hashlib.sha256(info.sha256.encode("ascii")).hexdigest()
+        archive = target.parent / "data" / "updates" / (key + ".zip")
+        zip_path = download_patch(info, archive, progress=progress)
         if progress:
             progress(info.size, max(1, info.size), "正在解包启动器补丁 ...")
         exe_name = info.exe_name or target.name
         staged = extract_patch_exe(zip_path, exe_name, work / "extracted")
+        try:
+            zip_path.unlink(missing_ok=True)
+        except OSError:
+            pass
         verify_staged_exe(staged, info.exe_sha256)
         pending = target.with_name(target.name + ".new")
         try:

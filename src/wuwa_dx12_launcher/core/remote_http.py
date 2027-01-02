@@ -31,6 +31,7 @@ def request(
     headers: dict[str, str] | None = None,
     timeout: tuple[float, float] = (3.5, 12.0),
     stream: bool = False,
+    proxy_first: bool = False,
 ):
     """Issue one request, trying direct first and the system proxy on failure.
 
@@ -42,6 +43,8 @@ def request(
     proxy = update_network.system_proxy_url()
     if proxy:
         attempts.append(proxy)
+        if proxy_first:
+            attempts.reverse()
     last_error: Exception | None = None
     for proxy_url in attempts:
         session = requests.Session()

@@ -2387,38 +2387,10 @@ class OvertoneLauncher:
         digest = str(expected or "").lower()
         if len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
             return None
-        game_names = {
-            "overtone-d3d12-runtime.dll": "d3d12.dll",
-            "overtone-dxgi.dll": "dxgi.dll",
-            "overtone.settings.json": "overtone.settings.json",
-            "overtone-start.dll": "version.dll",
-            "overtone-d3d12.dll": "d3d12.dll",
-            "dxcompiler.dll": "dxcompiler.dll",
-        }
-        candidates: list[Path] = []
-        win64 = Path(self.game.win64)
-        deployed = game_names.get(name)
-        if deployed:
-            candidates.append(win64 / deployed)
-        if self.payload_root is not None:
-            candidates.append(Path(self.payload_root) / "overtone" / name)
-        localappdata = os.environ.get("LOCALAPPDATA", "")
-        if localappdata:
-            candidates.append(
-                Path(localappdata) / "backline" / "objects" / digest
-            )
-            candidates.append(
-                Path(localappdata) / "Overtone" / "backline" / "objects" / digest
-            )
-        for candidate in candidates:
-            try:
-                if candidate.is_file() and (
-                    update_network.sha256_file(candidate).lower() == digest
-                ):
-                    return candidate
-            except OSError:
-                continue
-        return None
+        return update_network.runtime_candidate(
+            name, digest, Path(self.game.win64),
+            self.payload_root / "overtone" if self.payload_root else None,
+        )
 
     def _copy_runtime_file_atomic(self, source: Path, dest: Path) -> None:
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -2458,6 +2430,7 @@ class OvertoneLauncher:
         entry: dict[str, object],
         *,
         route=None,
+        on_status=None,
     ) -> None:
         from . import update_network
 
@@ -2470,6 +2443,8 @@ class OvertoneLauncher:
         expected = str(entry.get("sha256") or "").lower()
         local = self._runtime_local_candidate(name, expected)
         if local is not None:
+            if on_status:
+                on_status(f"正在从本机恢复 Overtone 文件：{name}")
             self._copy_runtime_file_atomic(local, dest)
             startup_log.log(
                 f"overtone-native: 已从本地副本补齐运行时文件 {name} <- {local}"
@@ -2481,9 +2456,20 @@ class OvertoneLauncher:
             f"overtone-native: 本地缺少 {name}（{size} bytes），"
             "改由启动器镜像下载补齐"
         )
+        last_bytes = -1
+
+        def progress(done: int, total: int) -> None:
+            nonlocal last_bytes
+            if on_status:
+                action = "正在重试" if done <= last_bytes and done < total else "正在下载"
+                on_status(f"{action} {name}  {done / 1048576:.2f} / {total / 1048576:.2f} MB")
+            last_bytes = done
+
+        progress(0, size)
         update_network.download_file(
             url,
             dest,
+            progress=progress,
             sha256=expected,
             size=size,
             route=route,
@@ -2663,7 +2649,7 @@ class OvertoneLauncher:
         for entry in needed:
             try:
                 self._repair_runtime_payload_file(
-                    payload_dir, entry
+                    payload_dir, entry, on_status=on_status
                 )
             except Exception as exc:  # noqa: BLE001
                 raise AppError(

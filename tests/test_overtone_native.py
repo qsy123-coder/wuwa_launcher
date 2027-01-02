@@ -221,10 +221,10 @@ class NativeLaunchTests(unittest.TestCase):
                     "wuwa_dx12_launcher.core.overtone_mode.psutil.process_iter",
                     return_value=[
                         SimpleNamespace(
-                            info={
-                                "name": "client-win64-shipping.exe",
-                                "pid": 4321,
-                            }
+                            info={"name": "client-win64-shipping.exe"},
+                            as_dict=lambda attrs: {
+                                "name": "client-win64-shipping.exe", "pid": 4321,
+                            },
                         )
                     ],
                 ),
@@ -278,10 +278,10 @@ class NativeLaunchTests(unittest.TestCase):
                     "wuwa_dx12_launcher.core.overtone_mode.psutil.process_iter",
                     return_value=[
                         SimpleNamespace(
-                            info={
-                                "name": "client-win64-shipping.exe",
-                                "pid": 4321,
-                            }
+                            info={"name": "client-win64-shipping.exe"},
+                            as_dict=lambda attrs: {
+                                "name": "client-win64-shipping.exe", "pid": 4321,
+                            },
                         )
                     ],
                 ),
