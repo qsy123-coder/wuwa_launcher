@@ -633,6 +633,22 @@ def ensure_overtone_library(
     return info
 
 
+def _validate_library_location(mods: Path, install: Path | str | None) -> None:
+    root = mods.resolve()
+    protected = [Path(install)] if install else []
+    if appdata := os.environ.get("APPDATA"):
+        protected.extend(Path(appdata) / name for name in ("com.timbre.app", "Overtone"))
+    for folder in protected:
+        other = folder.resolve()
+        if root.is_relative_to(other) or other.is_relative_to(root):
+            raise AppError(
+                ErrorCode.OVERTONE_MOD_PROFILE,
+                f"Mod 库与游戏或组件数据目录重叠：{root}",
+                context={"choose_library": True},
+                hint="请将 Mods 复制到独立目录，再选择复制后的文件夹。",
+            )
+
+
 def set_overtone_library(
     mods_dir: Path | str,
     install_dir: Path | str | None = None,
@@ -649,6 +665,7 @@ def set_overtone_library(
     so the next IPC call starts it with the new library.
     """
     mods = Path(mods_dir)
+    _validate_library_location(mods, install_dir)
     try:
         mods.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
@@ -1933,6 +1950,25 @@ class OvertoneLauncher:
             service = self.native_service()
             library = self._preferred_library()
             self._check_native_build()
+            if isinstance(service, TimbreService):
+                current = service.game_config().get("mods_root")
+                if current and Path(current).is_dir():
+                    library = Path(current)
+                if library:
+                    _validate_library_location(library, self.game.root)
+                    if not library.is_dir() and library.parent.is_dir() and library.name == "Mods":
+                        try:
+                            library.mkdir(exist_ok=True)
+                        except OSError as exc:
+                            raise AppError(
+                                ErrorCode.OVERTONE_MOD_PROFILE, f"无法创建 Mod 库：{library}",
+                                context={"choose_library": True}, detail=str(exc),
+                            ) from exc
+                if not library or not library.is_dir():
+                    raise AppError(
+                        ErrorCode.OVERTONE_MOD_PROFILE, "原 Mod 库目录已失效，请重新选择。",
+                        context={"choose_library": True},
+                    )
             report = service.provision(
                 library=library, install=Path(self.game.root)
             )
@@ -2969,9 +3005,20 @@ class OvertoneLauncher:
         if "choose distinct game, library and state directories" in lowered_detail:
             raise AppError(
                 ErrorCode.OVERTONE_MOD_PROFILE,
-                "游戏目录、Mod 库与 模组组件 数据目录存在重叠",
+                "游戏目录、Mod 库与模组组件数据目录存在重叠",
+                context={"choose_library": True},
                 hint="请将 Mod 库复制到游戏和 AppData 目录之外，再在 Mod 管理中选择新目录",
                 detail=detail,
+            )
+        if "the mods folder" in lowered_detail and "is not there" in lowered_detail:
+            raise AppError(
+                ErrorCode.OVERTONE_MOD_PROFILE, "原 Mod 库目录已失效，请重新选择。",
+                context={"choose_library": True}, detail=detail,
+            )
+        if "refresh the product plan" in lowered_detail:
+            raise AppError(
+                ErrorCode.MODE_ASSET_MISSING, "组件版本清单需要刷新",
+                context={"runtime_update_required": True}, detail=detail,
             )
         has_permission_refusal = any(
             marker in lowered_detail
@@ -3059,6 +3106,11 @@ class OvertoneLauncher:
             steps = self._call_native_deploy(service, on_status)
         except TimbreError as exc:
             detail_text = str(exc)
+            if "list of releases" in detail_text.lower() and "404" in detail_text:
+                raise AppError(
+                    ErrorCode.MODE_ASSET_MISSING, "旧组件的更新地址已失效",
+                    context={"runtime_update_required": True}, detail=detail_text,
+                ) from exc
             hint = "检查游戏目录权限，或重启启动器后重试"
             if self._is_held_text(detail_text):
                 hint = "游戏进程刚退出，模组组件 仍在确认关闭；请等 2 秒后再点开始游戏"

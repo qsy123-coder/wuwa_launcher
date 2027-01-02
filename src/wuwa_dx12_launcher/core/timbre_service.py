@@ -14,7 +14,7 @@ import tomllib
 from pathlib import Path
 from typing import Any, Iterable
 
-from .timbre_client import TimbreClient, TimbreCommandError, TimbreError
+from .timbre_client import TimbreClient, TimbreCommandError, TimbreError, TimbreUnavailable
 
 TIERS = ("uhd", "hd", "sd")
 GAME_ID = "wuwa"
@@ -156,6 +156,28 @@ class TimbreService:
         return self.client.invoke("describe_library", timeout=240.0) or {}
 
     def rescan(self) -> dict[str, Any]:
+        try:
+            return self.client.invoke("rescan", timeout=120.0) or {}
+        except TimbreUnavailable as exc:
+            if not any(code in str(exc) for code in ("10053", "10054", "连接断开")):
+                raise
+            self.client.stand_down()
+        except TimbreCommandError as exc:
+            if "readonly database" not in str(exc).lower():
+                raise
+            self.client.stand_down()
+            # Repair only the native index's Windows read-only flag.
+            import os
+            import stat
+
+            index = self.client.game_config_path.with_name("index.sqlite")
+            if os.name == "nt" and index.is_file() and not index.is_symlink():
+                try:
+                    if index.stat().st_file_attributes & stat.FILE_ATTRIBUTE_READONLY:
+                        index.chmod(stat.S_IWRITE)
+                except OSError as error:
+                    raise TimbreError(f"模组索引只读，请检查写入权限：{index}") from error
+        # Never replay play_game, imports or other mutating commands.
         return self.client.invoke("rescan", timeout=120.0) or {}
 
     @staticmethod

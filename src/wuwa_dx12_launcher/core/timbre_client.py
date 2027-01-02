@@ -483,7 +483,7 @@ class TimbreClient:
         user reinstalls/moves the game and the launcher's configured root
         changes, leaving an old non-empty value makes ``deploy_runtime`` fail
         with ``no Wuthering Waves install is set``.  The Mod library remains
-        user-controlled (only filled when missing), while an existing valid
+        user-controlled while its folder exists, while an existing valid
         install folder is updated to the launcher's current game root.
         Returns True when the config file was rewritten.
         """
@@ -497,7 +497,10 @@ class TimbreClient:
             except (OSError, ValueError):
                 data = {}
         changed = False
-        if library is not None and not data.get("mods_root"):
+        old_root = str(data.get("mods_root") or "").strip()
+        if library and (not old_root or (
+            not Path(old_root).exists() and Path(library).is_dir()
+        )):
             data["mods_root"] = str(library)
             changed = True
         if install is not None:
@@ -541,20 +544,25 @@ class TimbreClient:
 
     @staticmethod
     def _host_command_prefix() -> list[str]:
+        # Nuitka may expose a fictitious python.exe and a stale argv[0]
+        # after a portable update. Use the running image's own directory.
         argv0 = Path(sys.argv[0])
-        try:
-            is_exe = (
-                argv0.is_file()
-                and argv0.suffix.lower() == ".exe"
-                and "python" not in argv0.name.lower()
-            )
-        except OSError:
-            is_exe = False
-        if is_exe:
-            standard = argv0.parent / "WuWaLauncher-Standard.exe"
+        packaged = "__compiled__" in globals() or getattr(sys, "frozen", False)
+        if packaged and os.name == "nt":
+            import ctypes
+
+            image = ctypes.create_unicode_buffer(32768)
+            size = ctypes.windll.kernel32.GetModuleFileNameW(None, image, len(image))
+            if not 0 < size < len(image):
+                raise TimbreUnavailable("读取启动器安装目录失败，请重新启动。")
+            argv0 = Path(image.value)
+        if packaged or argv0.name.lower() in ("wuwalauncher.exe", "wuwalauncher-standard.exe"):
+            standard = argv0.resolve().with_name("WuWaLauncher-Standard.exe")
             if standard.is_file():
                 return [str(standard)]
-            return [str(argv0)]
+            raise TimbreUnavailable(
+                "启动器目录缺少 WuWaLauncher-Standard.exe，请从完整包恢复该文件。"
+            )
         root = Path(__file__).resolve().parents[3]
         run_py = root / "run.py"
         if run_py.is_file():

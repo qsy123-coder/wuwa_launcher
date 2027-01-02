@@ -2340,6 +2340,8 @@ class LaunchPage(tk.Canvas):
 
     def _update_done(self, result) -> None:
         self._updating = False
+        retry = getattr(self, "_resume_overtone", False) is True
+        self._resume_overtone = False
         self._update_session_latest = True
         self._update_check_failed = False
         self._hide_update_activity()
@@ -2359,7 +2361,11 @@ class LaunchPage(tk.Canvas):
             "Overtone 更新完成，后台已重启。如版本仍未变化请重启启动器。"
         )
 
+        if retry and self.mode_var.get() == "overtone" and not self._busy:
+            self.start("overtone")
+
     def _update_failed(self, exc: Exception) -> None:
+        self._resume_overtone = False
         self._updating = False
         self._hide_update_activity()
         self.window.update_button.configure(state="normal", text="重试更新")
@@ -3199,6 +3205,7 @@ class LaunchPage(tk.Canvas):
         self._prepare()
 
     def _on_start(self) -> None:
+        self._retried_update = False
         if not self._ready:
             self._prepare()
             return
@@ -3405,7 +3412,10 @@ class LaunchPage(tk.Canvas):
             self.app.disable_key_menu()
 
     def _start_failed(self, exc: Exception, target: str) -> None:
-        if target == "overtone":
+        context = getattr(exc, "context", None) or {}
+        if target == "overtone" and (
+            not context.get("runtime_update_required") or getattr(self, "_retried_update", False)
+        ):
             self._report_launch_failure(exc)
         if getattr(exc, "code", None) in {
             ErrorCode.ADMIN_REQUIRED,
@@ -3461,13 +3471,50 @@ class LaunchPage(tk.Canvas):
             text=self._start_text("dx11"), state="normal", command=self._on_start
         )
 
-        if (getattr(exc, "context", None) or {}).get("runtime_update_required"):
+        context = getattr(exc, "context", None) or {}
+        if context.get("choose_library"):
+            self._choose_recovery_library(exc)
+        elif context.get("runtime_update_required"):
+            if getattr(self, "_retried_update", False) is True:
+                self._set_status("更新后组件仍未就绪，请重启启动器并检查组件版本。")
+                return
             if ask_confirm(
                 self, "更新 Overtone 运行时",
-                f"{exc.message}。已回到 DX11。现在更新 Overtone 组件 吗？",
-                confirm_text="立即更新", cancel_text="稍后",
+                f"{exc.message}。现在更新组件并在完成后自动重试一次启动吗？",
+                confirm_text="更新并启动", cancel_text="稍后",
             ):
-                self._start_update()
+                self._select_mode("overtone")
+                self._retried_update = True
+                self._resume_overtone = self._start_update()
+
+    def _choose_recovery_library(self, exc: Exception) -> None:
+        from tkinter import filedialog
+
+        if not ask_confirm(
+            self, "重新选择 Mod 库",
+            f"{exc.message}\n请选择独立于游戏和组件数据目录的 Mod 文件夹。"
+            "如需保留原有模组，请先自行复制到新目录。启动器不会移动原文件。",
+            confirm_text="选择目录", cancel_text="稍后",
+        ):
+            return
+        picked = filedialog.askdirectory(parent=self.window, title="选择独立的 Mod 库", mustexist=True)
+        if not picked:
+            return
+        self._set_busy(True, "正在切换 Mod 库 ...")
+
+        def done(result):
+            self._set_busy(False)
+            self.app.config.overtone_library = str(result["library"])
+            self._select_mode("overtone")
+            self._set_status(f"已切换到 {picked}，请重新启动游戏。")
+
+        def failed(error):
+            self._set_busy(False)
+            self._set_status(f"切换 Mod 库失败：{error}")
+            if (getattr(error, "context", None) or {}).get("choose_library"):
+                self.after(0, lambda: self._choose_recovery_library(error))
+
+        self._thread(lambda: self.app.dual_mode.replace_native_library(Path(picked)), done, failed)
 
     def _dx_fallback_failed(self, exc: Exception, restore_exc: Exception, label: str) -> None:
         self._start_ready = False

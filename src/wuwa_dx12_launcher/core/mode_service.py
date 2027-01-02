@@ -266,6 +266,15 @@ class DualModeService:
         root = Path(value)
         return root if root.is_dir() else None
 
+    def replace_native_library(self, path: Path) -> dict[str, object]:
+        # The previous root can be invalid, so do not provision it first.
+        from .overtone_mode import set_overtone_library
+
+        launcher = self._native_overtone_launcher()
+        if launcher is None or not path.is_dir():
+            raise ValueError("请选择已有的 Mod 库目录")
+        return set_overtone_library(path, launcher.game.root, launcher.native_service())
+
     def native_mod_service(self):
         """The native TimbreService used by the Mod management window."""
         launcher = self._native_overtone_launcher()

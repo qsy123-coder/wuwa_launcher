@@ -426,7 +426,7 @@ class ModsPage(FlatFrame):
                 pass
         dialog_options = {
             "parent": self.window,
-            "title": "选择 Mod 库目录（需与设置中的 WWMI\\Mods 一致）",
+            "title": "选择独立的 Mod 库目录（请放在游戏目录之外）",
             "mustexist": True,
         }
         if initial:
@@ -462,11 +462,11 @@ class ModsPage(FlatFrame):
         def work():
             from ..core.overtone_mode import set_overtone_library
 
-            service = self._get_native_service() if self._native_mode else None
-            install = getattr(self.app.config, "game_root", "") or None
-            result = set_overtone_library(
-                target, install_dir=install, service=service
-            )
+            if self._native_mode:
+                result = self.app.dual_mode.replace_native_library(target)
+            else:
+                install = getattr(self.app.config, "game_root", "") or None
+                result = set_overtone_library(target, install_dir=install)
             try:
                 self.app.config.overtone_library = str(
                     result.get("library") or target
