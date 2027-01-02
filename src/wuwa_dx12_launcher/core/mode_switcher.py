@@ -217,7 +217,7 @@ class ModeSwitcher:
         current = self.current_mode()
         if on_status:
             on_status(
-                f"当前模式：{current}；目标：{target}（Timbre 原生）"
+                f"当前模式：{current}；目标：{target}（原生）"
             )
         stopped = self.process_guard.stop()
         if on_status and stopped:
@@ -236,7 +236,7 @@ class ModeSwitcher:
             )
         try:
             if on_status:
-                on_status("部署 Overtone 运行时（Timbre 原生）...")
+                on_status("部署 Overtone 运行时（原生）...")
             steps = self.overtone_launcher.native_deploy(on_status)
             try:
                 self.store.ensure_overtone_extras()

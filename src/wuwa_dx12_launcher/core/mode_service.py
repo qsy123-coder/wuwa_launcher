@@ -151,9 +151,7 @@ class DualModeService:
                 wwmi / "Mods",
                 Path(self.paths.base) / "XXMI" / "WWMI" / "Mods",
             ],
-            # Portable builds stage Timbre beside Overtone so new JASM mods
-            # are described automatically; a user-installed Timbre still wins
-            # when config.timbre_exe points at it.
+            # Portable builds only manage their own bundled backend.
             timbre_dir=(
                 self.payload_root / "timbre"
                 if self.payload_root is not None
@@ -319,10 +317,11 @@ class DualModeService:
     def launch_current(
         self, on_status: Callable[[str], None] | None = None
     ) -> dict[str, object]:
-        _, _, store, switcher = self._resolve()
-        store.ensure()
-        mode = switcher.current_mode()
-        return switcher.switch(mode, launch=True, on_status=on_status)
+        # The deployed DLLs may still belong to the previous mode.
+        mode = "overtone" if self.overtone_only else self.config.mode
+        if mode not in {"dx11", "dx12", "overtone"}:
+            mode = self._resolve()[3].current_mode()
+        return self.switch(mode, launch=True, on_status=on_status)
 
     def restore_baseline(
         self, on_status: Callable[[str], None] | None = None

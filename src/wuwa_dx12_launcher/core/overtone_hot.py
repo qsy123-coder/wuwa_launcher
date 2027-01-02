@@ -166,13 +166,13 @@ def hot_sync_after_install(
     """Enable freshly installed Mods through native Timbre without raising."""
     report = HotSyncReport(targets=[str(item) for item in targets])
     if service is None:
-        report.skipped_reason = "没有可用的 Timbre 服务"
+        report.skipped_reason = "模组后台未就绪"
         return report
     if not targets:
         report.skipped_reason = "没有新增的 Mod 路径"
         return report
     if not callable(getattr(service, "mod_index", None)):
-        report.skipped_reason = "Timbre 不支持 mod_index"
+        report.skipped_reason = "请更新模组组件后重试"
         return report
     try:
         config = _game_config(service, game_config)
@@ -183,7 +183,7 @@ def hot_sync_after_install(
         )
         report.matched_ids = list(ids)
         if not ids:
-            report.skipped_reason = "未在 Timbre 索引中找到新增 Mod"
+            report.skipped_reason = "未在模组索引中找到新增 Mod"
             return report
         enabled_now: set[int] = set()
         if isinstance(index, list):

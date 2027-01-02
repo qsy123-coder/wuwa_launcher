@@ -1834,29 +1834,19 @@ class OvertoneLauncher:
         return jasm_mods or wwmi_mods
 
     def _resolve_timbre_dir(self) -> Path:
-        candidates: list[Path] = []
-        if self.timbre_dir is not None:
-            candidates.append(self.timbre_dir)
-        configured = getattr(self.config, "timbre_exe", "") or ""
-        if configured:
-            exe = Path(configured)
-            if exe.is_dir():
-                candidates.append(exe)
-            elif exe.is_file():
-                candidates.append(exe.parent)
+        # Explicit dependency injection is also used by isolated diagnostics.
+        if self.timbre_dir and (self.timbre_dir / "timbre.exe").is_file():
+            return self.timbre_dir
         if self.payload_root is not None:
-            candidates.append(self.payload_root / "timbre")
-        from .timbre_update import display_version, version_tuple
-
-        # Do not redirect a portable self-update to an external installation.
-        portable = [p for p in candidates if p == self.timbre_dir or (
-            self.payload_root and p == self.payload_root / "timbre"
-        )]
-        available = [p for p in portable if (p / "timbre.exe").is_file()]
-        if not available:
-            available = [p for p in candidates if (p / "timbre.exe").is_file()]
-        if available:
-            return max(available, key=lambda p: version_tuple(display_version(p / "timbre.exe")))
+            bundled = self.payload_root / "timbre"
+            if (bundled / "timbre.exe").is_file():
+                return bundled
+            raise AppError(
+                ErrorCode.OVERTONE_PAYLOAD_MISSING,
+                "便携包缺少模组组件",
+                hint="请重新解压完整包，保留原来的 data 目录。",
+            )
+        configured = getattr(self.config, "timbre_exe", "") or ""
         try:
             from .overtone_import import find_timbre
 
@@ -1865,13 +1855,10 @@ class OvertoneLauncher:
                 return found.parent
         except Exception:
             pass
-        for candidate in candidates:
-            if candidate.is_dir():
-                return candidate
         raise AppError(
             ErrorCode.OVERTONE_PAYLOAD_MISSING,
-            "找不到内置 模组组件",
-            hint="便携包应包含 payload\\timbre\\timbre.exe；完整包损坏时重新解压",
+            "找不到模组组件",
+            hint="请重新解压完整便携包。",
         )
 
     def native_service(self) -> TimbreService:
@@ -3227,7 +3214,7 @@ class OvertoneLauncher:
             return None
         service = self.native_service()
         from . import update_network
-        from .timbre_update import install_update_from_index, install_update_silently
+        from .timbre_update import install_update_from_index
 
         try:
             route = update_network.choose_network_route(force=True)
@@ -3251,16 +3238,15 @@ class OvertoneLauncher:
                     if runtime_version:
                         self._runtime_version_cache = runtime_version
                 return result
-            startup_log.log(
-                f"timbre-update: 无法获取官方索引（{detail}），回退原生更新",
-                "WARNING",
-            )
-        except Exception as exc:  # noqa: BLE001
-            startup_log.log(
-                f"timbre-update: 官方镜像更新失败，回退原生更新: {exc}",
-                "WARNING",
-            )
-        return install_update_silently(service)
+            raise RuntimeError(detail or "未获得官方更新索引")
+        except Exception as exc:
+            startup_log.log(f"timbre-update: 组件更新失败: {exc}", "WARNING")
+            raise AppError(
+                ErrorCode.SWITCH_FAILED,
+                "Overtone 组件更新未完成",
+                detail=str(exc),
+                hint="请检查网络和磁盘空间，然后在启动器内重试更新。",
+            ) from exc
 
     def _launch_native(
         self,

@@ -138,7 +138,7 @@ class OvertoneHotTests(unittest.TestCase):
             self.assertEqual(report.enabled_ids, [])
 
         report = hot_sync_after_install(None, lib, [target])
-        self.assertIn("没有可用的 Timbre 服务", report.skipped_reason)
+        self.assertIn("模组后台未就绪", report.skipped_reason)
 
     def test_app_install_calls_set_mod_states_for_new_mod(self) -> None:
         from wuwa_dx12_launcher.app import Application

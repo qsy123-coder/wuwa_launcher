@@ -2194,6 +2194,15 @@ def notify(parent, text: str, tone: str = "info", title: str = "") -> None:
     _notify(parent, text, tone, title=title, auto_hide_ms=None if tone == "error" else 5000)
 
 
+def component_message(value: object) -> str:
+    """Friendly component names for status text; preserve paths and diagnostic logs."""
+    import re
+
+    text = str(value)
+    return re.sub(r"(?<![\w./\\])Timbre(?:Client|Unavailable|CommandError)?(?![a-zA-Z0-9_./\\])",
+                  "模组组件", text, flags=re.ASCII)
+
+
 def show_error(parent, error: Exception | str, title: str = "启动器错误") -> None:
     if isinstance(error, AppError):
         text = f"[{error.code}] {error.message}"
@@ -2203,6 +2212,7 @@ def show_error(parent, error: Exception | str, title: str = "启动器错误") -
             text += f"\n详情：{error.detail[:800]}"
     else:
         text = str(error)
+    text = component_message(text)
     if _notify(parent, text, "error", title=title, auto_hide_ms=None):
         return
     messagebox.showerror(title, text, parent=parent)

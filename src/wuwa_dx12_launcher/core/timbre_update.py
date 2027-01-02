@@ -16,6 +16,7 @@ visible manager window and the untouched bundled executable both need care:
 from __future__ import annotations
 
 import ctypes
+import json
 import os
 import re
 import shutil
@@ -566,6 +567,44 @@ def install_update_silently(service, *, timeout: float = 90.0) -> object:
         guard.stop()
 
 
+def install_portable_backend(source: Path, target: Path) -> None:
+    """Commit only the extracted, verified package and its own manifest entry."""
+    from .payload import sha256_file
+
+    manifest = target.parent.parent / "manifest.json"
+    if not manifest.is_file():
+        if target.parent.parent.name.lower() == "payload":
+            raise RuntimeError("缺少便携包清单，请重新解压完整包")
+        replace_executable(source, target)
+        return
+    original = manifest.read_bytes()
+    data = json.loads(original.decode("utf-8-sig"))
+    entries = [
+        row for row in data["files"]
+        if str(row.get("path", "")).replace("\\", "/").lower() == "timbre/timbre.exe"
+    ]
+    if len(entries) != 1 or target.parent.name.lower() != "timbre" or target.name.lower() != "timbre.exe":
+        raise RuntimeError("便携包模组组件清单异常，请重新解压完整包")
+    entry = entries[0]
+    entry.update(size=source.stat().st_size, sha256=sha256_file(source))
+    # Keep the backup on the same volume so rollback is an atomic rename.
+    with tempfile.TemporaryDirectory(dir=manifest.parent, prefix=".component-") as tmp:
+        backup = Path(tmp) / "previous.exe"
+        staged = Path(tmp) / "manifest.json"
+        staged.write_text(json.dumps(data, ensure_ascii=False, indent=4), encoding="utf-8")
+        shutil.copy2(target, backup)
+        if manifest.read_bytes() != original:
+            raise RuntimeError("更新期间便携包清单已变化，请重试")
+        replace_executable(source, target)
+        try:
+            if sha256_file(target) != entry["sha256"]:
+                raise RuntimeError("模组组件写入校验失败")
+            os.replace(staged, manifest)
+        except Exception:
+            os.replace(backup, target)
+            raise
+
+
 def install_update_from_index(
     service,
     index_text: str,
@@ -601,7 +640,7 @@ def install_update_from_index(
         return f"{value / (1024 * 1024):.1f} MB"
 
     if not re.match(r"^[0-9a-fA-F]{128}\n", index_text):
-        raise ValueError("更新需要带官方签名的 Timbre 发布索引")
+        raise ValueError("更新需要带官方签名的组件发布索引")
     latest_map = update_network.parse_latest_products(index_text)
     latest_timbre = latest_map.get("timbre") or ""
     latest_runtime = latest_map.get("runtime") or ""
@@ -640,6 +679,8 @@ def install_update_from_index(
         installer
         and is_newer(str(installer.get("version") or latest_timbre), current_timbre)
     )
+    if is_newer(latest_timbre, current_timbre) and not timbre_needs:
+        raise RuntimeError("模组组件更新包缺失，请稍后重试")
     if timbre_needs and seven is None:
         raise RuntimeError("找不到内置 7-Zip，无法解包更新")
 
@@ -664,7 +705,7 @@ def install_update_from_index(
             f"timbre-update: Timbre {current_timbre or '?'} / "
             f"Overtone {current_runtime or '?'} 均已是官方最新"
         )
-        _emit(0, 0, "Timbre / Overtone 已是最新版本")
+        _emit(0, 0, "Overtone 组件已是最新版本")
         return {
             "ok": True,
             "up_to_date": True,
@@ -688,7 +729,9 @@ def install_update_from_index(
     try:
         source: Path | None = None
         if timbre_needs and installer is not None:
-            setup = work / str(installer["name"])
+            if not re.fullmatch(r"[0-9a-fA-F]{64}", str(installer.get("sha256", ""))):
+                raise RuntimeError("模组组件缺少更新校验值")
+            setup = work / Path(str(installer["name"])).name
             startup_log.log(
                 f"timbre-update: 从官方镜像下载 {installer['name']} "
                 f"({installer.get('size') or 0} bytes)"
@@ -699,7 +742,7 @@ def install_update_from_index(
                 _emit(
                     min(overall, total_bytes),
                     total_bytes,
-                    f"正在下载 Timbre 更新 {_mb(overall)} / {_mb(total_bytes)}",
+                    f"正在下载模组组件 {_mb(overall)} / {_mb(total_bytes)}",
                 )
 
             via = update_network.download_file(
@@ -712,7 +755,7 @@ def install_update_from_index(
                 progress=setup_progress,
             )
             done_bytes += int(installer.get("size") or 0)
-            _emit(done_bytes, total_bytes, f"Timbre 更新包下载完成：{via}")
+            _emit(done_bytes, total_bytes, f"模组组件下载完成")
             startup_log.log(f"timbre-update: 下载完成 {via}")
             extract_dir = work / "extract"
             extract_dir.mkdir(parents=True, exist_ok=True)
@@ -728,7 +771,9 @@ def install_update_from_index(
             source = extract_dir / "timbre.exe"
             new_version = read_file_version(source)
             if not source.is_file() or not new_version:
-                raise RuntimeError("安装包中没有有效的 timbre.exe")
+                raise RuntimeError("安装包中没有有效的模组组件")
+            if latest_timbre and version_tuple(new_version) != version_tuple(latest_timbre):
+                raise RuntimeError("模组组件版本与发布索引不一致")
             if not is_newer(new_version, current_timbre):
                 raise RuntimeError(
                     f"安装包版本 {new_version} 不比当前 {current_timbre or '?'} 新"
@@ -810,7 +855,7 @@ def install_update_from_index(
         time.sleep(0.25)
 
         if source is not None:
-            replace_executable(source, target)
+            install_portable_backend(source, target)
             startup_log.log(
                 f"timbre-update: 已通过官方镜像更新 Timbre "
                 f"{current_timbre or '?'} -> {read_file_version(target)}"

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -7,6 +8,74 @@ from unittest import mock
 
 from wuwa_dx12_launcher.core import timbre_update, timbre_window
 from wuwa_dx12_launcher.core.overtone_mode import OvertoneLauncher
+
+
+class PortableComponentTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name) / "payload"
+        self.exe = self.root / "timbre/timbre.exe"
+        self.exe.parent.mkdir(parents=True)
+        self.exe.write_bytes(b"old")
+        self.source = self.root.parent / "new.exe"
+        self.source.write_bytes(b"new-version")
+        self.manifest = self.root / "manifest.json"
+        self.manifest.write_text(json.dumps({
+            "version": "original",
+            "files": [
+                {"path": "timbre/timbre.exe", "size": 3, "sha256": "old"},
+                {"path": "other.dll", "size": 8, "sha256": "unchanged"},
+            ],
+        }))
+
+    def test_update_rechecks_only_component_and_keeps_other_hashes(self):
+        from wuwa_dx12_launcher.core.payload import PayloadStore
+        timbre_update.install_portable_backend(self.source, self.exe)
+        store = PayloadStore(self.root)
+        self.assertEqual(store.verify(("timbre",)), [])
+        self.assertEqual(store.manifest().files[1].sha256, "unchanged")
+        self.assertEqual(store.manifest().version, "original")
+        self.exe.write_bytes(b"bad-version")
+        self.assertTrue(store.verify(("timbre",)))
+
+    def test_manifest_commit_failure_restores_old_executable(self):
+        old = self.manifest.read_bytes()
+        replace = timbre_update.os.replace
+
+        def fail_manifest(src, dest):
+            if dest == self.manifest:
+                raise PermissionError("locked")
+            return replace(src, dest)
+
+        with mock.patch.object(timbre_update.os, "replace", side_effect=fail_manifest):
+            with self.assertRaises(PermissionError):
+                timbre_update.install_portable_backend(self.source, self.exe)
+        self.assertEqual(self.exe.read_bytes(), b"old")
+        self.assertEqual(self.manifest.read_bytes(), old)
+
+    def test_missing_manifest_never_replaces_exe(self):
+        self.manifest.unlink()
+        with self.assertRaises(RuntimeError):
+            timbre_update.install_portable_backend(self.source, self.exe)
+        self.assertEqual(self.exe.read_bytes(), b"old")
+
+    def test_portable_does_not_open_freestanding_install(self):
+        launcher = object.__new__(OvertoneLauncher)
+        launcher.payload_root = self.root
+        launcher.timbre_dir = None
+        launcher.config = mock.Mock(timbre_exe=str(self.source))
+        self.exe.unlink()
+        from wuwa_dx12_launcher.core.errors import AppError
+        with self.assertRaises(AppError):
+            launcher._resolve_timbre_dir()
+
+    def test_launch_current_uses_selected_mode(self):
+        from wuwa_dx12_launcher.core.mode_service import DualModeService
+        service = mock.Mock(overtone_only=False)
+        service.config.mode = "overtone"
+        DualModeService.launch_current(service)
+        service.switch.assert_called_once_with("overtone", launch=True, on_status=None)
 
 
 class VersionTests(unittest.TestCase):
@@ -514,7 +583,7 @@ class NativeInstallTests(unittest.TestCase):
         native_install.assert_not_called()
         self.assertEqual(result["version"], "26.1224.0")
 
-    def test_native_install_falls_back_when_index_unavailable(self) -> None:
+    def test_native_install_never_launches_manager_when_index_unavailable(self) -> None:
         from wuwa_dx12_launcher.core import overtone_mode, timbre_update
 
         launcher = object.__new__(OvertoneLauncher)
@@ -538,10 +607,10 @@ class NativeInstallTests(unittest.TestCase):
             "install_update_silently",
             return_value={"ok": True},
         ) as native_install:
-            result = launcher.native_install_update()
+            with self.assertRaises(overtone_mode.AppError):
+                launcher.native_install_update()
         mirror_install.assert_not_called()
-        native_install.assert_called_once_with(service)
-        self.assertEqual(result, {"ok": True})
+        native_install.assert_not_called()
 
 
 class GlobalWindowGuardTests(unittest.TestCase):

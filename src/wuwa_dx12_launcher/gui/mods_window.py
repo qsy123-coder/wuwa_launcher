@@ -25,6 +25,7 @@ from ..core.overtone_mods import (
 )
 from . import theme as T
 from .widgets import (
+    component_message,
     FlatButton,
     FlatCheckBox,
     FlatEntry,
@@ -615,7 +616,7 @@ class ModsPage(FlatFrame):
             raise AppError(
                 "E046",
                 "Overtone 原生后端未就绪",
-                hint="确认便携包包含 payload\\timbre\\timbre.exe",
+                hint="请重新解压完整便携包，恢复模组组件",
             )
         try:
             config = service.game_config() or {}
@@ -1629,7 +1630,7 @@ class ModsPage(FlatFrame):
                 raise AppError(
                     "E046",
                     "Overtone 原生后端未就绪",
-                    hint="确认便携包包含 payload\\timbre\\timbre.exe",
+                    hint="请重新解压完整便携包，恢复模组组件",
                 )
             removed = service.delete_mods([mod_id])
             startup_log.log(
@@ -1751,7 +1752,7 @@ class ModsPage(FlatFrame):
         self._set_busy(False)
         self._log.error("Mod 操作失败: %s", exc)
         try:
-            self.banner.configure(text=str(exc), text_color=T.DANGER)
+            self.banner.configure(text=component_message(exc), text_color=T.DANGER)
         except Exception:
             return
         try:
@@ -1761,7 +1762,7 @@ class ModsPage(FlatFrame):
             self._thumb_widgets.clear()
             self.empty_label = FlatLabel(
                 self.list_frame,
-                text=f"无法读取 Mod 列表：{exc}",
+                text=f"无法读取 Mod 列表：{component_message(exc)}",
                 font=T.Fonts.body,
                 text_color=T.PINK,
             )

@@ -34,6 +34,7 @@ from ..core.process_guard import ProcessGuard
 from ..core.reshade_replace import replace_reshade_proxy, validate_reshade_dll
 from . import theme as T
 from .widgets import (
+    component_message,
     FlatButton,
     FlatCheckBox,
     FlatFrame,
@@ -1811,7 +1812,7 @@ class LaunchPage(tk.Canvas):
 
     def _set_status(self, text: str) -> None:
         if self._alive():
-            self.status.configure(text=text)
+            self.status.configure(text=component_message(text))
 
     def _thread_status(self, text: str) -> None:
         self._post(lambda: self._set_status(text))
@@ -1820,7 +1821,7 @@ class LaunchPage(tk.Canvas):
         self._post(lambda: self._update_progress(message, current, total))
 
     def _update_progress(self, message: str, current: int, total: int) -> None:
-        self.status.configure(text=message)
+        self.status.configure(text=component_message(message))
         self.progress.grid()
         if total > 0:
             self.progress.configure(mode="determinate")
@@ -1862,6 +1863,7 @@ class LaunchPage(tk.Canvas):
         )
 
     def _set_banner(self, text: str, tone: str) -> None:
+        text = component_message(text)
         if not self._alive():
             return
         # Readiness messages only update the status chips; action errors use
@@ -2273,7 +2275,7 @@ class LaunchPage(tk.Canvas):
         installer = getattr(dual, "install_overtone_update", None)
         if installer is None:
             self._pending_update = False
-            self._set_status("当前配置不支持原生 模组组件 更新。")
+            self._set_status("当前配置未启用模组组件更新。")
             return False
         self._pending_update = False
         self._updating = True
@@ -2323,12 +2325,12 @@ class LaunchPage(tk.Canvas):
         if detail:
             prompt = (
                 f"检测到 模组组件 新版本 {detail}。\n\n"
-                "将使用 官方更新包安装，安装完成后后台会重启。现在更新吗？"
+                "将使用官方更新包安装，安装完成后后台会重启。现在更新吗？"
             )
         else:
             prompt = (
                 "检测到 模组组件 新版本。\n\n"
-                "将使用 官方更新包安装，安装完成后后台会重启。现在更新吗？"
+                "将使用官方更新包安装，安装完成后后台会重启。现在更新吗？"
             )
         if not ask_confirm(
             self, "更新 模组组件", prompt, confirm_text="立即更新", cancel_text="稍后"
@@ -2722,7 +2724,7 @@ class LaunchPage(tk.Canvas):
                 pass
             self.progress.grid_remove()
         if text is not None:
-            self.status.configure(text=text)
+            self.status.configure(text=component_message(text))
         if not busy:
             self._resume_pending_update()
             if self._updating:
@@ -3537,7 +3539,7 @@ class LaunchPage(tk.Canvas):
             "把游戏和 XXMI 还原到第一次打开启动器之前的状态？\n\n"
             "第一次打开时没有、之后新增的注入器 / ReShade / Overtone / "
             "WWMI-DX12 文件会被删除；当前状态会先备份到 data\\backups\\"
-            "before-rollback-*。游戏、XXMI 和 Timbre 会自动结束。\n\n"
+            "before-rollback-*。游戏、XXMI 和模组后台会自动结束。\n\n"
             "如果之后还要用启动器启动，它会重新准备并写入注入文件。",
             confirm_text="回退",
             danger=True,

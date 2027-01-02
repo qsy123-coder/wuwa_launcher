@@ -574,7 +574,8 @@ class BootstrapService:
         self.config.game_root = str(game_root)
         self.config.wwmi_dir = str(xxmi_root / "WWMI")
         self.config.xxmi_exe = str(xxmi_root / "Resources" / "Bin" / "XXMI Launcher.exe")
-        self.config.mode = "dx11"
+        if self.config.mode not in {"dx11", "dx12", "overtone"}:
+            self.config.mode = "dx11"
         self.config.save(self.portable.data / "config.json")
 
         if progress:

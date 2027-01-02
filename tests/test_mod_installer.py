@@ -249,6 +249,20 @@ class AppInstallTests(unittest.TestCase):
             self.assertEqual(calls, ["rescan", "describe", "rescan"])
             self.assertEqual(report.described, {"written": 1})
 
+    def test_overtone_never_redirects_failed_import_to_another_library(self):
+        from types import SimpleNamespace
+        from wuwa_dx12_launcher.app import Application
+        from unittest.mock import Mock
+        with tempfile.TemporaryDirectory() as tmp:
+            app = Application.__new__(Application)
+            app.config = SimpleNamespace(mode="overtone", wwmi_dir=tmp)
+            app.dual_mode = SimpleNamespace(
+                native_mod_service=Mock(side_effect=RuntimeError("offline"))
+            )
+            with self.assertRaisesRegex(RuntimeError, "offline"):
+                app.install_dropped_mods([])
+            self.assertFalse((Path(tmp) / "Mods").exists())
+
     def test_native_service_failure_falls_back_to_wwmi_mods(self) -> None:
         from types import SimpleNamespace
 

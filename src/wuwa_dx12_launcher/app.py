@@ -814,6 +814,10 @@ class Application:
 
         service = None
         library = None
+        native_required = (
+            getattr(self.config, "mode", "") == "overtone"
+            and getattr(self.config, "overtone_native_backend", True)
+        )
         # Prefer a lock-free read of Timbre's game config so extraction never
         # waits behind hidden-Timbre provisioning or an in-flight update check.
         hint = getattr(self.dual_mode, "native_mods_root", None)
@@ -833,6 +837,8 @@ class Application:
                 startup_log.log(
                     f"app: 拖入安装获取 Timbre 服务失败: {exc}", "WARNING"
                 )
+                if native_required:
+                    raise
                 service = None
             if service is not None:
                 try:
@@ -842,6 +848,11 @@ class Application:
                         library = Path(root)
                 except Exception:
                     library = None
+        if library is None and native_required:
+            raise AppError(
+                "E046", "未获取到当前 Overtone 模组库",
+                hint="请检查组件更新和模组库路径后重新导入。",
+            )
         if library is None:
             wwmi = Path(self.config.wwmi_dir) if self.config.wwmi_dir else None
             if wwmi is not None:
@@ -867,6 +878,8 @@ class Application:
                     f"app: 拖入安装获取 Timbre 服务失败: {exc}", "WARNING"
                 )
                 service = None
+            if service is None and native_required:
+                report.errors.append("文件已复制，模组后台未就绪。请更新组件后在 Mod 管理中执行原生导入。")
         if service is not None and (report.installed or report.replaced):
             try:
                 if on_status:
