@@ -698,6 +698,13 @@ class TimbreClient:
         env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = (
             f"{existing} {extra}".strip()
         )
+        from .timbre_window import isolated_webview_folder
+
+        # Keep the hidden backend's WebView2 profile apart from the
+        # installed official Timbre so both can run at once.
+        env["WEBVIEW2_USER_DATA_FOLDER"] = str(
+            isolated_webview_folder(self._localappdata)
+        )
         return env
 
     def _hide_windows(self, pid: int) -> None:

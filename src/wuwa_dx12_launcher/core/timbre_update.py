@@ -441,7 +441,8 @@ def install_update_silently(service, *, timeout: float = 90.0) -> object:
     current_version = read_file_version(target)
     before_pids = {pid for pid, _exe in timbre_processes()}
     guard = TimbreWindowGuard.all_timbre(
-        max_seconds=max(180.0, float(timeout) + 90.0)
+        max_seconds=max(180.0, float(timeout) + 90.0),
+        exclude_pids=before_pids,
     ).start()
     observed: list[Path] = []
     observed_lock = threading.Lock()
@@ -508,7 +509,7 @@ def install_update_silently(service, *, timeout: float = 90.0) -> object:
                 client.close()
             except Exception:
                 pass
-        kill_timbre_processes()
+        kill_timbre_processes(keep_pids=before_pids)
         time.sleep(0.25)
         if source is None:
             startup_log.log(
@@ -527,7 +528,7 @@ def install_update_silently(service, *, timeout: float = 90.0) -> object:
                 startup_log.log(
                     f"timbre-update: Timbre 已原地更新到 {new_version}"
                 )
-        kill_timbre_processes()
+        kill_timbre_processes(keep_pids=before_pids)
         last_error: Exception | None = None
         for attempt in range(3):
             try:
@@ -540,7 +541,7 @@ def install_update_silently(service, *, timeout: float = 90.0) -> object:
                     f"timbre-update: 重启隐藏 Timbre 第 {attempt + 1} 次失败: {exc}",
                     "WARNING",
                 )
-                kill_timbre_processes()
+                kill_timbre_processes(keep_pids=before_pids)
                 time.sleep(0.8)
         if last_error is not None:
             startup_log.log(
@@ -550,7 +551,9 @@ def install_update_silently(service, *, timeout: float = 90.0) -> object:
         else:
             hidden_pid = getattr(getattr(client, "_proc", None), "pid", None)
             keep = {int(hidden_pid)} if hidden_pid else set()
-            kill_timbre_processes(keep_pids=keep)
+            kill_timbre_processes(
+                keep_pids=keep | before_pids
+            )
             startup_log.log(
                 "timbre-update: 隐藏 Timbre 已自动重启 "
                 f"pid={hidden_pid or '?'} version="
@@ -803,7 +806,7 @@ def install_update_from_index(
                 client.close()
             except Exception:
                 pass
-        kill_timbre_processes()
+        kill_timbre_processes(only_path=target)
         time.sleep(0.25)
 
         if source is not None:
@@ -875,7 +878,7 @@ def install_update_from_index(
                 f"timbre-update: 写入 kept.toml 失败: {exc}", "WARNING"
             )
 
-        kill_timbre_processes()
+        kill_timbre_processes(only_path=target)
         last_error: Exception | None = None
         for attempt in range(3):
             try:
@@ -888,7 +891,7 @@ def install_update_from_index(
                     f"timbre-update: 重启隐藏 Timbre 第 {attempt + 1} 次失败: {exc}",
                     "WARNING",
                 )
-                kill_timbre_processes()
+                kill_timbre_processes(only_path=target)
                 time.sleep(0.8)
         if last_error is not None:
             startup_log.log(
@@ -898,7 +901,7 @@ def install_update_from_index(
         else:
             hidden_pid = getattr(getattr(client, "_proc", None), "pid", None)
             keep = {int(hidden_pid)} if hidden_pid else set()
-            kill_timbre_processes(keep_pids=keep)
+            kill_timbre_processes(keep_pids=keep, only_path=target)
             startup_log.log(
                 "timbre-update: 隐藏 Timbre 已自动重启 "
                 f"pid={hidden_pid or '?'} version="

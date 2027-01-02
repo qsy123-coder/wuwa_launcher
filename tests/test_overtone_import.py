@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from wuwa_dx12_launcher.core import overtone_import
 from wuwa_dx12_launcher.core.overtone_import import (
     IntakeReport,
     find_timbre,
@@ -408,6 +409,55 @@ class ReportTests(unittest.TestCase):
 
     def test_error_summary(self) -> None:
         self.assertIn("未找到", IntakeReport(error="未找到 timbre.exe").summary())
+
+
+class ScopedStopTests(unittest.TestCase):
+    def test_stop_timbre_only_matches_selected_executable(self) -> None:
+        ours = mock.Mock()
+        ours.exe.return_value = r"C:\pkg\payload\timbre\timbre.exe"
+        official = mock.Mock()
+        official.exe.return_value = r"C:\Program Files\Timbre\timbre.exe"
+        with mock.patch.object(
+            overtone_import, "timbre_processes", return_value=[ours, official]
+        ):
+            matched = overtone_import._timbre_matching(
+                r"C:\pkg\payload\timbre\timbre.exe"
+            )
+        self.assertEqual(matched, [ours])
+
+    def test_stop_timbre_without_exe_touches_nothing(self) -> None:
+        with mock.patch.object(
+            overtone_import, "timbre_processes"
+        ) as processes:
+            overtone_import._stop_timbre()
+        processes.assert_not_called()
+
+    def test_start_timbre_gets_private_webview_folder(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "timbre.exe"
+            log.write_bytes(b"MZ")
+            proc = mock.Mock(pid=42)
+            with (
+                mock.patch.dict(
+                    "os.environ", {"LOCALAPPDATA": tmp}, clear=False
+                ),
+                mock.patch.object(
+                    overtone_import.subprocess, "STARTUPINFO",
+                    return_value=mock.Mock(dwFlags=0, wShowWindow=0),
+                ),
+                mock.patch.object(
+                    overtone_import.subprocess, "Popen", return_value=proc
+                ) as popen,
+                mock.patch(
+                    "wuwa_dx12_launcher.core.timbre_window.hide_timbre_windows"
+                ),
+            ):
+                overtone_import._start_timbre(log)
+            env = popen.call_args.kwargs["env"]
+            self.assertEqual(
+                env["WEBVIEW2_USER_DATA_FOLDER"],
+                str(Path(tmp) / "WuWaLauncher" / "timbre-import-webview"),
+            )
 
 
 if __name__ == "__main__":

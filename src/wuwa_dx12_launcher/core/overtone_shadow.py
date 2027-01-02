@@ -266,7 +266,7 @@ def _write_settings(appdata_root: Path, library: Path, install: Path) -> None:
 
 
 def _start_timbre(exe: Path, env: dict[str, str]) -> subprocess.Popen:
-    from .timbre_window import hide_timbre_windows
+    from .timbre_window import hide_timbre_windows, isolated_webview_folder
 
     startupinfo = subprocess.STARTUPINFO()
     startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
@@ -285,6 +285,11 @@ def _start_timbre(exe: Path, env: dict[str, str]) -> subprocess.Popen:
     existing = child_env.get("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "")
     child_env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = (
         f"{existing} {extra}".strip()
+    )
+    child_env["WEBVIEW2_USER_DATA_FOLDER"] = str(
+        isolated_webview_folder(
+            env.get("LOCALAPPDATA"), "timbre-shadow-webview"
+        )
     )
     process = subprocess.Popen(
         [str(exe)],
@@ -368,7 +373,7 @@ def _run_timbre(
             if run_seen_at and not saw_intake and now - run_seen_at > 60.0:
                 return False, text
     finally:
-        _stop_timbre()
+        _stop_timbre(exe=exe)
     return False, text
 
 

@@ -18,9 +18,11 @@ covers the root process, its children, and anything running the same exe
 from __future__ import annotations
 
 import ctypes
+import os
 import threading
 import time
 from ctypes import wintypes
+from pathlib import Path
 
 SW_HIDE = 0
 GWL_EXSTYLE = -20
@@ -48,6 +50,28 @@ WINEVENTPROC = ctypes.WINFUNCTYPE(
     wintypes.DWORD,
 )
 ENUM_PROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+
+def isolated_webview_folder(
+    localappdata: str | os.PathLike[str] | None = None,
+    name: str = "timbre-webview",
+) -> Path:
+    r"""Private WebView2 user-data folder for the launcher's bundled Timbre.
+
+    The bundled hidden backend and an installed official Timbre otherwise
+    share ``%LOCALAPPDATA%\com.timbre.app\EBWebView``.  WebView2 allows
+    one browser process per user-data folder, so the second timbre.exe
+    panics with 0x8007139F before it can show a window.  Setting
+    ``WEBVIEW2_USER_DATA_FOLDER`` for our own process lets both run.
+    """
+    raw = str(localappdata or os.environ.get("LOCALAPPDATA") or "").strip()
+    base = Path(raw) if raw else Path.home() / "AppData" / "Local"
+    target = base / "WuWaLauncher" / name
+    try:
+        target.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+    return target
 
 
 def hidden_exstyle(style: int) -> int:
@@ -229,7 +253,11 @@ class _Hider:
         except Exception:
             pass
 
-    def hide_timbre_windows_fast(self, cache: dict[int, tuple[bool, float]]) -> None:
+    def hide_timbre_windows_fast(
+        self,
+        cache: dict[int, tuple[bool, float]],
+        exclude_pids: set[int] | None = None,
+    ) -> None:
         """Hide visible windows of any timbre.exe process (2 ms update sweep)."""
         user32 = self.user32
 
@@ -240,6 +268,8 @@ class _Hider:
                 pid = wintypes.DWORD()
                 user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
                 pid_value = int(pid.value)
+                if exclude_pids and pid_value in exclude_pids:
+                    return True
                 now = time.monotonic()
                 entry = cache.get(pid_value)
                 if entry is not None and entry[1] > now:
@@ -294,18 +324,30 @@ class TimbreWindowGuard:
         max_seconds: float = 900.0,
         include_same_exe: bool = True,
         any_timbre: bool = False,
+        exclude_pids: set[int] | None = None,
     ) -> None:
         self.root_pid = int(root_pid)
         self.max_seconds = max_seconds
         self.include_same_exe = include_same_exe
         self.any_timbre = bool(any_timbre)
+        self.exclude_pids = {int(pid) for pid in (exclude_pids or ())}
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
     @classmethod
-    def all_timbre(cls, *, max_seconds: float = 900.0) -> "TimbreWindowGuard":
+    def all_timbre(
+        cls,
+        *,
+        max_seconds: float = 900.0,
+        exclude_pids: set[int] | None = None,
+    ) -> "TimbreWindowGuard":
         """Hide every window of every timbre.exe, including an updater-launched one."""
-        return cls(0, max_seconds=max_seconds, any_timbre=True)
+        return cls(
+            0,
+            max_seconds=max_seconds,
+            any_timbre=True,
+            exclude_pids=exclude_pids,
+        )
 
     # ------------------------------------------------------------------ api
     def start(self) -> "TimbreWindowGuard":
@@ -356,6 +398,8 @@ class TimbreWindowGuard:
                 pid = wintypes.DWORD()
                 user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
                 pid_value = int(pid.value)
+                if pid_value in self.exclude_pids:
+                    return
                 if pid_value in pids or (
                     self.any_timbre and pid_is_timbre(pid_value)
                 ):
@@ -397,7 +441,9 @@ class TimbreWindowGuard:
                     user32.TranslateMessage(ctypes.byref(msg))
                     user32.DispatchMessageW(ctypes.byref(msg))
                 if self.any_timbre:
-                    hider.hide_timbre_windows_fast(any_cache)
+                    hider.hide_timbre_windows_fast(
+                        any_cache, self.exclude_pids
+                    )
                     try:
                         user32.MsgWaitForMultipleObjects(
                             0, None, False, 1, 0x1FFF

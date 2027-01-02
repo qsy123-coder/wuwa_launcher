@@ -215,6 +215,12 @@ class EnsureTests(unittest.TestCase):
                           env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"])
             self.assertEqual(env["APPDATA"], str(base / "roaming"))
             self.assertEqual(env["LOCALAPPDATA"], str(base / "local"))
+            # The hidden backend must not share WebView2's EBWebView
+            # folder with an installed official Timbre.
+            self.assertEqual(
+                env["WEBVIEW2_USER_DATA_FOLDER"],
+                str(base / "local" / "WuWaLauncher" / "timbre-webview"),
+            )
             # Baseline seeded into isolated APPDATA.
             self.assertTrue((base / "roaming/Overtone/payload/overtone-dxgi.dll").is_file())
             self.assertTrue((base / "roaming/com.timbre.app/releases/kept.toml").is_file())

@@ -962,6 +962,13 @@ class TimbreGuardRunner:
             "--disable-renderer-backgrounding "
             "--disable-backgrounding-occluded-windows"
         ).strip()
+        from .timbre_window import isolated_webview_folder
+
+        child_env["WEBVIEW2_USER_DATA_FOLDER"] = str(
+            isolated_webview_folder(
+                child_env.get("LOCALAPPDATA"), "timbre-guard-webview"
+            )
+        )
         try:
             pid = device.spawn(
                 [str(self.exe)],

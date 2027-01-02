@@ -566,5 +566,66 @@ class GlobalWindowGuardTests(unittest.TestCase):
         self.assertFalse(timbre_window.pid_is_timbre(-1))
 
 
+class OfficialTimbrePreservationTests(unittest.TestCase):
+    def test_silent_update_preserves_preexisting_timbre_processes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            target = base / "payload" / "timbre.exe"
+            target.parent.mkdir()
+            target.write_bytes(b"old-timbre")
+            client = _FakeClient(target)
+            service = _FakeService(client)
+            guard = _FakeGuard()
+            kills = []
+
+            def fake_kill(**kwargs):
+                kills.append(kwargs)
+                return 0
+
+            with mock.patch.object(
+                timbre_window.TimbreWindowGuard, "all_timbre",
+                return_value=guard,
+            ) as start_guard, mock.patch.object(
+                timbre_update,
+                "timbre_processes",
+                return_value=[(777, r"C:\Program Files\Timbre\timbre.exe")],
+            ), mock.patch.object(
+                timbre_update,
+                "wait_for_installed_timbre",
+                return_value=None,
+            ), mock.patch.object(
+                timbre_update,
+                "kill_timbre_processes",
+                side_effect=fake_kill,
+            ), mock.patch.object(
+                timbre_update, "read_file_version", return_value=""
+            ), mock.patch.object(timbre_update.time, "sleep"):
+                timbre_update.install_update_silently(service, timeout=0.1)
+
+            self.assertEqual(
+                start_guard.call_args.kwargs["exclude_pids"], {777}
+            )
+            self.assertTrue(kills)
+            for call in kills:
+                self.assertIn(777, call.get("keep_pids", set()))
+
+    def test_kill_timbre_processes_only_path_leaves_official_running(self) -> None:
+        official = mock.Mock()
+        official.info = {"pid": 888, "name": "timbre.exe",
+                         "exe": r"C:\Program Files\Timbre\timbre.exe"}
+        bundled = mock.Mock()
+        bundled.info = {"pid": 999, "name": "timbre.exe",
+                        "exe": r"C:\pkg\payload\timbre\timbre.exe"}
+        with mock.patch(
+            "psutil.process_iter", return_value=[official, bundled]
+        ), mock.patch("psutil.wait_procs", return_value=([], [])):
+            killed = timbre_update.kill_timbre_processes(
+                only_path=r"C:\pkg\payload\timbre\timbre.exe"
+            )
+        self.assertEqual(killed, 1)
+        bundled.terminate.assert_called_once()
+        official.terminate.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

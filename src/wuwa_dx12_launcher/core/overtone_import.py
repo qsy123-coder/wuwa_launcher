@@ -493,7 +493,7 @@ def _log_since(path: Path | None, offset: int) -> str:
 
 
 def _start_timbre(exe: Path) -> subprocess.Popen:
-    from .timbre_window import hide_timbre_windows
+    from .timbre_window import hide_timbre_windows, isolated_webview_folder
 
     startupinfo = subprocess.STARTUPINFO()
     startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
@@ -504,6 +504,11 @@ def _start_timbre(exe: Path) -> subprocess.Popen:
     if hasattr(subprocess, "CREATE_NEW_PROCESS_GROUP"):
         flags |= subprocess.CREATE_NEW_PROCESS_GROUP
     env = dict(os.environ)
+    env["WEBVIEW2_USER_DATA_FOLDER"] = str(
+        isolated_webview_folder(
+            env.get("LOCALAPPDATA"), "timbre-import-webview"
+        )
+    )
     # The window stays hidden for the whole intake now; keep WebView2 timers
     # running so hiding it does not slow the description down.
     extra = (
@@ -529,40 +534,51 @@ def _start_timbre(exe: Path) -> subprocess.Popen:
     return process
 
 
-def _stop_timbre(wait_seconds: float = 5.0) -> None:
-    processes = timbre_processes()
-    if not processes:
-        return
+def _timbre_matching(exe: Path | str | None) -> list:
+    if exe is None:
+        return []
     try:
-        subprocess.run(
-            ["taskkill", "/IM", TIMBRE_PROCESS],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=10,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        pass
+        target = os.path.normcase(str(Path(exe).resolve()))
+    except OSError:
+        target = os.path.normcase(str(exe))
+    matched = []
+    for proc in timbre_processes():
+        try:
+            image = os.path.normcase(str(Path(proc.exe()).resolve()))
+        except Exception:
+            continue
+        if image == target:
+            matched.append(proc)
+    return matched
+
+
+def _stop_timbre(
+    wait_seconds: float = 5.0, exe: Path | str | None = None
+) -> None:
+    """Stop only the bundled/selected Timbre, never an official install."""
+    targets = _timbre_matching(exe)
+    if not targets:
+        return
+    for proc in targets:
+        try:
+            proc.terminate()
+        except Exception:
+            pass
     deadline = time.monotonic() + wait_seconds
     while time.monotonic() < deadline:
-        if not timbre_processes():
+        if not _timbre_matching(exe):
             return
         time.sleep(0.3)
-    try:
-        subprocess.run(
-            ["taskkill", "/F", "/IM", TIMBRE_PROCESS],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=10,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        pass
+    for proc in _timbre_matching(exe):
+        try:
+            proc.kill()
+        except Exception:
+            pass
     # Let the force-kill settle so the caller does not report Timbre as
     # running (and the hidden window thread does not re-hide a dead PID).
     settle = time.monotonic() + 2.0
     while time.monotonic() < settle:
-        if not timbre_processes():
+        if not _timbre_matching(exe):
             return
         time.sleep(0.2)
 
@@ -663,7 +679,7 @@ def _run_intake_locked(
         # Stop the old Timbre before touching the library: a running instance
         # may hold a description open, and a failed rename would leave a
         # newer-format file that blocks this pass.
-        _stop_timbre()
+        _stop_timbre(exe=exe)
         report.restarted = True
         # Timbre is a single-instance app; give the old process a moment to
         # release its mutex or the new one exits before logging anything.
@@ -802,5 +818,5 @@ def _run_intake_locked(
     if close_after and report.started:
         # The automatic path must not leave a Timbre window on the user's
         # desktop; the manual Mod-window import leaves it open on purpose.
-        _stop_timbre()
+        _stop_timbre(exe=exe)
     return report
