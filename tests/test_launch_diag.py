@@ -13,6 +13,21 @@ from wuwa_dx12_launcher.core import startup_log
 
 
 class LaunchDiagnosticsTests(unittest.TestCase):
+    def test_watch_survives_lazy_pagefile_error(self) -> None:
+        game = mock.Mock(info={"name": "Client-Win64-Shipping.exe"})
+        game.as_dict.return_value = {"pid": 42, **game.info}
+
+        def failing_sample():
+            yield game
+            raise OSError(1455, "insufficient paging file")
+
+        with mock.patch.object(
+            overtone_mode.psutil, "process_iter", side_effect=[failing_sample(), [game]]
+        ) as sample:
+            for _ in range(2):
+                self.assertEqual(overtone_mode._game_process_rows()[0]["pid"], 42)
+            sample.assert_called_with(["name"])
+
     def test_game_process_rows_keeps_only_game_processes(self) -> None:
         processes = [
             SimpleNamespace(
@@ -46,10 +61,13 @@ class LaunchDiagnosticsTests(unittest.TestCase):
                 }
             ),
         ]
+        for process in processes:
+            process.as_dict = mock.Mock(return_value=process.info)
         with mock.patch.object(
             overtone_mode.psutil, "process_iter", return_value=processes
         ):
             rows = overtone_mode._game_process_rows()
+        processes[1].as_dict.assert_not_called()
         self.assertEqual([row["pid"] for row in rows], [10, 12])
         self.assertIn("-dx12", rows[0]["cmdline"])
         self.assertEqual(rows[1]["ppid"], 4)

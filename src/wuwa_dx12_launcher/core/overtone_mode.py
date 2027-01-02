@@ -1280,7 +1280,9 @@ _GAME_WATCH_STARTED = False
 
 def _process_row(process: psutil.Process) -> dict[str, object]:
     try:
-        info = process.info
+        info = process.as_dict(
+            attrs=["pid", "ppid", "name", "exe", "cmdline", "create_time"]
+        )
         created = info.get("create_time")
         return {
             "pid": int(info.get("pid") or 0),
@@ -1316,21 +1318,17 @@ def _parent_info(pid: object) -> dict[str, object]:
 def _game_process_rows() -> list[dict[str, object]]:
     rows: list[dict[str, object]] = []
     try:
-        iterator = psutil.process_iter(
-            ["pid", "ppid", "name", "exe", "cmdline", "create_time"]
-        )
-    except Exception:  # noqa: BLE001
-        return rows
-    for process in iterator:
-        try:
-            name = (process.info.get("name") or "").lower()
-            if name not in _GAME_PROCESS_NAMES:
+        # process_iter populates attrs lazily. Under commit pressure even
+        # advancing it can raise WinError 1455. Query details only for the game.
+        for process in psutil.process_iter(["name"]):
+            if (process.info.get("name") or "").lower() not in _GAME_PROCESS_NAMES:
                 continue
-        except (psutil.Error, OSError):
-            continue
-        row = _process_row(process)
-        if row:
-            rows.append(row)
+            row = _process_row(process)
+            if row:
+                rows.append(row)
+    except (psutil.Error, OSError, MemoryError):
+        # Keep partial results and retry on the next sample.
+        pass
     rows.sort(key=lambda item: int(item.get("pid") or 0))
     return rows
 
